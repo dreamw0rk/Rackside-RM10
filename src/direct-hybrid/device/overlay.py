@@ -19,7 +19,7 @@ CONF = Path("/usr/lib/kvmd/main.yaml")
 DROP = Path("/run/systemd/system/kvmd-media.service.d/88-direct-hybrid.conf")
 MOUNTS = [(BASE/"media", MEDIA), (BASE/"web", WEB), (BASE/"main.yaml", CONF)]
 NATIVE = ("server.py","hybrid.py","nvt.py","video.py","tiles.so","venc.so","LICENSE.zstd")
-STATIC = ("stream.js","stream_media.js","hybrid.js","hybrid.wasm")
+STATIC = ("stream.js","stream_media.js","hybrid.js","hybrid.wasm","mouse.js")
 SERVICE = """[Service]
 SupplementaryGroups=video
 DevicePolicy=closed
@@ -29,6 +29,7 @@ DeviceAllow=/dev/dma_heap/system rw
 DeviceAllow=/dev/dma_heap/system-uncached rw
 """
 ORIGINALS = {
+    WEB/"mouse.js": "a3ca1ac669a46b7ae1d6b6c930c341fa43015943e6f4ae0e8ec9f37daf3b7cbc",
     WEB/"stream.js": "6eee489d1bdb955ff6e582399a18f3fc8ed00b75e1ad050884aa58a0338f5205",
     WEB/"stream_media.js": "ee9fa8ca7c75464160b7d5354cfa702a411e7ea6e0e2862ffbbd467f7d133b04",
     CONF: "fa68b80a7d9eaa4878e5a70de168509ddd735db6ef39f7b855f28d54998d793e",
@@ -117,6 +118,12 @@ def remove(restart_services=True):
     print("Stock files restored", flush=True)
 
 
+def configure_rate(text):
+    anchor = "    streamer:\n        h264_bitrate:"
+    check(text.count(anchor) == 1, "Unexpected streamer config")
+    return text.replace(anchor, "    streamer:\n        desired_fps:\n            default: 60\n        h264_bitrate:")
+
+
 def apply():
     preflight()
     os.umask(0o022)
@@ -139,6 +146,7 @@ def apply():
         needle = '            - "--h264-sink-mode=0660"'
         text = CONF.read_text()
         check(text.count(needle)==1, "Missing uStreamer options")
+        text = configure_rate(text)
         (BASE/"main.yaml").write_text(text.replace(needle, needle + """
             - "--raw-sink=kvmd::hybrid::raw"
             - "--raw-sink-mode=0660"

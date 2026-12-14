@@ -123,3 +123,76 @@
 +		} else if (hybrid) {
 +			__closeFrame(__frame);
 +			__frame = frame;
+--- a/web/share/js/kvm/mouse.js
++++ b/web/share/js/kvm/mouse.js
+@@ -41,0 +42,3 @@
++	var __interval = 4;
++	var __lastSent = -Infinity;
++	var __lastRaw = -Infinity;
+@@ -63,6 +66,11 @@
+-		tools.storage.bindSimpleSlider($("hid-mouse-rate-slider"), "hid.mouse.rate", 10, 100, 10, 10, function (value) {
+-			$("hid-mouse-rate-value").innerText = value + " ms";
+-			if (__timer) {
+-				clearInterval(__timer);
+-			}
+-			__timer = setInterval(__sendPlannedMove, value);
++		// Separate key leaves the stock 10 ms slider usable after a reboot.
++		tools.storage.bindSimpleSlider($("hid-mouse-rate-slider"), "hid.mouse.direct_rate", 1, 100, 1, 4, function (value) {
++			__interval = value;
++			const label = $("hid-mouse-rate-value");
++			label.innerText = value + " ms";
++			label.title = "Target up to " + Math.round(1000/value) + " updates/s, limited by browser and mouse";
++			if (__timer !== null) {
++				clearTimeout(__timer);
++				__timer = null;
++				__scheduleMove();
++			}
+@@ -81 +89,11 @@
+-		$("stream-box").addEventListener("mousemove", __streamMoveHandler);
++		// Absolute pointer events may arrive faster than the display refresh.
++		// Keep the pointer-lock path on mousemove for reliable relative deltas.
++		$("stream-box").addEventListener("pointerrawupdate", function(ev) {
++			if (__abs && ev.pointerType === "mouse") {
++				__lastRaw = performance.now();
++				__streamMoveHandler(ev);
++			}
++		});
++		$("stream-box").addEventListener("mousemove", function(ev) {
++			if (!__abs || performance.now() - __lastRaw > 40) __streamMoveHandler(ev);
++		});
+@@ -100,0 +119 @@
++		if (ws !== __ws) __cancelMove();
+@@ -120,0 +140 @@
++		if (__abs !== abs) __cancelMove();
+@@ -233,0 +254 @@
++				__scheduleMove();
+@@ -285,0 +307 @@
++			__scheduleMove();
+@@ -338,0 +361 @@
++				__scheduleMove();
+@@ -345,0 +369,19 @@
++	var __cancelMove = function() {
++		clearTimeout(__timer);
++		__timer = null;
++		__lastRaw = __lastSent = -Infinity;
++		__abs_pos = null;
++		__rel_deltas = [];
++	};
++
++	// Send the leading update immediately and coalesce the trailing update.
++	// New events can beat a delayed timer. Never run an idle polling loop.
++	var __scheduleMove = function() {
++		let left = __interval - (performance.now() - __lastSent);
++		if (left <= 0) {
++			__sendPlannedMove();
++		} else if (__timer === null) {
++			__timer = setTimeout(__sendPlannedMove, Math.ceil(left));
++		}
++	};
++
+@@ -346,0 +389,5 @@
++		if (__timer !== null) {
++			clearTimeout(__timer);
++			__timer = null;
++		}
++		if (__abs ? __abs_pos !== null : __rel_deltas.length) __lastSent = performance.now();

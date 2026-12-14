@@ -99,21 +99,45 @@ static void put16(byte *p, uint16_t v) { p[0] = v & 255; p[1] = v >> 8; }
 static uint16_t get16(const byte *p) { return p[0] | ((unsigned)p[1]<<8); }
 static int span(int t, int left) { return left < t ? left : t; }
 
+// Read both images in scanline order. On the RM10 a vertical walk per
+// 32-pixel tile was evicting the adjacent half of every cache line.
+static int dirty_map(const Codec *s, const byte *a, const byte *b, byte *dirty) {
+    const int w = s->w, t = s->tile, cols = (w+t-1)/t;
+    memset(dirty,0,cols*((s->h+t-1)/t));
+    int found = 0;
+    for (int plane = 0; plane < 2; ++plane) {
+        const int rows = s->h >> plane, band = t >> plane;
+        for (int y = 0; y < rows; ++y, a+=w, b+=w) {
+            if (!memcmp(a,b,w)) continue;
+            byte *line = dirty + (y/band)*cols;
+            for (int x=0, j=0; x<w; x+=t, ++j) {
+                if (!line[j] && memcmp(a+x,b+x,span(t,w-x))) {
+                    line[j] = 1;
+                    found++;
+                }
+            }
+        }
+    }
+    return found;
+}
+
 // counts = dirty tiles, copy tiles, uncompressed payload bytes.
 int nt_encode(Codec *s, const byte *cur, const byte *prev, byte *out, int *counts) {
     int count = 0, copies = 0, id = 0, t = s->tile;
     const byte *body = cur;
     size_t length = s->bytes;
     if (prev) {
-        if (!memcmp(prev,cur,s->bytes)) return 0;
-        int dx = 0, dy = 0, moved = motion(s,cur,prev,&dx,&dy);
+        byte dirty[(3840/16)*(2160/16)];
+        int changed = dirty_map(s,cur,prev,dirty);
+        if (!changed) return 0;
+        int dx = 0, dy = 0, moved = changed > 8 && motion(s,cur,prev,&dx,&dy);
         body = s->buf;
         byte *p = s->buf;
         for (int y = 0; y < s->h; y += t) {
             int h = span(t,s->h-y);
             for (int x = 0; x < s->w; x += t, id++) {
                 int w = span(t,s->w-x);
-                if (matches(s,cur,prev,x,y,w,h,0,0,0) && matches(s,cur,prev,x,y,w,h,1,0,0)) continue;
+                if (!dirty[id]) continue;
                 count++;
                 put16(p,id); p += 2;
                 int code = moved ? copy_op(s,cur,prev,x,y,w,h,dx,dy) : 0;

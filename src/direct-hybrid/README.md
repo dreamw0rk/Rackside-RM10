@@ -4,9 +4,15 @@ A test build for OS 0.27.0. Select **System → Video mode → Direct Hybrid** o
 
 The test runs from /run until reboot. It is packaged separately from release images. Use an authenticated SSH connection to apply or remove it. Applying and removing restart kvmd and kvmd-media and briefly interrupt viewers. Reload the KVM page following either action. Selecting Hybrid stores the ordinary browser preference as media plus a separate Hybrid preference. The unmodified client can still select Direct AVC after a reboot.
 
+## Input and refresh
+
+**System → Keyboard & mouse settings → Mouse polling** controls the browser send interval in milliseconds. The overlay defaults to 4 ms and accepts 1–100 ms. It stores a separate per-browser setting so the original slider keeps its value. Absolute positioning uses `pointerrawupdate` when events arrive, with `mousemove` as a fallback. Pointer lock continues to use `mousemove`. The handler flushes pending motion before a button and discards pending motion on a socket or mode change. USB HID descriptors are unchanged.
+
+The default uStreamer request for conventional AVC and JPEG is 60 FPS. Hybrid reads the separate raw sink. It scans both planes in row order, tracks changed tiles and skips the motion search on small updates. A higher update rate can trigger the existing HEVC threshold during scrolling. Identical frames are suppressed after settling.
+
 ## Build
 
-On Apple Silicon follow the [native codec setup](../../research/nv12/stream/README.md). Set ZIG, MPP_SRC and ZSTD_SRC to the specified tools and sources. Also set KVMD_SRC to the unpacked [upstream source](https://github.com/pikvm/kvmd/tree/8cde212d5dc7692154f24fa20d856ad186fbc44f) using absolute paths. build.sh checks the three pinned upstream files before applying the line-based patch. Output under build/ is ignored by Git. Build from trusted sources on a private machine.
+On Apple Silicon follow the [native codec setup](../../research/nv12/stream/README.md). Set ZIG, MPP_SRC and ZSTD_SRC to the specified tools and sources. Also set KVMD_SRC to the unpacked [upstream source](https://github.com/pikvm/kvmd/tree/8cde212d5dc7692154f24fa20d856ad186fbc44f) using absolute paths. build.sh checks the four pinned upstream files before applying the line-based patch. Output under build/ is ignored by Git. Build from trusted sources on a private machine.
 
 ```sh
 ./build.sh
@@ -28,6 +34,13 @@ The installer verifies device family, version, original browser assets, platform
 - WebCodecs, HEVC and WebAssembly are required. A missing decoder, an encoder error or a failed recovery selects Direct H.264. The UI reports the mode in the stream title at roughly one-second intervals. Short bursts may switch between reports.
 
 ## Reproduce the tests
+
+The optional paced test runs each scenario for three seconds at 60 Hz. It cycles 12 precomputed frames, skips stale inputs and includes one copy of each source frame. The output covers the encoder only. The mouse test drives the real browser handler with synthetic events and counts calls into a local socket stub. It also verifies the last position, fallback movement, button ordering and cancellation on reconnect. These tests do not measure end-to-end latency.
+
+```sh
+python3 -B tests/run_replay.py "$device" "$frame" --paced --identity "$key" --known-hosts "$pins"
+HYBRID_BUILD="$PWD/build" KVMD_SRC="$KVMD_SRC" node tests/mouse.cjs
+```
 
 The replay starts with the [desktop benchmark](../../research/nv12/stream/README.md), changes full-screen brightness for 60 frames, then holds for 60. The first 300 frames can be compared to the previous tests. Treat the input frame and resulting binary as private screen data. The wrapper runs the hardware test as kvmd without restarting the live services. The browser test uses the built client, upstream KVM markup and captured packets with a local simulated WebSocket. It needs Playwright and Chrome.
 

@@ -33,15 +33,16 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("host")
     p.add_argument("base", type=Path)
+    p.add_argument("--paced",action="store_true",help="60 Hz synthetic benchmark, JSONL timing data only")
     p.add_argument("--build", type=Path, default=HERE.parent/"build")
     p.add_argument("--known-hosts", required=True)
     p.add_argument("--identity", required=True)
     args = p.parse_args()
-    if sys.stdout.isatty() or args.base.stat().st_size != 3110400:
+    if (sys.stdout.isatty() and not args.paced) or args.base.stat().st_size != 3110400:
         p.error("Use a 1080p source and pipe stdout to a private file")
     bundle = bytearray()
     files = [args.build/"native"/name for name in ("hybrid.py","nvt.py","video.py","tiles.so","venc.so")]
-    for path in [*files, HERE.parents[2]/"research/nv12/stream/scenes.py", HERE/"replay.py"]:
+    for path in [*files, HERE.parents[2]/"research/nv12/stream/scenes.py", HERE/("paced.py" if args.paced else "replay.py")]:
         data = path.read_bytes()
         bundle.extend(struct.pack("<I",len(data)) + data)
     bundle.extend(args.base.read_bytes())
