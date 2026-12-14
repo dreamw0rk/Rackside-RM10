@@ -63,6 +63,8 @@
 #define CYCLE_MS      500          /* status poll period */
 
 static int verbose;
+static bool mac_fallback;          /* opt-in only, with -M and TX1 alone */
+static unsigned bus_errors;       /* completed I2C retries which still failed */
 static int aspect_mode;            /* -M prefers 2304x1440, -W prefers 1920x1200 */
 static bool prefer_qhd;            /* -Q: make the headless timing preferred */
 static bool offer_qhd;             /* -q: optional extra timing without a loop-out monitor */
@@ -204,11 +206,20 @@ static int i2c_xfer(struct i2c_msg *m, unsigned n)
 {
 	struct i2c_rdwr_ioctl_data d = { m, n };
 	for (int tries = 0; tries < 3; tries++) {
-		if (ioctl(i2c_fd, I2C_RDWR, &d) == (int)n)
+		int done = ioctl(i2c_fd, I2C_RDWR, &d);
+		if (done == (int)n)
 			return 0;
+		if (tries == 2) {
+			int err = done < 0 ? errno : EIO;
+			++bus_errors;
+			if (bus_errors <= 3 || !(bus_errors & (bus_errors - 1)))
+				logmsg(LOG_ERR, "I2C 0x%02x %s reg=0x%02x failures=%u error=%d (%s)",
+				       CHIP_ADDR, n == 2 ? "read" : "write", m[0].buf[0],
+				       bus_errors, err, strerror(err));
+			break;
+		}
 		msleep(2);
 	}
-	logmsg(LOG_DEBUG, "i2c transfer failed: %s", strerror(errno));
 	return -1;
 }
 
@@ -321,9 +332,11 @@ static unsigned chip_missing; /* resets in a row that found no chip */
 
 static int chip_reset_and_setup(void)
 {
+	logmsg(LOG_DEBUG, "splitter reset asserted on GPIO4_B0");
 	gpio_set(GPIO_RESET, 0);
 	msleep(100);
 	gpio_set(GPIO_RESET, 1);
+	logmsg(LOG_DEBUG, "splitter reset released on GPIO4_B0");
 	msleep(100);
 	bank(0x60);
 	uint8_t id0 = rd(0x00), id1 = rd(0x01);
@@ -517,10 +530,11 @@ static bool edid_has_cea(const uint8_t *e)
 }
 
 /* Read one 128-byte block from the sink on a TX port through the chip's DDC master. */
-static int ddc_read_block(int blk, uint8_t *out)
+static int ddc_read_block(int port, int blk, uint8_t *out)
 {
 	for (int seg = 0; seg < 4; seg++) {
 		bool ok = false;
+		int status = -1, response = -1;
 		bank(0x70);
 		wr(0xa6, (uint8_t)((blk * 4 + seg) * 32));
 		for (int attempt = 0; attempt < 5 && !ok; attempt++) {
@@ -533,10 +547,15 @@ static int ddc_read_block(int blk, uint8_t *out)
 			wr(0xa8, 0x01);
 			wr(0xa8, 0x07);
 			msleep(attempt ? 20 : 6);
-			ok = (rd(0xe7) & 7) == 1 && rd(0xf7) == 0xa0;
+			status = rd(0xe7);
+			response = (status & 7) == 1 ? rd(0xf7) : -1;
+			ok = response == 0xa0;
 		}
-		if (!ok || rd_burst(0xf0, out + seg * 32, 32))
+		if (!ok || rd_burst(0xf0, out + seg * 32, 32)) {
+			logmsg(LOG_DEBUG, "TX%d DDC block=%d segment=%d status=%d response=%d stage=%s",
+			       port, blk, seg, status, response, ok ? "fifo" : "request");
 			return -1;
+		}
 	}
 	return 0;
 }
@@ -552,6 +571,8 @@ static void ddc_reset(void)
 static int read_sink_edid(int port, uint8_t e[256])
 {
 	int blocks = 0;
+	unsigned before = bus_errors;
+	const char *reason;
 	memset(e, 0, 256);
 	ddc_reset();
 	bank(0x70);
@@ -559,14 +580,33 @@ static int read_sink_edid(int port, uint8_t e[256])
 	wr(0xa7, 0x20);
 	wr(0xa3, (uint8_t)(0x70 + 2 * port));
 	ddc_reset();
-	if (!ddc_read_block(0, e) && edid_block0_ok(e)) {
+	if (ddc_read_block(port, 0, e))
+		reason = "base-ddc";
+	else if (!edid_block0_ok(e))
+		reason = block_sum_ok(e) ? "base-header" : "base-checksum";
+	else {
 		blocks = 1;
-		if (e[126] >= 1 && !ddc_read_block(1, e + 128) && edid_has_cea(e))
+		if (!e[126])
+			reason = "no-extension";
+		else if (ddc_read_block(port, 1, e + 128))
+			reason = "extension-ddc";
+		else if (!edid_has_cea(e))
+			reason = block_sum_ok(e + 128) ? "extension-format" : "extension-checksum";
+		else {
 			blocks = 2;
+			reason = "ok";
+		}
 	}
 	bank(0x70);
-	wr(0xa3, rd(0xa3) | 1);
-	logmsg(LOG_INFO, "TX%d EDID: %s", port, blocks == 2 ? "read" : blocks == 1 ? "read, no CEA block" : "unreadable");
+	unsigned snapshot = bus_errors;
+	uint8_t control = rd(0xa3);
+	if (snapshot == bus_errors)
+		wr(0xa3, control | 1);
+	if (before != bus_errors) {
+		reason = "splitter-i2c";
+		blocks = 0;
+	}
+	logmsg(LOG_INFO, "TX%d EDID blocks=%d result=%s", port, blocks, reason);
 	return blocks;
 }
 
@@ -926,8 +966,9 @@ static void apply_monitor(uint8_t e[256], const uint8_t mon[256])
 }
 
 /* Writes the EDID the computer reads and pulses hot-plug so the computer picks it up. */
-static void write_rx_edid(const uint8_t e[256])
+static bool write_rx_edid(const uint8_t e[256])
 {
+	unsigned before = bus_errors;
 	bank(0x60);
 	wr(0x66, 0x02);
 	tx_all_off();
@@ -946,10 +987,15 @@ static void write_rx_edid(const uint8_t e[256])
 	wr(0x22, 0xdf);
 	wr(0x2a, 0xdf);
 	wr(0x66, 0x04);
+	if (before != bus_errors)
+		return false;
 	rx_hpd(true);
 	bank(0x60);
 	wr(0x88, 0x5d);
+	if (before != bus_errors)
+		return false;
 	logmsg(LOG_INFO, "EDID written");
+	return true;
 }
 
 /* ---------------------------------------------------------------------------------------------- */
@@ -1053,36 +1099,100 @@ static int source_connected(void)
  * failed (its 0xff would say both outputs are connected). */
 static int tx_mask(void)
 {
+	unsigned before = bus_errors;
 	rd_failed = false;
 	bank(0x60);
 	uint8_t v = rd(0x4a);
-	if (rd_failed)
+	if (rd_failed || before != bus_errors)
 		return -1;
+	static int last = -1;
+	if (last != (v & 0x50)) {
+		last = v & 0x50;
+		logmsg(LOG_INFO, "splitter HPD=0x%02x TX1=%d TX3=%d", v, !!(v & 0x40), !!(v & 0x10));
+	}
 	return (v & 0x40 ? 1 << PORT_CAPTURE : 0) | (v & 0x10 ? 1 << PORT_MONITOR : 0);
 }
 
 struct state {
 	unsigned mask;             /* connected TX ports */
 	bool have_rx_edid;
+	bool fallback_active;
+	unsigned capture_failures;
 	bool edid_failing;         /* the last EDID from the capture chip could not be read or used */
 	uint8_t rx_edid[256];
 	bool tune_pending;
 };
 
+/* Source: test/edid-capture.hex. Use the exact same policy as a good TX1
+ * read. Never borrow a monitor identity or fabricate a connected output. */
+static const uint8_t known_capture[256] = {
+	0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x32, 0x8d, 0x32, 0x31, 0x00, 0x88, 0x88, 0x88,
+	0x20, 0x1e, 0x01, 0x03, 0x80, 0x0c, 0x07, 0x78, 0x0a, 0x0d, 0xc9, 0xa0, 0x57, 0x47, 0x98, 0x27,
+	0x12, 0x48, 0x4c, 0x00, 0x00, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+	0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x04, 0x74, 0x00, 0x30, 0xf2, 0x70, 0x5a, 0x80, 0xb0, 0x58,
+	0x8a, 0x00, 0x00, 0x70, 0xf8, 0x00, 0x00, 0x1e, 0x02, 0x3a, 0x80, 0x18, 0x71, 0x38, 0x2d, 0x40,
+	0x58, 0x2c, 0x45, 0x00, 0xc4, 0x8e, 0x21, 0x00, 0x00, 0x1e, 0x00, 0x00, 0x00, 0xfd, 0x00, 0x18,
+	0x64, 0x14, 0x96, 0x1e, 0x00, 0x0a, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x00, 0x00, 0x00, 0xfc,
+	0x00, 0x4c, 0x6f, 0x6e, 0x74, 0x69, 0x75, 0x6d, 0x20, 0x73, 0x65, 0x6d, 0x69, 0x0a, 0x01, 0x64,
+	0x02, 0x03, 0x1d, 0xf0, 0x4a, 0x01, 0x04, 0x10, 0x1f, 0x20, 0x21, 0x22, 0x5d, 0x5e, 0x5f, 0x23,
+	0x09, 0x04, 0x01, 0x83, 0x01, 0x00, 0x00, 0x65, 0x03, 0x0c, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xba,
+};
+
+static bool use_mac_fallback(struct state *s, int blocks, bool bus_ok)
+{
+	if (!mac_fallback || aspect_mode != 'M' || !offer_qhd || !prefer_qhd ||
+	    s->mask != (1u << PORT_CAPTURE) || blocks == 2 || !bus_ok ||
+	    (s->have_rx_edid && !s->fallback_active)) {
+		s->capture_failures = 0;
+		return false;
+	}
+	if (s->capture_failures < 3)
+		s->capture_failures++;
+	return s->capture_failures == 3;
+}
+
 /* Reads the sinks, decides the EDID, writes it when it changed (or when forced). */
 static void refresh_edid(struct state *s, bool force)
 {
+	unsigned before = bus_errors;
 	uint8_t cap[256], mon[256], rx[256];
 	int cap_blocks = (s->mask & (1u << PORT_CAPTURE)) ? read_sink_edid(PORT_CAPTURE, cap) : 0;
 	bool monitor = s->mask & (1u << PORT_MONITOR);
 	int mon_blocks = monitor ? read_sink_edid(PORT_MONITOR, mon) : 0;
 
+	if (!(s->mask & (1u << PORT_CAPTURE)))
+		logmsg(LOG_DEBUG, "TX1 absent, skipping DDC");
+	bool fallback = use_mac_fallback(s, cap_blocks, before == bus_errors);
+	if (s->fallback_active && s->mask != (1u << PORT_CAPTURE)) {
+		/* Never expose the headless profile on a newly attached loop-out. */
+		rx_hpd(false);
+		s->have_rx_edid = s->fallback_active = false;
+	}
+	if (before != bus_errors)
+		return;
+	if (fallback) {
+		/* Recheck after the DDC wait, including any monitor hotplug. */
+		if (tx_mask() != (1 << PORT_CAPTURE))
+			return;
+		memcpy(cap, known_capture, sizeof(cap));
+		cap_blocks = 2;
+	}
+
 	/* DVI mode on ports whose sink has no CEA block. */
 	bank(0x70);
 	uint8_t aa = rd(0xaa);
+	if (before != bus_errors)
+		return;
 	aa = (uint8_t)((cap_blocks == 2) ? (aa & ~(1u << PORT_CAPTURE)) : (aa | (1u << PORT_CAPTURE)));
 	aa = (uint8_t)((!monitor || mon_blocks == 2) ? (aa & ~(1u << PORT_MONITOR)) : (aa | (1u << PORT_MONITOR)));
-	wr(0xaa, aa);
+	if (wr(0xaa, aa))
+		return;
 
 	if (cap_blocks != 2) {
 		if (s->have_rx_edid && !force)
@@ -1110,11 +1220,23 @@ static void refresh_edid(struct state *s, bool force)
 		if (monitor && mon_blocks >= 1)
 			apply_monitor(rx, mon);
 	}
+	if (fallback && (!edid_block0_ok(rx) || !edid_has_cea(rx) ||
+	    dtd_hactive(rx + 54) != 2304 || dtd_vactive(rx + 54) != 1440 ||
+	    dtd_khz(rx + 54) != 218750))
+		return;
 	if (!force && s->have_rx_edid && !memcmp(rx, s->rx_edid, 256)) {
+		s->fallback_active = fallback;
 		logmsg(LOG_DEBUG, "EDID unchanged");
 		return;
 	}
-	write_rx_edid(rx);
+	if (fallback)
+		logmsg(LOG_WARNING, "TX1 DDC unavailable, using verified 2304x1440 fallback");
+	if (!write_rx_edid(rx)) {
+		logmsg(LOG_ERR, "EDID write failed, dropping cache");
+		s->have_rx_edid = false;
+		return;
+	}
+	s->fallback_active = fallback;
 	memcpy(s->rx_edid, rx, 256);
 	s->have_rx_edid = true;
 }
@@ -1264,8 +1386,6 @@ static int run(void)
 			next = now_ms() + CYCLE_MS;
 			/* No EDID yet (the capture chip's could not be read at start): try again every cycle,
 			 * since without one the computer sends nothing and nothing else would retry. */
-			if (!s.have_rx_edid && (s.mask & (1u << PORT_CAPTURE)))
-				refresh_edid(&s, false);
 
 			int now_src = source_connected();
 			if (now_src != src) {
@@ -1279,7 +1399,12 @@ static int run(void)
 			}
 			int read = tx_mask();
 			unsigned m = read < 0 ? s.mask : (unsigned)read; /* a failed read changes nothing */
+			if (read < 0)
+				s.capture_failures = 0;
+			if (read >= 0 && m == s.mask && !s.have_rx_edid && (m & (1u << PORT_CAPTURE)))
+				refresh_edid(&s, false);
 			if (m != s.mask) {
+				s.capture_failures = 0;
 				logmsg(LOG_INFO, "outputs connected: TX1 %s, TX3 %s",
 				       m & (1u << PORT_CAPTURE) ? "yes" : "no", m & (1u << PORT_MONITOR) ? "yes" : "no");
 				if ((m ^ s.mask) & (1u << PORT_MONITOR))
@@ -1288,8 +1413,10 @@ static int run(void)
 				tx_all_off();
 				if (m)
 					refresh_edid(&s, false);
-				else
+				else {
+					s.have_rx_edid = s.fallback_active = false;
 					rx_hpd(false);
+				}
 			}
 			if (!s.tune_pending)
 				recover_capture(&s, update_outputs(&s));
@@ -1302,10 +1429,18 @@ static int run(void)
 #ifndef LT86102D_TEST
 int main(int argc, char **argv)
 {
+#ifdef RM10_LAB_MAC
+	/* Trial initramfs only. Service arguments and the installed OS stay intact. */
+	verbose = 1;
+	mac_fallback = offer_qhd = prefer_qhd = true;
+	aspect_mode = 'M';
+#endif
 	int opt;
-	while ((opt = getopt(argc, argv, "vqQMWl:p:w:")) != -1) {
+	while ((opt = getopt(argc, argv, "vFqQMWl:p:w:")) != -1) {
 		if (opt == 'v')
 			verbose = 1;
+		else if (opt == 'F')
+			mac_fallback = true;
 		else if (opt == 'q' || opt == 'Q' || opt == 'M' || opt == 'W') {
 			offer_qhd = true;
 			prefer_qhd = opt != 'q';
@@ -1317,9 +1452,13 @@ int main(int argc, char **argv)
 		else if (opt == 'w')
 			watch_path = optarg;
 		else {
-			fprintf(stderr, "usage: %s [-v] [-q|-Q|-M|-W] [-l hpd_low_ms] [-p privacy_file] [-w watch_path]\n", argv[0]);
+			fprintf(stderr, "usage: %s [-v] [-q|-Q|-M [-F]|-W] [-l hpd_low_ms] [-p privacy_file] [-w watch_path]\n", argv[0]);
 			return 2;
 		}
+	}
+	if (mac_fallback && aspect_mode != 'M') {
+		fprintf(stderr, "-F requires -M\n");
+		return 2;
 	}
 	openlog("lt86102d", LOG_PID, LOG_DAEMON);
 

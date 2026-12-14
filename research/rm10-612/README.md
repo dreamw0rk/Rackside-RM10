@@ -1,7 +1,7 @@
 # RM10 Linux 6.12 laboratory build
 
 **Experimental. Two trials using early HEVC transmission ended in
-unexpected board resets. The 6.12 trials did not obtain stable HDMI input.**
+unexpected board resets. The first trials failed to capture HDMI. A later [diagnostic boot](#hdmi-follow-up-on-december-15) succeeded.**
 Keep the normal boot image and OS unchanged. This directory contains build
 tools only. It does not install the kernel, modify partitions or start a test.
 
@@ -27,8 +27,8 @@ panicked in rkisp_runtime_resume when udev probed a camera device. The RM10
 capture node is stream_cif_mipi_id0. The 6.12 tree already has the VEPU511
 split flag offsets. The dtb preserves RKCIF, LT6911C and the HDMI splitter.
 The test image includes a GPIO character device variant of lt86102d. It
-requests GPIO4 pins 7 and 8 and checks the chip label. The daemon started but
-could not read the capture chip EDID on this kernel. Wi-Fi is unavailable in
+requests GPIO4 pins 7 and 8 and checks the chip label. In the third trial the daemon started but
+could not read the capture chip EDID. Wi-Fi is unavailable in
 the test image. The normal 6.1 system, its modules and its daemon are unchanged.
 
 ## Rollback design and observations
@@ -54,3 +54,50 @@ A timed-out I2C transfer to 0x38 was logged during the final reset. No
 cause has been confirmed. Prioritize a serial console, a reliable EDID read
 and repeated local encoder tests without streaming before any further deployment.
 See [Moonlight](../../src/moonlight/README.md) for transport and timing details.
+
+## HDMI follow-up on December 15
+
+A subsequent diagnostic boot used the same kernel Image and dtb as in the
+third trial, with an updated initramfs. Set `RM10_LAB_MAC=1` when running
+build.sh or make-fit.sh to enable verbose GPIO character device diagnostics
+and the optional [headless fallback](../../src/lt86102d/README.md) for that
+image only. Leave the variable unset to retain the regular EDID policy.
+
+On this boot, both TX1 EDID blocks were read successfully at startup and
+again after a controller restart. Neither read needed the fallback. HDMI
+capture delivered 2304×1440 NV12 at 59.94 Hz. The CSI-2 receiver logged
+ECC/CRC events at stream start. The lab ran for about 210 seconds and was
+rebooted normally into 6.1.172. The earlier resets with network streaming
+remain unexplained. No recommendation to replace the normal boot follows.
+
+The [GL.iNet RM10 source](https://github.com/gl-inet/kernel-6.1/blob/72f030f46063a2b69395f73d0ac9d28081dd0dfc/drivers/media/i2c/lt6911uxc.c)
+uses a different compatible string and resolution GPIO binding. Verify its
+translation unit in a disposable configured tree after the kernel build.
+
+```sh
+rev=72f030f46063a2b69395f73d0ac9d28081dd0dfc
+curl -fLsS "https://raw.githubusercontent.com/gl-inet/kernel-6.1/$rev/drivers/media/i2c/lt6911uxc.c" -o gl-lt6911uxc.c
+python3 /path/to/Rackside-RM10/research/rm10-612/check-vendor.py linux gl-lt6911uxc.c
+```
+
+The check verifies the source digest and adapts the I²C probe, V4L2
+subdevice state and interval callbacks and string copying. The vendor source
+still has four warnings including unchecked regulator enables. It lacks
+query_dv_timings, g_dv_timings and g_input_status. No replacement driver
+was registered. The lab retained the Rackside LT6911C implementation.
+
+For a bounded encoder-only run with the existing synthetic test assets and
+an idle device, from src/moonlight use the following commands. Use join
+only on the matching opt-in kernel. Each invocation checks the active
+encoder sessions, runs under kvmd in a temporary RAM directory and requests
+a private network namespace. No HDMI pixels are read by this program.
+
+```sh
+test/encoder-only.sh HOST SSH_IDENTITY KNOWN_HOSTS whole 600
+test/encoder-only.sh HOST SSH_IDENTITY KNOWN_HOSTS join 600
+```
+
+The timing pairs are median and p95 in milliseconds. Join records the first
+MPP callback, waits for the complete access unit and validates split markers
+without sending any frames. Throughput includes Python setup, synthetic
+drawing and hashing. Peak temperatures are sampled every 30 frames.

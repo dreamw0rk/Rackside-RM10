@@ -20,7 +20,7 @@ def board_sample(output, i):
     print(i, now(), tx, sum(ticks), ticks[3] + ticks[4], temp, file=output)
 
 
-def video(mode, width=None, kbps=None):
+def video(mode, width=None, kbps=None, *, collect_board=True):
     sizes = ((1920, 1080), (2560, 1440), (2304, 1440), (1920, 1200))
     if mode == "ml":
         index = int(os.environ["RM10_FIXTURE_MODE"])
@@ -145,7 +145,7 @@ def video(mode, width=None, kbps=None):
                     time.sleep(sleep)
                 i = max(i, (now() - base) * 60 // 1000000)
                 prev = i
-                if i >= next_sample:
+                if collect_board and i >= next_sample:
                     board_sample(counters, i)
                     next_sample = i + 15
                 fcntl.ioctl(fd, 0x40086200, struct.pack("Q", 2))

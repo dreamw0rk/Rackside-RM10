@@ -59,3 +59,28 @@ The headless `-M` and `-W` flags select 16:10 preferred modes with reduced blank
 - The vendor program could copy monitor-name descriptors from `/etc/kvmd/user/edid.txt` when both
   outputs are connected. `lt86102d` uses the capture chip's EDID as is.
 - Tested with a 4K monitor on the loop-out. Monitor hot-plug and a 1080p-only monitor are still to test.
+
+## TX1 diagnostics and optional EDID recovery
+
+With `-v`, check TX1 and TX3 hotplug status, splitter reset and each failed
+DDC block/segment. The I²C log identifies a failed transfer to the splitter
+at 0x38. A DDC failure is a separate transaction through the splitter to the
+sink. An absent TX1 skips that transaction. The daemon also distinguishes
+a missing extension, a bad header, an invalid CTA format and a checksum error.
+
+The optional `-M -F` profile uses the existing capture fixture only after
+three failed two-block reads with TX1 present, TX3 absent, no successful
+EDID cached and no splitter I²C error during those reads. It checks the
+hotplug state again before using the fixture and verifies both checksums
+and the 2304×1440 preferred mode. A changed port mask drops the fallback.
+The normal service does not request this mode. Neither profile flashes the
+LT6911C. Publishing an EDID can interrupt HDMI input.
+
+The mock tests run without a board. From this directory on Linux run
+
+```sh
+gcc -O1 -g -fsanitize=address,undefined -o /tmp/rm10-ddc-test test/ddc_test.c
+/tmp/rm10-ddc-test
+```
+
+The EDID fixture test above verifies the embedded capture bytes as well.

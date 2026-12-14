@@ -53,6 +53,7 @@ int main(int argc, char **argv)
 	if (argc != 4) { puts("usage: edid_test capture.hex monitor.hex expected.hex"); return 2; }
 	if (load(argv[1], cap) != 256 || load(argv[2], mon) != 256 || load(argv[3], ref) != 256) { puts("load"); return 1; }
 	int fails = 0;
+	if (memcmp(cap, known_capture, 256)) { puts("embedded capture fixture differs"); fails++; }
 	printf("capture chip takes 4K30: %d\n", sink_takes_4k30(cap, 2));
 	printf("monitor takes 4K30: %d\n", sink_takes_4k30(mon, 2));
 	if (!sink_takes_4k30(mon, 2)) fails++;

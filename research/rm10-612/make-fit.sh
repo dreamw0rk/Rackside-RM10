@@ -50,7 +50,11 @@ s = s.replace(marker, r'''
 Path("trial-init.c").write_text(s)
 PY
 gcc -Os -static -s -o initramfs/init trial-init.c
-gcc -Os -static -s -DRM10_GPIO_CDEV -o initramfs/lt86102d "$base/src/lt86102d/lt86102d.c"
+lab_flags=(-DRM10_GPIO_CDEV)
+if [[ ${RM10_LAB_MAC:-0} == 1 ]]; then
+    lab_flags+=(-DRM10_LAB_MAC)
+fi
+gcc -Os -static -s "${lab_flags[@]}" -o initramfs/lt86102d "$base/src/lt86102d/lt86102d.c"
 ! strings initramfs/init | grep -F /dev/mmcblk0p3 || exit 1
 strings initramfs/init |grep -F /userdata/system/os/a.squashfs
 python3 -I "$b/mkboot.py" cpio initramfs initramfs.cpio
