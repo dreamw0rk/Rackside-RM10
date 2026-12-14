@@ -166,3 +166,89 @@ The timing pairs are median and p95 in milliseconds. Join records the first
 MPP callback, waits for the complete access unit and validates split markers
 without sending any frames. Throughput includes Python setup, synthetic
 drawing and hashing. Peak temperatures are sampled every 30 frames.
+
+## Direct CSI-2 and line capture experiment
+
+For the disposable RM10 6.12 trial use RM10_LAB_MAC=1,
+RM10_LAB_LT6911_GUARDS=1, RM10_LAB_SLICE_IRQ=1 and RM10_LAB_CSI_LINE=1.
+The fourth switch checks the exact post-port source and applies
+[csi-line.patch](csi-line.patch). All switches default off. The HDMI
+tests below use the Rackside LT6911C port and RKCIF directly. No GL.iNet
+driver, ISP graph, DVBM engine or custom HDMI register write is involved.
+
+### Receiver diagnostics
+
+The CSI host now resets counters before enabling interrupts. For a
+single RV1126B receiver the two stop records contain the IRQ number,
+receiver start, first observed CIF SOF, first and last error timestamps
+in monotonic ns (0 if absent), pre-SOF event count and status OR,
+post-SOF event count and status OR. Status words are hex. Existing error
+logging, notifications and IRQ masks are preserved. No SOF means that
+the session cannot be classified. Compare with the per-frame timestamps,
+not the rate-limited console messages.
+
+### Ownership and end-of-frame
+
+The RV1126B receiver can wake the capture thread partway through a frame.
+The downstream RKCIF driver returns a sync_file descriptor in the four
+timecode.userbits bytes when low_latency is enabled. The lab requires
+a valid rkcif fence for every early dequeue. A missing end or cancellation
+signals an error rather than success. The instrumented kernel also fixes
+a debug read of a transient fence, release of an already installed fd
+number, and parsing of the low_latency sysfs value.
+
+A critical overload test returned stale rows and a vb2 warning with
+the default RV1126B dummy sink disabled. The launcher now checks that
+is_use_dummybuf is enabled for every line trial. The kernel's final guard
+also rejects an early start without it. The measurements used that setting
+on the board before this extra guard was compiled. With the dummy sink,
+intentional overload resulted in skipped sequences, no stale row markers
+and no second warning. A spare sink does not prevent every possible DMA
+or synchronization failure. Never give an unfinished whole frame to MPP.
+
+### Repeating a controlled measurement
+
+Use a private lab system with the temporary kernel, idle video and encoder,
+and KVM stopped. The runner does not change services or boot selection.
+The probe needs a progressive 2304×1440 NV12 input on the first video node.
+It sends no HID input, saves no video and has no network transport. Build
+on the host with the same MPP_SRC, RM10_LIB and Zig as src/moonlight.
+
+```sh
+./build-line-probe.sh ./line-probe
+python3 -B -m unittest discover -s . -p 'test_line_stats.py'
+```
+
+Stage the binary as /run/rm10-line/probe owned by root, mode 0755.
+Run line_lab.py on the test system as root. It opens read-only sysfs
+descriptors, launches the probe as kvmd and restores the three controls
+in a finally block. The arguments are sessions, frames, wake line,
+upper height and mode. Use an isolated test boot and check the matching
+image hash first. The release alone does not identify the patch set.
+
+```sh
+python3 -I -B line_lab.py 1 450 0 0 6 > whole.log
+python3 -I -B line_lab.py 1 450 576 448 7 > bands.log
+journalctl -b -k -o cat | grep 'rm10-csi ' > receiver.log
+python3 -B line_stats.py whole.log
+python3 -B line_stats.py bands.log --journal receiver.log
+```
+
+Modes 0 and 1 measure timestamps and verify copied rows. Mode 2
+encodes the upper region only. Mode 3 is a slow sequential stress test.
+Mode 4 encodes a complete copied frame. Mode 5 overlaps two copies.
+Mode 6 uses a full DMA-BUF after capture. Mode 7 compares DMA cropping
+against a synthetic copied reference first. It then copies only the
+upper rows of each early dequeue into private RAM. After the end fence,
+a second HEVC context reads the lower crop directly from the DMA-BUF
+with full vertical stride. The buffer is held until MPP returns. A marker
+in every upper Y and UV row detects stale slots, even on static HDMI.
+The copy is also compared in full with those rows after the fence.
+Discard a trial on any mismatch, timeout, new warning or fence failure.
+
+Timing triples are p50, p95 and max from numeric output. Eight initial
+frames are excluded per session, except from integrity and sequence checks.
+The two HEVC outputs are independent coded pictures. They cannot be
+concatenated into one HEVC frame or used by an unmodified Moonlight client.
+This is a capture-to-encoder experiment, with no network, decode, display,
+or visual quality measurement.

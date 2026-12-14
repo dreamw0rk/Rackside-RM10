@@ -28,6 +28,14 @@ tar xzf "$tarball" -C linux --strip-components=1 "kernel-$id"
         git apply --unidiff-zero --whitespace=error --no-index "$lab/vepu511.patch"
         echo "fbd32d9d204f2030d32ba5f6e81c54fd0b33dc2a9c8d216cba6f21ecaa5ed058  $driver" | sha256sum -c -
     fi
+    if [[ ${RM10_LAB_CSI_LINE:-0} == 1 ]]; then
+        cif=drivers/media/platform/rockchip/cif
+        before=$(cat "$cif"/{mipi-csi2.c,mipi-csi2.h,capture.c,dev.c} | sha256sum)
+        test "${before%% *}" = aa064f473d213685b4c76be1d25fde785c9d9b819e4eea96d46b0baea20b08f8
+        git apply --unidiff-zero --whitespace=error --no-index "$lab/csi-line.patch"
+        after=$(cat "$cif"/{mipi-csi2.c,mipi-csi2.h,capture.c,dev.c} | sha256sum)
+        test "${after%% *}" = 08c7ce96e71402238aa382283cefc26fd2e19aea83d6755cc3b75354b7d08d90
+    fi
     export ARCH=arm64 LOCALVERSION=-rm10-slice1
     make rv1126bp_gl_rm10_defconfig
     printf 'CONFIG_IKCONFIG=y\nCONFIG_IKCONFIG_PROC=y\n' > ../extra.config

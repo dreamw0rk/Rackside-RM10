@@ -1,0 +1,144 @@
+--- a/drivers/media/platform/rockchip/cif/mipi-csi2.c
++++ b/drivers/media/platform/rockchip/cif/mipi-csi2.c
+@@ -284,0 +285,7 @@
++	/* Clear counters before enabling the receiver. Startup IRQs count too. */
++	for (i = 0; i < RK_CSI2_ERR_MAX; i++)
++		csi2->err_list[i].cnt = 0;
++	memset(&csi2->rm10, 0, sizeof(csi2->rm10));
++	if (csi2->match_data->chip_id == CHIP_RV1126B_CSI2 &&
++	    csi2->csi_info.csi_num == 1)
++		csi2->rm10.start_ns = ktime_get_ns();
+@@ -297,3 +303,0 @@
+-	for (i = 0; i < RK_CSI2_ERR_MAX; i++)
+-		csi2->err_list[i].cnt = 0;
+-
+@@ -322,0 +327,11 @@
++	}
++	/* IRQ handlers have quiesced. Do not print every line or frame. */
++	if (csi2->rm10.start_ns) {
++		for (i = 0; i < 2; ++i) {
++			typeof(csi2->rm10.irq[0]) *q = &csi2->rm10.irq[i];
++
++			pr_info("rm10-csi %d %llu %llu %llu %llu %u %x %u %x\n",
++				i + 1, csi2->rm10.start_ns, READ_ONCE(csi2->rm10.sof_ns),
++				q->first_ns, q->last_ns, q->count[0], q->bits[0],
++				q->count[1], q->bits[1]);
++		}
+@@ -584,0 +600,2 @@
++		if (csi2_dev->rm10.start_ns && !READ_ONCE(csi2_dev->rm10.sof_ns))
++			WRITE_ONCE(csi2_dev->rm10.sof_ns, ktime_get_ns());
+@@ -888,0 +906,20 @@
++/* Keep the raw status even if the regular error log is rate limited.
++ * The boundary here is the first observed CIF SOF, not PHY lock.
++ */
++static void rm10_csi_status(struct csi2_dev *csi, int id, u32 status, u64 now)
++{
++	typeof(csi->rm10.irq[0]) *q = &csi->rm10.irq[id];
++	u64 sof;
++	int phase;
++
++	if (!csi->rm10.start_ns)
++		return;
++	sof = READ_ONCE(csi->rm10.sof_ns);
++	phase = sof && now >= sof;
++	if (!q->first_ns)
++		q->first_ns = now;
++	q->last_ns = now;
++	q->bits[phase] |= status;
++	q->count[phase]++;
++}
++
+@@ -914,0 +952 @@
++		rm10_csi_status(csi2, 0, val, cur_timestamp);
+@@ -1033,0 +1072 @@
++		rm10_csi_status(csi2, 1, val, cur_timestamp);
+--- a/drivers/media/platform/rockchip/cif/mipi-csi2.h
++++ b/drivers/media/platform/rockchip/cif/mipi-csi2.h
+@@ -188,0 +189,8 @@
++	/* One writer per hardware IRQ on the single-host RM10. */
++	struct {
++		u64 start_ns, sof_ns;
++		struct {
++			u64 first_ns, last_ns;
++			u32 count[2], bits[2];
++		} irq[2];
++	} rm10;
+--- a/drivers/media/platform/rockchip/cif/capture.c
++++ b/drivers/media/platform/rockchip/cif/capture.c
+@@ -6504,0 +6505 @@
++		dma_fence_set_error(stream->rkcif_fence->fence, -EIO);
+@@ -6567,0 +6569 @@
++		dma_fence_set_error(stream->rkcif_fence->fence, -ECANCELED);
+@@ -6583 +6585 @@
+-			put_unused_fd(vb_fence->fence_fd);
++			/* fd_install already transferred the descriptor to the file table. */
+@@ -9339 +9341,16 @@
+-	if (dev->wait_line_cache != 0) {
++	if (dev->chip_id == CHIP_RV1126B_CIF && !dev->sditf[0] &&
++	    stream->id == RKCIF_STREAM_MIPI_ID0) {
++		u32 line = READ_ONCE(dev->wait_line_cache);
++
++		/* Never recycle an application-owned ping-pong slot when the
++		 * consumer falls behind. The direct RV1126B path disables the
++		 * dummy sink by default, even with USE_DUMMY_BUF configured.
++		 */
++		if (!!line != stream->low_latency ||
++		    (line && (!dev->is_use_dummybuf || line >= stream->pixm.height))) {
++			ret = -EINVAL;
++			goto destroy_buf;
++		}
++		dev->wait_line = line;
++		stream->is_line_wake_up = !!line;
++	} else if (dev->wait_line_cache != 0) {
+@@ -11344,4 +11361,3 @@
+-	if (stream->low_latency && stream->rkcif_fence)
+-		v4l2_dbg(2, rkcif_debug, &stream->cifdev->v4l2_dev, "%s: fence:%p, fence fd:%d\n",
+-			__func__, stream->rkcif_fence->fence,
+-			stream->rkcif_fence->fence_fd);
++	if (!ret && stream->low_latency)
++		v4l2_dbg(2, rkcif_debug, &stream->cifdev->v4l2_dev,
++			 "%s: dequeued buffer %u\n", __func__, p->index);
+--- a/drivers/media/platform/rockchip/cif/dev.c
++++ b/drivers/media/platform/rockchip/cif/dev.c
+@@ -951,24 +951,17 @@
+-	int i, index;
+-	char val[4];
+-
+-	if (buf) {
+-		index = 0;
+-		for (i = 0; i < len; i++) {
+-			if (buf[i] == ' ')
+-				continue;
+-			else if (buf[i] == '\0')
+-				break;
+-			val[index] = buf[i];
+-			index++;
+-			if (index == 4)
+-				break;
+-		}
+-
+-		for (i = 0; i < index; i++) {
+-			if (val[i] - '0' == 0)
+-				cif_dev->stream[i].low_latency = false;
+-			else
+-				cif_dev->stream[i].low_latency = true;
+-		}
+-	}
+-
++	bool val[4];
++	size_t i, n = 0;
++
++	for (i = 0; i < len; i++) {
++		if (buf[i] == ' ' || buf[i] == '\n' || buf[i] == '\t')
++			continue;
++		if (n == ARRAY_SIZE(val) || (buf[i] != '0' && buf[i] != '1'))
++			return -EINVAL;
++		val[n++] = buf[i] == '1';
++	}
++	if (!n)
++		return -EINVAL;
++	for (i = 0; i < n; ++i)
++		if (cif_dev->stream[i].state == RKCIF_STATE_STREAMING)
++			return -EBUSY;
++	for (i = 0; i < n; ++i)
++		WRITE_ONCE(cif_dev->stream[i].low_latency, val[i]);

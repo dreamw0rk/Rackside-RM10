@@ -49,6 +49,9 @@ typedef struct {
     MppBufferGroup group;
     MppBuffer buffer;
     int w, h, ready, parts;
+#ifdef VE_LAB_BAND
+    int source_y;
+#endif
     int64_t index;
 #ifdef VE_LAB_TIMING
     int trace;
@@ -185,7 +188,12 @@ int ve_frame_parts(Encoder *v, const void *src, size_t len, void *out, size_t ca
     int running=0;
     MppPacket p = NULL;
     MppBuffer dma = NULL;
-    if (!v || len != (size_t)v->w*v->h*3/2) return -1;
+    if (!v) return -1;
+    int stride_h=v->h;
+#ifdef VE_LAB_BAND
+    stride_h+=v->source_y;
+#endif
+    if (len != (size_t)v->w*stride_h*3/2) return -1;
     *imported = 0;
     if (fd >= 0) {
         MppBufferInfo info = {0};
@@ -197,6 +205,7 @@ int ve_frame_parts(Encoder *v, const void *src, size_t len, void *out, size_t ca
     if (dma) {
         *imported = 1;
     } else {
+        if (!src || stride_h!=v->h) return -1;
         void *mapped = mpp_buffer_get_ptr(v->buffer);
         if (!mapped) return -1;
         TRY(mpp_buffer_sync_begin(v->buffer));
@@ -208,7 +217,10 @@ int ve_frame_parts(Encoder *v, const void *src, size_t len, void *out, size_t ca
     mpp_frame_set_width(f,v->w);
     mpp_frame_set_height(f,v->h);
     mpp_frame_set_hor_stride(f,v->w);
-    mpp_frame_set_ver_stride(f,v->h);
+    mpp_frame_set_ver_stride(f,stride_h);
+#ifdef VE_LAB_BAND
+    if (v->source_y) mpp_frame_set_offset_y(f,v->source_y);
+#endif
     mpp_frame_set_fmt(f,MPP_FMT_YUV420SP);
     mpp_frame_set_pts(f,v->index);
     mpp_frame_set_buffer(f,dma ? dma : v->buffer);
