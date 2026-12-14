@@ -107,7 +107,9 @@ def valid(frame, fourcc, since):
             and frame["data"] and frame["grab_begin_ts"] > 0 and frame["grab_end_ts"] > since)
 
 
-def capture(memsink, raw_name, count, require_sha=None):
+def capture(memsink, raw_name, count, require_sha=None, *, match_all=False):
+    if match_all and not 1 <= count <= 16:
+        raise ValueError("At most 16 matched reference frames")
     # Keep just a few frames in memory while MPP catches up. Never use nearest-time matching.
     recent = collections.deque()
     stop = threading.Event()
@@ -163,7 +165,9 @@ def capture(memsink, raw_name, count, require_sha=None):
                 if byte_count > 32 << 20:
                     raise RuntimeError("Encoded sample exceeded the 32 MiB budget")
                 packets.append(packet)
-                if index in (0, count-1):
+                if match_all and index == 0 and count * packet["width"] * packet["height"] * 3 // 2 > 64 << 20:
+                    raise RuntimeError("Matched capture exceeds the RAM budget")
+                if match_all or index in (0, count-1):
                     deadline = time.monotonic() + .010
                     while True:
                         match = next((raw for raw in tuple(recent) if stamp(raw) == stamp(packet)), None)

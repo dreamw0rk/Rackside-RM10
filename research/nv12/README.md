@@ -38,3 +38,7 @@ After an abnormal termination, check `systemctl is-active kvmd`, the test-only f
 - RGB previews assume limited-range BT.709 by default. Pass `--matrix bt601` for another rendering. Color conversion does not affect measurements. NV12 is already 4:2:0. This comparison isolates the encoder and decoder and cannot measure HDMI conversion losses, transport issues or browser scaling.
 
 Run the offline tests with `python3 -B -m unittest -v test_compare` from this directory. The integration fixtures require the libx264 encoder. They contain synthetic data only.
+
+## Lossless streaming and HEVC
+
+See [the experimental SSH viewer and benchmark](stream/README.md) for exact NV12 deltas, hardware HEVC and comparisons against Direct H.264.

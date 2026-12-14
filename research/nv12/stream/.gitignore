@@ -1,0 +1,11 @@
+build/
+*.so
+*.dylib
+*.es
+*.log
+*.hevc
+*.h265
+*.nvt
+*.json
+__pycache__/
+report.html
