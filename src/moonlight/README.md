@@ -267,6 +267,37 @@ python3 -B test/slice_report.py whole=build/sl1whole-60-0-ml.client \
     join=build/sl2join-60-0-ml.client early=build/sl3early-60-0-ml.client
 ```
 
+### Local receiver on RM10
+
+The synthetic test has three pipe modes on the 6.12 trial kernel. Use an
+idle encoder and the same build assets as for the Mac test. No Moonlight
+service or live HDMI source is involved in these modes.
+
+```sh
+for mode in whole early join join early whole; do
+    test/encoder-only.sh "$HOST" "$ID" "$PINNED" "pipe-$mode" 480 || break
+done
+```
+
+Each invocation starts a producer and a receiver in a temporary directory,
+under the unprivileged service account and with a private network namespace.
+The producer uses the MPP callback and the same 13-byte frame header as the
+Moonlight server. The receiver timestamps complete reads, validates flags,
+sizes and source timestamps, then reconstructs each access unit. Both peers
+hash the ordered sequence of length-prefixed units. The producer hashes its
+original, unsplit byte sequence after writing each unit. A mismatch invalidates
+the entire run. No encoded frames are retained.
+
+Use 300–3600 frames. The test verifies all frames and omits the first 3 s and
+last 200 ms from timing statistics. Pairs in ms are median and p95. The
+first_received_ms value records when the complete first message is available.
+The complete_ms value ends when the last message is available. The time
+difference between those events is lead_ms. The before_eoi count compares
+first arrival to the observed end of MPP output in the same monotonic clock.
+Join enables hardware slices and sends one complete message. Early transmits
+an eligible first slice immediately. Timing does not include video decoding.
+The callback can block on the pipe, so compare the full MPP times too.
+
 ## Upstream notices
 
 Mooncrater 0.1.0 includes code adapted from moonshine by Hans Gaiser. See its LICENSE-MIT, LICENSE-APACHE, src/transport/moonlight/LICENSE, PROVENANCE.md and THIRD_PARTY_LICENSES.md inside the pinned crate. Keep those notices with any redistribution. The test client links moonlight-common-c and its dependencies under their upstream terms. The capture build uses this repository's existing patched uStreamer and Zstandard. No third-party source trees or built executables are committed.

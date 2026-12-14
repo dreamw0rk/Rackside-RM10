@@ -20,7 +20,7 @@ def board_sample(output, i):
     print(i, now(), tx, sum(ticks), ticks[3] + ticks[4], temp, file=output)
 
 
-def video(mode, width=None, kbps=None, *, collect_board=True):
+def video(mode, width=None, kbps=None, *, collect_board=True, after_send=None):
     sizes = ((1920, 1080), (2560, 1440), (2304, 1440), (1920, 1200))
     if mode == "ml":
         index = int(os.environ["RM10_FIXTURE_MODE"])
@@ -192,20 +192,32 @@ def video(mode, width=None, kbps=None, *, collect_board=True):
                 mark = raw[-24:].hex()
                 print(i, a, b, typ.decode(), len(raw), mark, file=stats)
                 print(i, a, first or b, b, prefix, n, sent, file=parts)
-                yield (
-                    (
-                        b"\x02"
-                        + struct.pack(
-                            "<BB4H", key.value, dma.value, 0, min(b - a, 65535), 0, 0
-                        )
-                        + (body if hybrid else b"H" + au)
-                        if mode != "ml"
-                        else au[sent:]
-                    ),
-                    a,
-                    key.value | (index << 1) | (0x40 if sent else 0),
-                    dma.value,
-                )
+                try:
+                    yield (
+                        (
+                            b"\x02"
+                            + struct.pack(
+                                "<BB4H",
+                                key.value,
+                                dma.value,
+                                0,
+                                min(b - a, 65535),
+                                0,
+                                0,
+                            )
+                            + (body if hybrid else b"H" + au)
+                            if mode != "ml"
+                            else au[sent:]
+                        ),
+                        a,
+                        key.value | (index << 1) | (0x40 if sent else 0),
+                        dma.value,
+                    )
+                finally:
+                    # The local receiver checks the complete original AU. Hash
+                    # only after both pipe writes so it is outside latency.
+                    if after_send is not None:
+                        after_send(au)
     finally:
         free(enc)
         del src
