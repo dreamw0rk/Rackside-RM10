@@ -10,6 +10,37 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#ifdef VE_LAB_REFRESH
+#include <mpp_meta.h>
+#ifndef VE_LAB_TIMING
+#error "Intra refresh fixture is for measured lab builds only"
+#endif
+#endif
+#ifdef VE_LAB_TIMING
+#include <fcntl.h>
+#include <time.h>
+#include <unistd.h>
+#include <sys/stat.h>
+
+// Exclusive to the lab capture build. A pre-created private tmpfs file enables
+// numeric timestamps. No packet, size, DMA address or frame hash is recorded.
+static uint64_t ve_us(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec*1000000 + t.tv_nsec/1000;
+}
+
+static int ve_trace_open(void) {
+    struct stat st;
+    int fd=open("/dev/shm/rm10-ve.trace", O_WRONLY|O_APPEND|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
+    if (fd<0) return -1;
+    if (!fstat(fd,&st) && S_ISREG(st.st_mode) && st.st_uid==geteuid()
+            && (st.st_mode&0777)==0600 && st.st_nlink==1 && st.st_size < (10<<20))
+        return fd;
+    close(fd);
+    return -1;
+}
+#endif
 
 typedef struct {
     MppCtx ctx;
@@ -19,6 +50,13 @@ typedef struct {
     MppBuffer buffer;
     int w, h, ready, parts;
     int64_t index;
+#ifdef VE_LAB_TIMING
+    int trace;
+#ifdef VE_LAB_REFRESH
+    MppEncROIRegion region;
+    MppEncROICfg roi;
+#endif
+#endif
 } Encoder;
 
 void ve_free(Encoder *v) {
@@ -28,6 +66,9 @@ void ve_free(Encoder *v) {
     if (v->cfg) mpp_enc_cfg_deinit(v->cfg);
     if (v->buffer) mpp_buffer_put(v->buffer);
     if (v->group) mpp_buffer_group_put(v->group);
+#ifdef VE_LAB_TIMING
+    if (v->trace>=0) close(v->trace);
+#endif
     free(v);
 }
 
@@ -49,6 +90,18 @@ Encoder *ve_create_parts(int w, int h, int codec, int kbps, int gop, int rows) {
         kbps>(codec==265 ? VE_HEVC_MAX_KBPS : 20000) || gop<0 || gop>600) return NULL;
     Encoder *v = calloc(1,sizeof(*v));
     if (!v) return NULL;
+#ifdef VE_LAB_TIMING
+    v->trace=ve_trace_open();
+#endif
+#ifdef VE_LAB_REFRESH
+    // Stress the transport on an idle *real* HDMI source. Request intra
+    // blocks in the upper slice. This neither writes to DMA nor injects HID.
+    // Keep the region and cfg alive until MPP is destroyed.
+    if (v->trace >= 0 && w == 2304 && h == 1440 && codec == 265) {
+        v->region=(MppEncROIRegion){.w=2304,.h=704,.intra=1,.quality=18,.abs_qp_en=1};
+        v->roi=(MppEncROICfg){.number=1,.regions=&v->region};
+    }
+#endif
     v->w=w; v->h=h;
     MppCodingType type = codec==264 ? MPP_VIDEO_CodingAVC : MPP_VIDEO_CodingHEVC;
     int rate = kbps*1000, fps = (w<=2560 && h<=1440 && codec==265) || h<=1080 ? 60 : 30;
@@ -100,10 +153,23 @@ Encoder *ve_create(int w, int h, int codec, int kbps, int gop) {
 // Hold the imported DMA buffer through EOI, including while sending the prefix.
 // On Rockchip MPP, encode_put_frame waits for the input task to return.
 // Drain slice notifications in parallel instead of sitting on that barrier.
-typedef struct { Encoder *v; MppFrame f; int result; } VeSubmit;
+typedef struct {
+    Encoder *v;
+    MppFrame f;
+    int result;
+#ifdef VE_LAB_TIMING
+    uint64_t in, out;
+#endif
+} VeSubmit;
 static void *ve_submit(void *arg) {
     VeSubmit *s=arg;
+#ifdef VE_LAB_TIMING
+    s->in=ve_us();
+#endif
     s->result=s->v->api->encode_put_frame(s->v->ctx,s->f);
+#ifdef VE_LAB_TIMING
+    s->out=ve_us();
+#endif
     return NULL;
 }
 
@@ -112,7 +178,10 @@ int ve_frame_parts(Encoder *v, const void *src, size_t len, void *out, size_t ca
                    int fd, int *imported, VePrefix prefix, void *opaque) {
     MppFrame f = NULL;
     pthread_t producer;
-    VeSubmit submit={v,NULL,-1};
+    VeSubmit submit={.v=v,.result=-1};
+#ifdef VE_LAB_TIMING
+    uint64_t begin=ve_us(), first=0, callback=0, final=0, drained=0;
+#endif
     int running=0;
     MppPacket p = NULL;
     MppBuffer dma = NULL;
@@ -143,12 +212,25 @@ int ve_frame_parts(Encoder *v, const void *src, size_t len, void *out, size_t ca
     mpp_frame_set_fmt(f,MPP_FMT_YUV420SP);
     mpp_frame_set_pts(f,v->index);
     mpp_frame_set_buffer(f,dma ? dma : v->buffer);
+#ifdef VE_LAB_REFRESH
+    if (v->roi.number) {
+        MppMeta meta=mpp_frame_get_meta(f);
+        if (!meta) goto fail;
+        TRY(mpp_meta_set_ptr(meta,KEY_ROI_DATA,&v->roi));
+    }
+#endif
     if (v->parts) {
         submit.f=f;
         TRY(pthread_create(&producer,NULL,ve_submit,&submit));
         running=1;
     } else {
+#ifdef VE_LAB_TIMING
+        submit.in=ve_us();
+#endif
         TRY(v->api->encode_put_frame(v->ctx,f));
+#ifdef VE_LAB_TIMING
+        submit.out=ve_us();
+#endif
         mpp_frame_deinit(&f);
     }
     size_t n=0;
@@ -164,8 +246,19 @@ int ve_frame_parts(Encoder *v, const void *src, size_t len, void *out, size_t ca
         memcpy((uint8_t *)out+n,pos,count);
         n+=count;
         mpp_packet_deinit(&p);
-        if (last) break;
+        if (last) {
+#ifdef VE_LAB_TIMING
+            final=ve_us();
+#endif
+            break;
+        }
+#ifdef VE_LAB_TIMING
+        first=ve_us();
+#endif
         if (prefix) prefix(opaque,out,n);
+#ifdef VE_LAB_TIMING
+        callback=ve_us();
+#endif
     }
     if (running) {
         pthread_join(producer,NULL);
@@ -173,7 +266,26 @@ int ve_frame_parts(Encoder *v, const void *src, size_t len, void *out, size_t ca
         if (submit.result) goto fail;
         mpp_frame_deinit(&f);
     }
+#ifdef VE_LAB_TIMING
+    drained=ve_us();
+#endif
     if (dma) mpp_buffer_put(dma);
+#ifdef VE_LAB_TIMING
+    if (v->trace>=0) {
+        uint64_t end=ve_us();
+        char row[256];
+        int bytes=snprintf(row,sizeof(row),"%d %lu %lu %lu %lu %lu %lu %lu %lu\n",
+            v->parts,(unsigned long)begin,(unsigned long)submit.in,(unsigned long)submit.out,
+            (unsigned long)first,(unsigned long)callback,(unsigned long)final,
+            (unsigned long)drained,(unsigned long)end);
+        struct stat st;
+        if (bytes<=0 || bytes>=(int)sizeof(row) || fstat(v->trace,&st)
+                || st.st_size+bytes>(10<<20) || write(v->trace,row,bytes)!=bytes) {
+            close(v->trace);
+            v->trace=-1;
+        }
+    }
+#endif
     v->index++;
     return (int)n;
 fail:

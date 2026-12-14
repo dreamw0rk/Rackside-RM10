@@ -14,7 +14,7 @@ from test_bridge import FakeSink, frame
 
 def fixture(seq, key=False):
     f = frame(seq, key)
-    f.update(width=2304, height=1440, encode_begin_ts=99.99)
+    f.update(width=2304, height=1440, encode_begin_ts=99.99 if seq != 1 else 99.989)
     return f
 
 
@@ -23,7 +23,12 @@ class LiveParts(unittest.TestCase):
         sink = FakeSink([fixture(1, True), middle, fixture(3, True)])
         module = types.SimpleNamespace(Memsink=lambda *a, **k: sink)
         peer = Mock()
-        peer.recv.side_effect = [struct.pack("<Q", 99990000) + data, TimeoutError()]
+        peer.recv.side_effect = [
+            struct.pack("<Q", 99989000) + b"stale",
+            struct.pack("<Q", 99989001),
+            struct.pack("<Q", 99990000) + data,
+            TimeoutError(),
+        ]
         with (
             patch.dict(sys.modules, ustreamer=module),
             patch.object(source.Path, "touch"),

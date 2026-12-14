@@ -54,6 +54,7 @@ def read_sink(peer=None):
     lease = Path("hdmi.lease")
     request = True
     serial = size = None
+    consumed_us = 0
     last = time.monotonic()
     with ustreamer.Memsink("kvmd::hybrid2::raw", wait_timeout=0.12) as sink:
         while True:
@@ -65,16 +66,34 @@ def read_sink(peer=None):
                 pass
             prefix = None
             if peer is not None and not request and size == (2304, 1440):
-                try:
-                    packet = peer.recv(163848)
-                except TimeoutError:
-                    packet = b""
-                if len(packet) > 8:
+                # A whole AU may have won the race with its wakeup. Skipping
+                # that AU's queued datagram prevents a duplicate first block.
+                # Count empty wakeups as well, and bound the entire drain.
+                deadline = time.monotonic() + 0.023
+                for _ in range(16):
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        break
+                    peer.settimeout(left)
+                    try:
+                        packet = peer.recv(163848)
+                    except TimeoutError:
+                        break
+                    if len(packet) < 8:
+                        continue
                     stamp = struct.unpack_from("<Q", packet)[0]
-                    if 0 <= time.monotonic_ns() // 1000 - stamp < 15000:
+                    if stamp <= consumed_us + 1:
+                        continue
+                    if (
+                        len(packet) > 8
+                        and 0 <= time.monotonic_ns() // 1000 - stamp < 15000
+                    ):
                         prefix = packet[8:]
                         yield prefix, stamp, 0x84, 1
+                    break
             f = sink.wait_frame(key_required=request)
+            if peer is not None and f and f["online"]:
+                consumed_us = max(consumed_us, int(f["encode_begin_ts"] * 1e6))
             if prefix is not None:
                 # Accept the suffix only from the same sink timestamp, AU
                 # prefix and next serial. An empty suffix aborts this AU.

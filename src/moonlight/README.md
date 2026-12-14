@@ -224,9 +224,10 @@ After the live service restarts, reconnect the viewer. The report in `build/irq.
 ## Experimental VEPU511 HEVC slices
 
 [Linux 6.12 test image and rollback](../../research/rm10-612/README.md).
-**Unstable on this board.** The lab runs used a generated NV12 scene. Two
-early-output runs were interrupted by board resets. This feature is disabled
-by default. A full HDMI session on 6.12 still needs validation.
+**Experimental and disabled by default.** Early lab runs suffered resets.
+A live HDMI run on the original 6.12 build showed a large burst of encoder
+interrupts before another reset. Check the image hash as the opt-in VEPU511
+IRQ build has the same kernel release. Use a one-shot test boot only.
 
 The 2304×1440 8-bit HEVC mode uses 72 columns of 32-pixel CTUs, split into
 23 and 22 rows. The default encoder API still returns a complete AU. The
@@ -306,3 +307,37 @@ The callback can block on the pipe, so compare the full MPP times too.
 ## Upstream notices
 
 Mooncrater 0.1.0 includes code adapted from moonshine by Hans Gaiser. See its LICENSE-MIT, LICENSE-APACHE, src/transport/moonlight/LICENSE, PROVENANCE.md and THIRD_PARTY_LICENSES.md inside the pinned crate. Keep those notices with any redistribution. The test client links moonlight-common-c and its dependencies under their upstream terms. The capture build uses this repository's existing patched uStreamer and Zstandard. No third-party source trees or built executables are committed.
+
+### HDMI timing traces
+
+Build capture.py with RM10_LAB_TIMING=1 for the bounded numeric encoder
+trace. Pre-create /dev/shm/rm10-ve.trace as a private regular file owned by
+the capture user on the test boot. RM10_LAB_REFRESH=1 additionally enables
+forced intra coding of the top 704 rows at QP 18 for the 2304×1440 test.
+Use the same refresh setting in both arms. It increases traffic on an
+otherwise idle HDMI input. It does not reproduce a moving desktop.
+Rebuild without these flags before normal use.
+
+Create live-timing in the server state directory for the socket trace.
+Use live-slices for the early arm only. After stopping each test, retain
+the timing file live.socket as LABEL.socket, the encoder trace as LABEL.ve,
+and the live client trace as build/LABEL-0-live.client. Do not mix boots.
+The client trace must have a dash instead of a synthetic scene ID.
+
+Run python3 -B test/live_report.py LABEL --root DIR on those files with:
+
+* clock.txt, one JSON array per batch of monotonic probes in increasing
+  time order. Use the median client midpoint, median board-minus-client
+  offset and minimum RTT in microseconds, using the five fastest of
+  24 round trips, at intervals of roughly 14 seconds.
+* watch.log, sampled every two seconds. Each tick line contains the word
+  tick, monotonic board microseconds, millidegrees C, trace and socket byte
+  counts, cumulative eth0 TX bytes, and cumulative CIF and encoder IRQs.
+
+The steady window excludes the first three seconds and last 200 ms.
+Timing triples are median, p95 and maximum. The first socket timestamp
+refers to sending the first group, measured from the capture process's
+encode marker. Count a lead only if sent before the final encoder packet.
+Mac completion includes VideoToolbox decoding. Interpolated clocks can
+still be biased by asymmetric network delay. Neither HDMI acquisition nor
+presentation is included. Interface traffic includes telemetry.

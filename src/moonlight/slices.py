@@ -12,7 +12,9 @@ def prepare_slices(root, patch):
         "pub struct EncodedFrame {",
         """pub struct EncodedFrame {
     /// Only the RM10 HEVC bridge can supply a second part.
-    pub rm10_tail: Option<crossbeam_channel::Receiver<Vec<u8>>>,""",
+    pub rm10_tail: Option<crossbeam_channel::Receiver<Vec<u8>>>,
+    /// Original uStreamer CLOCK_MONOTONIC marker, not wall clock.
+    pub rm10_capture_us: u64,""",
     )
     # Preserve the public packetize API and whole-frame callers. Each
     # partial call uses a separate FEC group but retains a single frame
@@ -81,7 +83,7 @@ def prepare_slices(root, patch):
         buf,
         "pub struct ShardBatch {",
         """pub struct ShardBatch {
-    pub(super) rm10_trace: Option<(u32, std::time::Instant)>,""",
+    pub(super) rm10_trace: Option<(u32, std::time::Instant, u64, bool)>,""",
     )
     patch(
         buf,
@@ -100,16 +102,29 @@ def prepare_slices(root, patch):
         mod,
         "let mut sent_batches = 0u64;",
         """let mut sent_batches = 0u64;
-        let mut rm10_log = (std::env::var("RM10_SOURCE").as_deref() == Ok("pattern"))
-            .then(|| std::fs::File::create("ml.socket").ok()).flatten();""",
+        let fixture = std::env::var("RM10_SOURCE").as_deref() == Ok("pattern");
+        // Private, one-session timing probe. No payloads, hashes, or sizes.
+        // Never overwrite an existing live trace, including a symlink.
+        let mut rm10_log = if fixture {
+            std::fs::File::create("ml.socket").ok()
+        } else if std::path::Path::new("live-timing").is_file()
+            && std::fs::read_to_string("/proc/sys/kernel/osrelease")
+                .is_ok_and(|s| s.trim() == "6.12.69-rm10-slice1") {
+            std::fs::File::create_new("live.socket").ok()
+        } else { None };""",
     )
     patch(
         mod,
         "Ok(failed_chunks) => {",
         """Ok(failed_chunks) => {
-                                    if let (Some(log), Some((number, start))) = (&mut rm10_log, batch.rm10_trace) {
+                                    if let (Some(log), Some((number, start, stamp, split))) = (&mut rm10_log, batch.rm10_trace) {
                                         use std::io::Write;
-                                        let _ = writeln!(log, "{} {} {}", number, start.elapsed().as_micros(), failed_chunks);
+                                        let elapsed = start.elapsed().as_micros();
+                                        if fixture {
+                                            let _ = writeln!(log, "{number} {elapsed} {failed_chunks}");
+                                        } else if number <= 75000 {
+                                            let _ = writeln!(log, "{number} {stamp} {elapsed} {} {failed_chunks}", u8::from(split));
+                                        }
                                     }""",
     )
     # Only complete shards go in the first block. Carry the remainder to
@@ -138,7 +153,7 @@ def prepare_slices(root, patch):
             let done = Instant::now();
             packetize_dur += done - start;
             if part != Some(1) {
-                batch.rm10_trace = Some((frame_number, frame.capture_ts));
+                batch.rm10_trace = Some((frame_number, frame.capture_ts, frame.rm10_capture_us, part == Some(0)));
             }
             packet_tx.blocking_send(batch).map_err(|_| ())?;
             let sent = Instant::now();

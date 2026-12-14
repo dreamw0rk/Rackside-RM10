@@ -1,5 +1,6 @@
 """Build an opt-in capture variant, leaving the stock Hybrid tree unchanged."""
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -31,6 +32,10 @@ text = text.replace("s->video=ve_create(", "s->video=ve_create_parts(")
 text = text.replace(
     "265,20000,0", "265,s->moon_kbps ? s->moon_kbps : 20000,0,s->moon_rows"
 )
+if os.environ.get("RM10_LAB_TIMING") == "1":
+    text = "#define VE_LAB_TIMING 1\n" + text
+    if os.environ.get("RM10_LAB_REFRESH") == "1":
+        text = "#define VE_LAB_REFRESH 1\n" + text
 marker = "    *key=!s->started || request || s->seq==UINT32_MAX;"
 assert text.count(marker) == 1
 src.write_text(
@@ -79,6 +84,9 @@ src.write_text(
         out[0]='H';
         int bytes=ve_frame_parts(s->video,data,s->tiles->bytes,out+1,MAX_ACCESS-1,*key,fd,imported,
                                  s->moon_rows && !*key ? post_prefix : NULL, &now);
+        // Release a waiting reader even when this is a forced IDR. The
+        // payload stays whole and the wakeup carries only the timestamp.
+        if (s->moon_rows && *key) post_prefix(&now,NULL,0);
         return bytes>0 ? bytes+1 : -1;
     }
     if (s->moon) {

@@ -103,6 +103,7 @@ fn forward(
             let frame = EncodedFrame {
                 data,
                 rm10_tail: partial.then_some(tail),
+                rm10_capture_us: us,
                 is_key_frame: key,
                 frame_index: index,
                 capture_ts: Instant::now() - Duration::from_micros(age),
