@@ -11,7 +11,7 @@ import sys
 import scenes
 
 HERE = Path(__file__).resolve().parent
-# The SSH connection carries six modules, then one reference if replaying.
+# The SSH connection carries seven modules, then one reference if replaying.
 # Replay drops root before creating files and cannot restart a service.
 LOADER = """
 import os, pwd, sys, tempfile, struct, runpy
@@ -24,7 +24,7 @@ if '--live' not in sys.argv or '--existing-raw' in sys.argv:
     os.setgid(user.pw_gid)
     os.setuid(user.pw_uid)
 with tempfile.TemporaryDirectory(prefix='rm10-video-',dir='/tmp') as tmp:
-    for name in ('nvt.py','scenes.py','board.py','capture.py','tiles.so','venc.so'):
+    for name in ('nvt.py','video.py','scenes.py','board.py','capture.py','tiles.so','venc.so'):
         n, = struct.unpack('!I',sys.stdin.buffer.read(4))
         if not 0 < n <= 4*1024*1024:
             raise SystemExit('Bad module size')
@@ -77,7 +77,7 @@ def main():
         if a.existing_raw:
             opts.extend(["--existing-raw",a.existing_raw])
     blob = bytearray()
-    for path in [HERE/"nvt.py", HERE/"scenes.py", HERE/"board.py", HERE.parent/"capture.py",
+    for path in [HERE/"nvt.py", HERE/"video.py", HERE/"scenes.py", HERE/"board.py", HERE.parent/"capture.py",
                  a.build/"tiles.so", a.build/"venc.so"]:
         data = path.read_bytes()
         blob.extend(struct.pack("!I",len(data)))

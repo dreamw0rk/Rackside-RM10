@@ -1,0 +1,125 @@
+--- a/kvmd/apps/media/server.py
++++ b/kvmd/apps/media/server.py
+@@ -29,0 +30 @@
++from .hybrid import HybridSource, META
+@@ -53 +54 @@
+-    streamer:     BaseStreamerClient
++    streamer:     BaseStreamerClient | HybridSource
+@@ -59 +60 @@
+-        return StreamerFormats.is_diff(self.streamer.get_format())
++        return isinstance(self.streamer, HybridSource) or StreamerFormats.is_diff(self.streamer.get_format())
+@@ -68,0 +70,2 @@
++    waiting_for_key: bool = False
++
+@@ -73,0 +77,3 @@
++            if self.waiting_for_key and not frame["key"]:
++                return True
++            self.waiting_for_key = False
+@@ -77,0 +84 @@
++            self.waiting_for_key = isinstance(self.src.streamer, HybridSource)
+@@ -107,0 +115 @@
++            self.__media[self.__T_VIDEO]["hybrid"] = _Source(HybridSource(), META)
+@@ -167,0 +176,2 @@
++        if any(ws in source.clients for sources in self.__media.values() for source in sources.values()):
++            return False
+@@ -170,0 +181,2 @@
++        if isinstance(src.streamer, HybridSource):
++            client._queue = asyncio.Queue(4)
+@@ -233,0 +246,2 @@
++                        if frame is None:  # Unchanged or temporarily offline
++                            continue
+--- a/web/share/js/kvm/stream.js
++++ b/web/share/js/kvm/stream.js
+@@ -71,0 +72,12 @@
++		if (!$("stream-mode-radio-hybrid")) {
++			const avc = $("stream-mode-radio-media");
++			const hybrid = avc.cloneNode(false);
++			hybrid.id = "stream-mode-radio-hybrid";
++			hybrid.value = "hybrid";
++			hybrid.checked = false;
++			const label = document.createElement("label");
++			label.htmlFor = hybrid.id;
++			label.append("Direct", document.createElement("br"), "Hybrid");
++			label.title = "Lossless NV12 for text and stills, H.265 for motion";
++			avc.nextElementSibling.after(hybrid, label);
++		}
+@@ -300,0 +313 @@
++			if (mode === "media" && tools.storage.getBool("stream.direct.hybrid", false)) mode = "hybrid";
+@@ -304 +317 @@
+-			if (mode === "media" && !has_media) {
++			if ((mode === "media" || mode === "hybrid") && !has_media) {
+@@ -391,0 +405 @@
++			case "hybrid":
+@@ -394 +408 @@
+-		__streamer = new cls(__setActive, __setInactive, __setInfo, __watchHook, __organizeHook);
++		__streamer = new cls(__setActive, __setInactive, __setInfo, __watchHook, __organizeHook, mode === "hybrid");
+@@ -405 +419,2 @@
+-		tools.storage.set("stream.mode", mode);
++		tools.storage.set("stream.mode", mode === "hybrid" ? "media" : mode);
++		tools.storage.setBool("stream.direct.hybrid", mode === "hybrid");
+@@ -407 +422 @@
+-			tools.hidden.setVisible($("stream-canvas"), (mode === "media"));
++			tools.hidden.setVisible($("stream-canvas"), (mode === "media" || mode === "hybrid"));
+--- a/web/share/js/kvm/stream_media.js
++++ b/web/share/js/kvm/stream_media.js
+@@ -29 +29 @@
+-export function MediaStreamer(__setActive, __setInactive, __setInfo, __watchHook, __organizeHook) {
++export function MediaStreamer(__setActive, __setInactive, __setInfo, __watchHook, __organizeHook, hybrid=false) {
+@@ -40,0 +41,2 @@
++	var __hybrid = null;
++	var __startup = null;
+@@ -69,2 +71,2 @@
+-	self.getName = () => "Direct H.264";
+-	self.getMode = () => "media";
++	self.getName = () => hybrid ? "Direct Hybrid · " + (__hybrid?.name || "Starting") : "Direct H.264";
++	self.getMode = () => hybrid ? "hybrid" : "media";
+@@ -135 +137 @@
+-			if (__decoder && __decoder.state === "configured") {
++			if (__hybrid || (__decoder && __decoder.state === "configured")) {
+@@ -147,0 +150 @@
++			__ws.onmessage = __ws.onopen = __ws.onerror = null;
+@@ -178,2 +181,25 @@
+-			__setupCodec(ev.video);
+-		}
++			if (hybrid) __startHybrid(ev.video.hybrid, __ws);
++			else __setupCodec(ev.video);
++		}
++	};
++
++	var __startHybrid = async function(meta, socket) {
++		const current = () => !__stop && __ws === socket;
++		const fallback = (error) => {
++			if (!current()) return;
++			__logInfo("Hybrid unavailable, using Direct H.264", error);
++			tools.radio.clickValue("stream-mode-radio", "media");
++		};
++		__startup = setTimeout(() => fallback("No hybrid frame"), 9000);
++		try {
++			const {openHybrid} = await import("./hybrid.js");
++			const client = await openHybrid(meta, (frame) => {
++				if (!current()) return frame.close();
++				clearTimeout(__startup);
++				__setActive();
++				__renderFrame(frame);
++			}, fallback, () => socket.send(new Uint8Array([1])));
++			if (!current()) return client.close();
++			__hybrid = client;
++			socket.send(JSON.stringify({event_type:"start", event:{type:"video",format:"hybrid"}}));
++		} catch (error) { fallback(error); }
+@@ -212 +238,3 @@
+-			if (await __ensureDecoder(key)) {
++			if (hybrid) {
++				__hybrid?.packet(key, new Uint8Array(data, 2));
++			} else if (await __ensureDecoder(key)) {
+@@ -257,0 +286,7 @@
++		clearTimeout(__startup);
++		if (__hybrid) {
++			__hybrid.close();
++			__hybrid = null;
++			if (__frame) __frame.close();
++			__frame = null;
++		}
+@@ -278,0 +314,3 @@
++		} else if (hybrid) {
++			__closeFrame(__frame);
++			__frame = frame;
