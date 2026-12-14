@@ -58,6 +58,30 @@ int main(int argc, char **argv)
 	if (!sink_takes_4k30(mon, 2)) fails++;
 	if (build_rx_edid(cap, true, NULL, out, NULL) || memcmp(out, ref, 256)) { puts("4K EDID differs from the one tested on the Mac"); dump("got", out); fails++; }
 	else puts("4K EDID matches the one tested on the Mac");
+	{
+		struct cea q;
+		uint8_t normal[256], again[256];
+		offer_qhd = true;
+		if (build_rx_edid(cap, true, NULL, out, NULL) ||
+		    !block_sum_ok(out + 128) || memcmp(out, ref, 128))
+			{ puts("QHD changed preferred timing or checksum"); fails++; }
+		cea_parse(out + 128, &q);
+		const uint8_t *d = q.dtd[0];
+		if (q.ndtd != 1 || dtd_khz(d) != 241500 || dtd_hactive(d) != 2560 ||
+		    dtd_vactive(d) != 1440 || d[3] != 160 || d[6] != 41 || d[17] != 0x1a)
+			{ puts("bad QHD descriptor"); fails++; }
+		if (build_rx_edid(out, true, NULL, again, NULL) || memcmp(out, again, 256))
+			{ puts("duplicate QHD timing"); fails++; }
+		for (int monitor = 0; monitor < 2; ++monitor) {
+			offer_qhd = false;
+			int err = build_rx_edid(cap, monitor, monitor ? mon : NULL, normal, NULL);
+			offer_qhd = true;
+			if (err || build_rx_edid(cap, monitor, monitor ? mon : NULL, again, NULL) ||
+			    memcmp(normal, again, 256))
+				{ puts("QHD escaped headless mode"); fails++; }
+		}
+		offer_qhd = false;
+	}
 	if (build_rx_edid(cap, false, NULL, out, NULL)) { puts("1080p build failed"); fails++; }
 	else {
 		dump("1080p EDID", out);

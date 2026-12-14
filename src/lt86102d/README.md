@@ -48,6 +48,10 @@ signals. The system points it at the `ustreamer` socket: kvmd runs the streamer 
 is watching. `-v` logs debug messages; `-l <ms>` sets how long the hot-plug line stays low after a new EDID
 (default 4000: shorter pulses make macOS re-read the EDID but keep its old mode).
 
+## Optional QHD timing
+
+The experimental `-q` option adds a 2560×1440 detailed timing to the CTA extension only with no monitor on loop-out and room for the descriptor. It leaves the preferred timing unchanged. The calculation uses [CVT reduced blanking](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/drm_modes.c#L725-L772) at 241.50 MHz, 2720×1481 total, about 59.95 Hz. The normal service omits the flag. The fixture test checks checksums, preferred timing, duplicate prevention and the existing 1080p and monitor policies. Physical QHD capture remains unverified. Starting the daemon on hardware can trigger a hot-plug event.
+
 ## Not covered yet
 
 - The vendor program could copy monitor-name descriptors from `/etc/kvmd/user/edid.txt` when both
