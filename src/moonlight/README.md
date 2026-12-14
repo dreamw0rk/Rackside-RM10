@@ -178,6 +178,49 @@ done
 
 Each invocation warms up with one pass. The timed pass prints index, bytes, encryption flag, FEC percentage, elapsed nanoseconds and a check value. Compare checks across builds for the same index and settings. Paced mode exercises only encrypted video with 10% FEC, waiting at least 16.667 ms between starts. Omitting `--paced` measures burst throughput and rotates four combinations of FEC and encryption using fixed synthetic data in memory. Neither benchmark opens the network or accesses HDMI. These measurements exclude the sender, decoder and network.
 
+## Interrupt affinity on RM10
+
+This is an opt-in experiment for the tested four-core Linux 6.1.172 board. It changes only IRQ 84 (RKCIF to CPU1), IRQ 108 (RKVENC to CPU2) and IRQ 75 (active Ethernet to CPU3). USB and the second, idle Ethernet IRQ stay on CPU0. The helper checks the GIC numbers, names, online CPUs and original masks. It uses a transient five-minute systemd timer to restore the masks even after SSH loss. The timer covers IRQs only. No boot configuration is modified.
+
+Use `run_board` and `probe_mac` above, an already paired probe, a working live ARMv8 deployment and fresh test labels. First run these commands during an active 2304×1440 Moonlight session. The observer reads the 176-byte uStreamer v11 metadata header only. Its V4L2 timestamps have millisecond resolution. An occasional missed sample does not imply a dropped video frame.
+
+```sh
+irq_board() {
+    ssh -T -o BatchMode=yes -o ClearAllForwardings=yes -o ForwardAgent=no \
+        -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+        -o UserKnownHostsFile="$PINNED" -i "$ID" "root@$HOST" \
+        "python3 -I -B - $1" < test/irq_affinity.py
+}
+irq_board check
+irq_board live > build/irq-live.jsonl
+```
+
+After disconnecting the client, run the second phase. This restarts the video services. Both layouts use the same ARMv8 binary and encrypted motion fixture. The fixture bypasses capture, so only the live phase tests RKCIF. The benchmark requires the Mac and board clocks to keep advancing normally. Check each receiver log for decoding and connection errors.
+
+```sh
+(
+    set -eu
+    restore_test() {
+        irq_board restore > build/irq-restored.json || echo "Check the IRQ rollback timer"
+        run_board live --crypto armv8
+    }
+    trap restore_test EXIT
+    run_board stop
+    run_board bench --crypto armv8
+    irq_board arm > build/irq-armed.json
+    i=0
+    for layout in stock split split stock split stock stock split; do
+        i=$((i+1))
+        irq_board "$layout" > "build/irq$i-$layout-start.json"
+        probe_mac ml --mac 2304 --mbps 60 --seconds 12 --label "irq${i}${layout}-60"
+        irq_board status > "build/irq$i-$layout-end.json"
+    done
+)
+python3 -B test/irq_report.py build build/irq[1-8]*-60-0-ml.client
+```
+
+After the live service restarts, reconnect the viewer. The report in `build/irq.json` checks the actual per-CPU interrupt deltas and the final restoration. Each timing pair is a median and p95 in milliseconds. The live measurement starts at the V4L2 timestamp and ends at encoded frame readiness. The synthetic measurement starts when a generated frame enters MPP and ends at Mac hardware decode. They overlap at the encoder and cannot be added together.
+
 ## Upstream notices
 
 Mooncrater 0.1.0 includes code adapted from moonshine by Hans Gaiser. See its LICENSE-MIT, LICENSE-APACHE, src/transport/moonlight/LICENSE, PROVENANCE.md and THIRD_PARTY_LICENSES.md inside the pinned crate. Keep those notices with any redistribution. The test client links moonlight-common-c and its dependencies under their upstream terms. The capture build uses this repository's existing patched uStreamer and Zstandard. No third-party source trees or built executables are committed.

@@ -21,7 +21,12 @@ def parse_name(path):
 
 
 def compare(files):
-    labels = [parse_name(f) for f in files]
+    return compare_groups(files, parse_name, {"portable", "armv8"})
+
+
+def compare_groups(files, label, variants):
+    """Require one rate, unique run indices and the exact comparison groups."""
+    labels = [label(f) for f in files]
     if len({r[2] for r in labels}) != 1 or len({r[0] for r in labels}) != len(files):
         raise ValueError("Use one target bitrate and unique trial numbers")
     groups = defaultdict(list)
@@ -30,8 +35,8 @@ def compare(files):
     for (number, variant, _), path in sorted(zip(labels, files)):
         groups[variant].append(path)
         order.append(dict(trial=number, variant=variant))
-    if set(groups) != {"portable", "armv8"}:
-        raise ValueError("Both encrypted implementations required")
+    if set(groups) != variants:
+        raise ValueError(f"Expected comparison groups {sorted(variants)}")
     result = dict(target_mbps=labels[0][2], order=order, groups={})
     for variant, paths in groups.items():
         raw = report.summary(paths)
