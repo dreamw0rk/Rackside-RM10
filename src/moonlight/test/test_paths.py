@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
+import crypto_report
 import report
 
 
@@ -49,6 +50,40 @@ class FrameMatching(unittest.TestCase):
             self.assertEqual(stats["gaps_over_100ms"], 1)
             self.assertEqual(stats["total_ms"], [488, 502])
             self.assertEqual(stats["gap_max_ms"], 515)
+
+    def test_both_encrypted_variants(self):
+        paths = []
+        for number, backend in enumerate(("portable", "armv8"), 1):
+            path = self.base.with_name(f"arm{number}{backend}-60-0-ml.client")
+            paths.append(path)
+            path.write_text(
+                "1 3002000 3002000 3003000 0 10 bb\n"
+                "2 3018000 3018000 3019000 0 10 cc\n"
+                "3 6002000 6002000 6003000 0 10 dd\n"
+            )
+            path.with_suffix(".server").write_text(
+                self.base.with_suffix(".server")
+                .read_text()
+                .replace("182 3032000 3033000 H 10 cc\n", "")
+            )
+            path.with_suffix(".clock").write_bytes(
+                self.base.with_suffix(".clock").read_bytes()
+            )
+            path.with_suffix(".ingress").write_text("10 1000 700 10 1710\n" * 2)
+            path.with_suffix(".board").write_text(
+                "180 3000000 0 300 100 64000\n190 3100000 100 320 110 65000\n"
+            )
+        result = crypto_report.compare(paths)
+        self.assertEqual(result["common_frames_per_run"], 2)
+        self.assertEqual(
+            result["groups"]["armv8"]["sender_to_receiver_ms"], [0.29, 0.29]
+        )
+        self.assertEqual(result["groups"]["portable"]["packetize_ms"], [0.7, 0.7])
+        with self.assertRaises(ValueError):
+            crypto_report.compare(paths * 2)
+        paths[0].with_suffix(".ingress").write_text("1000 1000 700 10 1710\n" * 2)
+        with self.assertRaisesRegex(ValueError, "length mismatch"):
+            crypto_report.compare(paths)
 
     def test_reject_incorrect_index_or_payload(self):
         original = self.base.read_text()

@@ -5,9 +5,22 @@ from collections import defaultdict
 import json
 from pathlib import Path
 
-import numpy as np
-import rates
 import report
+
+
+def ingress_rows(f, positions):
+    ingress = [
+        list(map(int, r.split()))
+        for r in f.with_suffix(".ingress").read_text().splitlines()
+    ]
+    client = [r.split() for r in f.read_text().splitlines()]
+    rows = []
+    for k in positions.values():
+        j = int(client[k][0]) - 1
+        if j < 0 or j >= len(ingress) or abs(ingress[j][0] - int(client[k][5])) > 16:
+            raise ValueError("Frame ID or length mismatch in packetizer stats")
+        rows.append(ingress[j])
+    return rows
 
 
 def hardware(f, interval, positions):
@@ -30,21 +43,7 @@ def hardware(f, interval, positions):
         peak_c=round(max(r[5] for r in window) / 1000, 2),
     )
     if f.stem.endswith("-ml"):
-        ingress = [
-            list(map(int, r.split()))
-            for r in f.with_suffix(".ingress").read_text().splitlines()
-        ]
-        client = [r.split() for r in f.read_text().splitlines()]
-        rows = []
-        for k in positions.values():
-            j = int(client[k][0]) - 1
-            if (
-                j < 0
-                or j >= len(ingress)
-                or abs(ingress[j][0] - int(client[k][5])) > 16
-            ):
-                raise ValueError("Frame ID or length mismatch in packetizer stats")
-            rows.append(ingress[j])
+        rows = ingress_rows(f, positions)
         for i, name in enumerate(
             ("input_to_ingress_ms", "packetize_ms", "handoff_ms", "input_to_sender_ms"),
             1,
@@ -54,6 +53,9 @@ def hardware(f, interval, positions):
 
 
 def main():
+    import numpy as np
+    import rates
+
     p = argparse.ArgumentParser()
     p.add_argument("files", type=Path, nargs="+")
     p.add_argument("--out", type=Path, default=Path("build/paths.json"))

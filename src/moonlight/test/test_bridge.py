@@ -189,6 +189,64 @@ class Tests(unittest.TestCase):
             call("edid-default")
             self.assertFalse(drop.exists())
 
+    def test_video_backend_selection(self):
+        # Read the staged payload from the mock SSH transport, without a board.
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for name in (
+                "source.py",
+                "demand.py",
+                "build/native/ustreamer",
+                "build/rm10-moonlight",
+                "build/rm10-moonlight-arm-crypto",
+            ):
+                path = folder / name
+                path.parent.mkdir(exist_ok=True, parents=True)
+                path.write_bytes(name.encode())
+            for opt, suffix in (
+                ([], "-arm-crypto"),
+                (["--crypto", "portable"], ""),
+                (["--crypto", "armv8"], "-arm-crypto"),
+            ):
+                argv = [
+                    "deploy.py",
+                    "live",
+                    "host",
+                    "--identity",
+                    "id",
+                    "--known-hosts",
+                    "known",
+                    *opt,
+                ]
+                with (
+                    patch.object(deploy, "root", folder),
+                    patch.object(source.sys, "argv", argv),
+                    patch("builtins.print"),
+                    patch(
+                        "subprocess.run",
+                        return_value=types.SimpleNamespace(returncode=0),
+                    ) as run,
+                    self.assertRaises(SystemExit) as exit_status,
+                ):
+                    deploy.main()
+                self.assertEqual(exit_status.exception.code, 0)
+                payload = io.BytesIO(run.call_args.kwargs["input"])
+
+                def item():
+                    (size,) = struct.unpack("<I", payload.read(4))
+                    return payload.read(size)
+
+                self.assertEqual(
+                    [item() for _ in range(4)],
+                    [
+                        b"source.py",
+                        b"demand.py",
+                        ("build/rm10-moonlight" + suffix).encode(),
+                        b"build/native/ustreamer",
+                    ],
+                )
+                self.assertFalse(payload.read())
+
     def test_remote_is_standalone(self):
         # The deployer sends this single function to python -I over stdin.
         namespace = {}

@@ -389,15 +389,27 @@ def main():
     p.add_argument("host")
     p.add_argument("--known-hosts", required=True)
     p.add_argument("--identity", required=True)
+    p.add_argument(
+        "--crypto",
+        choices=("portable", "armv8"),
+        help="Video crypto implementation for live or bench (default armv8). Both encrypt video.",
+    )
     args = p.parse_args()
+    if args.crypto and args.action not in ("bench", "live"):
+        p.error("--crypto applies only to bench and live")
     data = []
     if args.action in ("bench", "live"):
+        variant = args.crypto or "armv8"
+        server = "build/rm10-moonlight" + ("-arm-crypto" if variant == "armv8" else "")
+        if not (root / server).is_file():
+            p.error(f"Missing {server}. Build both variants with ./build.sh first.")
+        print("Moonlight encrypted video backend:", variant, flush=True)
         data = [
             (root / f).read_bytes()
             for f in (
                 "source.py",
                 "demand.py",
-                "build/rm10-moonlight",
+                server,
                 "build/native/ustreamer",
             )
         ]

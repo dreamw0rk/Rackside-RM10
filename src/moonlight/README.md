@@ -51,7 +51,9 @@ Set HOST to the RM10 IP, PINNED to an existing verified SSH known-hosts file and
 
 ```sh
 run_board() {
-    python3 -B deploy.py "$1" "$HOST" --identity "$ID" --known-hosts "$PINNED"
+    local action="$1"
+    shift
+    python3 -B deploy.py "$action" "$HOST" --identity "$ID" --known-hosts "$PINNED" "$@"
 }
 run_board live
 run_board status
@@ -142,7 +144,31 @@ python3 -B test/compare_paths.py build/path*-0-*.client
 
 The `ws` control runs the same MPP encoder without Hybrid classification over the same TLS WebSocket as `hy`. These synthetic WebSocket paths use Python send and receive loops. Ordered messages are checked by index, length and suffix, including long stalls. Moonlight uses the depacketized HEVC size, suffix and timing, with a separate ingress check against its frame number. Timing stops at hardware decode. The scorer replays the recordings separately through FFmpeg, scoring all common animation indices. In `build/paths.json`, timing pairs are median and p95 in milliseconds. The two trace arrays give encode and decode completion times in ms relative to the steady window. Whole-board CPU usage and eth0 throughput include background activity. The HEVC payload excludes transport overhead.
 
-For a separate offline test, build with `PROFILE_PACKETS=1 BUILD_STD=1 ./build.sh`. This also creates `build/rm10-moonlight-arm-crypto` with the pinned AES and POLYVAL crates' ARMv8 flags. The normal deployment still uses `build/rm10-moonlight`. Copy only the two packet benchmarks and a text file of synthetic frame sizes to a test directory on ARM64. Supply 1–1024 whitespace-separated sizes between 32 and 256000 bytes. In this test we took every seventh matched encoded size from the two ml60 ingress logs, in order.
+## ARMv8 encrypted video
+
+A normal build produces both `build/rm10-moonlight` (portable) and `build/rm10-moonlight-arm-crypto` (the pinned RustCrypto AES and POLYVAL crates with ARMv8 acceleration enabled). The default for both `run_board live` and `run_board bench` is armv8. Both variants request encrypted video with the same FEC settings. To roll back for this RAM session, run `run_board live --crypto portable` and reconnect. A live deployment restarts the Moonlight service. Rebuild first when switching from an older release.
+
+For a direct comparison, use the existing paired synthetic fixture and an idle viewer. The following commands interrupt playback. Use the helpers defined above. Start with a fresh set of labels. The probe keeps timings and short synthetic frame identifiers. It does not save video. Verify zero decode errors, negotiated 2304×1440 and successful trials in the client output. The analysis script reports milliseconds as [median, p95]. The sender-to-receiver interval includes sender scheduling, network transit and frame reassembly before the decoder. It is subject to cross-host clock error. It checks frame IDs and lengths against the packetizer and additionally compares totals at the animation indices shared by all runs.
+
+```sh
+run_board stop
+i=0
+previous=none
+for variant in portable armv8 armv8 portable armv8 portable portable armv8; do
+    i=$((i+1))
+    if [ "$variant" != "$previous" ]; then
+        run_board bench --crypto "$variant" || break
+        previous="$variant"
+    fi
+    probe_mac ml --mac 2304 --mbps 60 --seconds 12 --label "arm${i}${variant}-60" || break
+done
+run_board live --crypto armv8
+python3 -B test/crypto_report.py build/arm[1-8]*-60-0-ml.client
+```
+
+### Offline packet benchmark
+
+For a separate offline test, build with `PROFILE_PACKETS=1 BUILD_STD=1 ./build.sh`. Copy only the two packet benchmarks and a text file of synthetic frame sizes to a test directory on ARM64. Supply 1–1024 whitespace-separated sizes between 32 and 256000 bytes. In this test we took every seventh matched encoded size from the two ml60 ingress logs, in order.
 
 ```sh
 for variant in baseline accelerated accelerated baseline; do
