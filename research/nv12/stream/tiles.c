@@ -122,13 +122,12 @@ static int dirty_map(const Codec *s, const byte *a, const byte *b, byte *dirty) 
 }
 
 // counts = dirty tiles, copy tiles, uncompressed payload bytes.
-int nt_encode(Codec *s, const byte *cur, const byte *prev, byte *out, int *counts) {
+static int encode_marked(Codec *s, const byte *cur, const byte *prev, byte *out, int *counts,
+                         const byte *dirty, int changed) {
     int count = 0, copies = 0, id = 0, t = s->tile;
     const byte *body = cur;
     size_t length = s->bytes;
     if (prev) {
-        byte dirty[(3840/16)*(2160/16)];
-        int changed = dirty_map(s,cur,prev,dirty);
         if (!changed) return 0;
         int dx = 0, dy = 0, moved = changed > 8 && motion(s,cur,prev,&dx,&dy);
         body = s->buf;
@@ -166,6 +165,12 @@ int nt_encode(Codec *s, const byte *cur, const byte *prev, byte *out, int *count
     counts[0] = count; counts[1] = copies; counts[2] = (int)length;
     size_t z = ZSTD_compressCCtx(s->ctx,out,nt_bound(s),body,length,1);
     return ZSTD_isError(z) ? -1 : (int)z;
+}
+
+int nt_encode(Codec *s, const byte *cur, const byte *prev, byte *out, int *counts) {
+    byte dirty[(3840/16)*(2160/16)];
+    int changed = prev ? dirty_map(s,cur,prev,dirty) : 0;
+    return encode_marked(s,cur,prev,out,counts,dirty,changed);
 }
 
 int nt_decode(Codec *s, const byte *src, size_t sz, const byte *prev, byte *dst,
@@ -220,8 +225,8 @@ int nt_decode(Codec *s, const byte *src, size_t sz, const byte *prev, byte *dst,
 #include <arm_acle.h>
 int nt_has_crc(void) { return (getauxval(AT_HWCAP) & HWCAP_CRC32) != 0; }
 __attribute__((target("crc")))
-uint32_t nt_crc(const byte *p, size_t len) {
-    uint32_t crc = ~0U;
+static uint32_t extend_crc(uint32_t seed, const byte *p, size_t len) {
+    uint32_t crc = ~seed;
     while (len >= 8) {
         uint64_t word;
         memcpy(&word, p, 8);
@@ -231,6 +236,9 @@ uint32_t nt_crc(const byte *p, size_t len) {
     }
     while (len--) crc = __crc32b(crc, *p++);
     return ~crc;
+}
+uint32_t nt_crc(const byte *p, size_t len) {
+    return extend_crc(0, p, len);
 }
 #else
 int nt_has_crc(void) { return 0; }

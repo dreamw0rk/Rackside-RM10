@@ -75,15 +75,31 @@ fail:
     return NULL;
 }
 
-int ve_frame(Encoder *v, const void *src, size_t len, void *out, size_t cap, int key) {
+// The capture worker holds its V4L2 reference until encode_get_packet returns.
+// A rejected import or padded input uses the original packed copy path.
+int ve_frame_dma(Encoder *v, const void *src, size_t len, void *out, size_t cap, int key,
+                 int fd, int *imported) {
     MppFrame f = NULL;
     MppPacket p = NULL;
+    MppBuffer dma = NULL;
     if (!v || len != (size_t)v->w*v->h*3/2) return -1;
-    void *mapped = mpp_buffer_get_ptr(v->buffer);
-    if (!mapped) return -1;
-    TRY(mpp_buffer_sync_begin(v->buffer));
-    memcpy(mapped,src,len);
-    TRY(mpp_buffer_sync_end(v->buffer));
+    *imported = 0;
+    if (fd >= 0) {
+        MppBufferInfo info = {0};
+        info.type = MPP_BUFFER_TYPE_EXT_DMA;
+        info.fd = fd;
+        info.size = len;
+        if (mpp_buffer_import(&dma, &info) != MPP_OK) dma = NULL;
+    }
+    if (dma) {
+        *imported = 1;
+    } else {
+        void *mapped = mpp_buffer_get_ptr(v->buffer);
+        if (!mapped) return -1;
+        TRY(mpp_buffer_sync_begin(v->buffer));
+        memcpy(mapped,src,len);
+        TRY(mpp_buffer_sync_end(v->buffer));
+    }
     if (key || !v->index) TRY(v->api->control(v->ctx,MPP_ENC_SET_IDR_FRAME,NULL));
     TRY(mpp_frame_init(&f));
     mpp_frame_set_width(f,v->w);
@@ -92,7 +108,7 @@ int ve_frame(Encoder *v, const void *src, size_t len, void *out, size_t cap, int
     mpp_frame_set_ver_stride(f,v->h);
     mpp_frame_set_fmt(f,MPP_FMT_YUV420SP);
     mpp_frame_set_pts(f,v->index);
-    mpp_frame_set_buffer(f,v->buffer);
+    mpp_frame_set_buffer(f,dma ? dma : v->buffer);
     TRY(v->api->encode_put_frame(v->ctx,f));
     mpp_frame_deinit(&f);
     TRY(v->api->encode_get_packet(v->ctx,&p));
@@ -101,10 +117,17 @@ int ve_frame(Encoder *v, const void *src, size_t len, void *out, size_t cap, int
     if (!n || n>cap) goto fail;
     memcpy(out,mpp_packet_get_pos(p),n);
     mpp_packet_deinit(&p);
+    if (dma) mpp_buffer_put(dma);
     v->index++;
     return (int)n;
 fail:
     if (p) mpp_packet_deinit(&p);
+    if (dma) mpp_buffer_put(dma);
     if (f) mpp_frame_deinit(&f);
     return -1;
+}
+
+int ve_frame(Encoder *v, const void *src, size_t len, void *out, size_t cap, int key) {
+    int imported;
+    return ve_frame_dma(v,src,len,out,cap,key,-1,&imported);
 }

@@ -1,0 +1,20 @@
+--- a/src/ustreamer/stream.c
++++ b/src/ustreamer/stream.c
+@@ -425,0 +426,2 @@
++#include "capture.c"
++
+@@ -426,0 +429 @@
++    Capture capture={0};
+@@ -436,4 +439,6 @@
+-		if (us_memsink_server_check(ctx->stream->raw_sink, NULL)) {
+-			us_memsink_server_put(ctx->stream->raw_sink, &hw->raw, false);
+-		} else {
+-			US_LOG_VERBOSE("RAW: Passed publishing because nobody is watching");
++		us_memsink_s *sink=ctx->stream->raw_sink;
++		if (us_memsink_server_check(sink,NULL)) {
++			if (!strcmp(sink->obj,"kvmd::hybrid2::raw")) publish(&capture,sink,&hw->raw);
++			else us_memsink_server_put(sink,&hw->raw,NULL);
++		} else if (capture.pipe) {
++			release_pipe(&capture);
+@@ -442,0 +448 @@
++	release_pipe(&capture);

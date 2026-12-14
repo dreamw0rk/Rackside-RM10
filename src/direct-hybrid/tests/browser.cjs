@@ -12,7 +12,7 @@ for (let pos=0;pos<frames.length;) {
     pos+=n;
 }
 const hello = JSON.stringify({event_type:"media",event:{video:{
-    h264:{profile_level_id:"42E01F"},hybrid:{version:1,tile:32,hevc:"hev1.1.6.L123.B0"}
+    h264:{profile_level_id:"42E01F"},hybrid:{version:1,timing:2,tile:32,hevc:"hev1.1.6.L123.B0"}
 }}});
 const sleep = ms=>new Promise(r=>setTimeout(r,ms));
 async function test(browser, fallback) {
@@ -38,7 +38,9 @@ async function test(browser, fallback) {
     await page.routeWebSocket("wss://localhost/api/media/ws",ws=>{
         ws.onMessage(msg=>{
             if (typeof msg==="string") {
-                started.push(JSON.parse(msg).event.format);
+                const reply = JSON.parse(msg).event;
+                if(reply.format==="hybrid") assert.equal(reply.timing,2);
+                started.push(reply.format);
                 socket=ws;
             } else if (msg[0]===0) ws.send(Buffer.from([255]));
             else if (msg[0]===1) requests++;
@@ -75,16 +77,27 @@ async function test(browser, fallback) {
             await page.waitForFunction(s=>document.getElementById("stream-info").innerText.includes(s),name,{timeout:3500});
             assert.match(await info(),/1920x1080/);
         };
+        const cursor=get("hybrid-pointer");
+        assert.equal(await cursor.inputValue(),"crosshair");
+        await get("stream-box").evaluate(el=>el.classList.add("stream-box-mouse-dot"));
+        await cursor.evaluate(el=>{el.value="default";el.onchange();});
+        assert.equal(await get("stream-box").evaluate(el=>el.style.cursor),"default");
+        await get("hybrid-stats").evaluate(el=>el.click());
+        assert.equal(await get("hybrid-hud").isVisible(),true);
         let last;
         for (const [,msg] of packets) {
             if (last && last!==msg[2]) await checkMode(last===78?"NV12 lossless":"H.265");
-            socket.send(msg);
+            const head=Buffer.alloc(11);
+            head[0]=2;head[1]=msg[1];head[2]=msg[2]===72?1:0;
+            head.writeUInt16LE(8700,7);
+            socket.send(Buffer.concat([head,msg.subarray(2)]));
             last=msg[2];
             await sleep(last===72 ? 26 : 12);
         }
         await checkMode("NV12 lossless");
         assert.equal(await get("stream-canvas").evaluate(c=>c.width===1920 && c.height===1080),true);
         assert.equal(await checked(),"hybrid");
+        assert.match(await get("hybrid-hud").textContent(),/Encode +8.7 ms/);
         // A damaged delta must never paint. One key request recovers the same session.
         assert.equal(requests,0);
         const damaged = Buffer.from(packets.find(([,m])=>m[2]===78 && !m[1])[1]);
@@ -98,6 +111,8 @@ async function test(browser, fallback) {
         await get("stream-mode-radio-media").evaluate(el=>el.click());
     }
     assert.equal(await checked(),"media");
+    assert.equal(await get("hybrid-hud").count(),0);
+    assert.equal(await get("hybrid-controls").count(),0);
     assert.equal(await page.evaluate(()=>localStorage.getItem("stream.direct.hybrid")), "0");
     assert.deepEqual(errors,[]);
     console.log(fallback?"HEVC fallback passed":"Hybrid UI and both transitions passed",started);

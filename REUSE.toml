@@ -20,7 +20,7 @@ SPDX-License-Identifier = "GPL-2.0-only"
 [[annotations]]
 path = [
   "patches/kvmd/**", "patches/ustreamer/**",
-  "src/direct-hybrid/integration.patch",
+  "src/direct-hybrid/integration.patch", "src/direct-hybrid/capture.patch",
   "os/board/rm10/rootfs-overlay/usr/lib/kvmd/**",
   "os/board/rm10/rootfs-overlay/etc/kvmd/**",
   "os/board/rm10/rootfs-overlay/etc/sudoers.d/kvmd",

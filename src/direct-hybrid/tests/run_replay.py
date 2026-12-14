@@ -18,7 +18,7 @@ os.setgid(user.pw_gid)
 os.setuid(user.pw_uid)
 with tempfile.TemporaryDirectory(prefix='hybrid-check-',dir='/tmp') as tmp:
     (Path(tmp)/"codec").mkdir()
-    for name in ("codec/hybrid.py","codec/nvt.py","codec/video.py","codec/tiles.so","codec/venc.so","scenes.py","replay.py"):
+    for name in ("codec/hybrid.py","codec/pipeline.so","scenes.py","replay.py"):
         n, = struct.unpack("<I",sys.stdin.buffer.read(4))
         if not 0<n<4<<20: raise ValueError("Bad module size")
         data=sys.stdin.buffer.read(n)
@@ -34,6 +34,7 @@ def main():
     p.add_argument("host")
     p.add_argument("base", type=Path)
     p.add_argument("--paced",action="store_true",help="60 Hz synthetic benchmark, JSONL timing data only")
+    p.add_argument("--dma", action="store_true", help="Use Linux DMA heap buffers")
     p.add_argument("--build", type=Path, default=HERE.parent/"build")
     p.add_argument("--known-hosts", required=True)
     p.add_argument("--identity", required=True)
@@ -41,7 +42,7 @@ def main():
     if (sys.stdout.isatty() and not args.paced) or args.base.stat().st_size != 3110400:
         p.error("Use a 1080p source and pipe stdout to a private file")
     bundle = bytearray()
-    files = [args.build/"native"/name for name in ("hybrid.py","nvt.py","video.py","tiles.so","venc.so")]
+    files = [HERE/"native.py", args.build/"native/pipeline.so"]
     for path in [*files, HERE.parents[2]/"research/nv12/stream/scenes.py", HERE/("paced.py" if args.paced else "replay.py")]:
         data = path.read_bytes()
         bundle.extend(struct.pack("<I",len(data)) + data)
@@ -49,7 +50,7 @@ def main():
     cmd = ["ssh","-T","-oBatchMode=yes","-oStrictHostKeyChecking=yes","-oForwardAgent=no",
            "-oClearAllForwardings=yes","-oIdentitiesOnly=yes","-oConnectTimeout=6",
            "-oUserKnownHostsFile="+args.known_hosts,"-i",args.identity,"--","root@"+args.host,
-           shlex.join(["python3","-I","-B","-c",LOADER])]
+           shlex.join(["python3","-I","-B","-c",LOADER] + (["--dma"] if args.dma else []))]
     subprocess.run(cmd,input=bundle,check=True)
 
 

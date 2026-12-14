@@ -20,7 +20,7 @@ def sequence(base):
 
 
 def main():
-    from codec.hybrid import Encoder, library
+    from codec.hybrid import Encoder, DmaFrame, library
 
     base = sys.stdin.buffer.read(SIZE)
     if len(base) != SIZE:
@@ -28,9 +28,17 @@ def main():
     encoder = Encoder(library(), W, H)
     try:
         for i, raw in sequence(base):
-            start = time.perf_counter_ns()
-            packet = encoder.encode(raw, i/FPS)
-            us = (time.perf_counter_ns()-start)//1000
+            dma = DmaFrame(raw) if "--dma" in sys.argv else None
+            try:
+                start = time.perf_counter_ns()
+                packet = (encoder.encode(dma.data, i/FPS, fd=dma.fd) if dma
+                          else encoder.encode(raw, i/FPS))
+                us = (time.perf_counter_ns()-start)//1000
+                if dma and packet and packet["data"].startswith(b"H") and not packet["dma"]:
+                    raise RuntimeError("Expected a successful MPP DMA import")
+            finally:
+                if dma:
+                    dma.close()
             data = bytes((1, int(packet["key"]))) + packet["data"] if packet else b""
             sys.stdout.buffer.write(struct.pack("<III", i, len(data), us) + data)
     finally:

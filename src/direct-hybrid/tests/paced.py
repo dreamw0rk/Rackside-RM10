@@ -4,7 +4,7 @@ import statistics
 import sys
 import time
 
-from codec.hybrid import Encoder, library
+from codec.hybrid import Encoder, DmaFrame, library
 from scenes import SIZE, W, H, pointer, rect
 
 RATE = 60
@@ -27,7 +27,12 @@ def run(lib, base, phase):
     # Cycle 12 frames in memory so scene generation isn't part of the measured time.
     data = [generate(base, phase, i) for i in range(12)]
     enc = Encoder(lib, W, H)
+    buffers = []
+    imports = 0
     try:
+        if "--dma" in sys.argv:
+            for image in data:
+                buffers.append(DmaFrame(image))
         enc.encode(base, time.monotonic())
         times = []
         counts = {"N": 0, "H": 0}
@@ -43,18 +48,23 @@ def run(lib, base, phase):
             idx = max(idx, int((now - t0) * RATE))
             if idx >= RATE * SECONDS:
                 break
-            # One packed memory copy, like Memsink returning a Python bytes object.
-            raw = bytes(memoryview(data[idx % len(data)]))
-            msg = enc.encode(raw, now)
+            # The native worker already takes a snapshot from the capture buffer.
+            raw = data[idx % len(data)]
+            if buffers:
+                dma = buffers[idx % len(buffers)]
+                msg = enc.encode(dma.data, now, fd=dma.fd)
+            else:
+                msg = enc.encode(raw, now)
             times.append(1000 * (time.monotonic() - now))
             if msg:
                 counts[chr(msg["data"][0])] += 1
                 sent += len(msg["data"]) + 2
+                imports += int(msg["dma"])
             idx += 1
         if not times:
             raise RuntimeError("Missed the entire benchmark window")
         print(json.dumps({
-            "scene": phase,
+            "scene": phase, "dma_imports": imports,
             "packets": counts,
             "fps": round(sum(counts.values()) / SECONDS, 2),
             "median_ms": round(statistics.median(times), 2),
@@ -63,6 +73,8 @@ def run(lib, base, phase):
         }), flush=True)
     finally:
         enc.close()
+        for dma in buffers:
+            dma.close()
 
 
 if __name__ == "__main__":

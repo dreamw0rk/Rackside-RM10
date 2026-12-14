@@ -1,5 +1,5 @@
 #!/bin/sh
-# Create a reversible test bundle from the three upstream files pinned by os/package/kvmd.
+# Create a reversible test bundle from the four upstream files pinned by os/package/kvmd.
 set -eu
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH='' cd -- "$here/../.." && pwd)
@@ -44,3 +44,5 @@ cp "$mod/build/venc.so" "$out/native/"
 sh "$here/build-web.sh" "$out"
 cp "$out/hybrid.wasm" "$out/web/"
 cp "$mod/build/LICENSE.zstd" "$out/native/"
+
+sh "$here/build-capture.sh" "$out"
