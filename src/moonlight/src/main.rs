@@ -143,7 +143,7 @@ fn spawn_media(
     let mut child = Command::new("/usr/bin/python3")
         .args(["-I", "-B", "/run/rm10-moonlight/source.py"])
         .env("RM10_KBPS", kbps.to_string())
-        .env("RM10_QHD", if requested_mode == 1 { "1" } else { "0" })
+        .env("RM10_FIXTURE_MODE", requested_mode.to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
@@ -216,9 +216,26 @@ fn main() {
     let mut media: Option<Media> = None;
     let mut bridge: Option<input::Bridge> = None;
     let live = env::var("RM10_SOURCE").as_deref() == Ok("hdmi");
+    // Aggregate transport timings only for generated video. Never open a log
+    // or subscribe to frame stats in a live HDMI session.
+    let mut stats = (!live).then(|| srv.session_manager().bench_stats_receiver());
+    let mut log = None::<fs::File>;
     let mut pair = None;
     eprintln!("RM10 listening, HEVC Main 1080p60/1200p60/1440p60, keyboard + mouse in HDMI mode");
     loop {
+        if let (Some(stats), Some(file)) = (&mut stats, &mut log) {
+            while let Ok(f) = stats.try_recv() {
+                let _ = writeln!(
+                    file,
+                    "{} {} {} {} {}",
+                    f.encoded_bytes,
+                    f.channel_wait.as_micros(),
+                    f.packetize.as_micros(),
+                    f.send.as_micros(),
+                    f.total.as_micros()
+                );
+            }
+        }
         if let Ok(id) = prx.try_recv() {
             pair = Some((id, Instant::now()));
             eprintln!("Waiting for local pairing approval");
@@ -270,6 +287,10 @@ fn main() {
                 {
                     let kbps = target_kbps(v.bitrate);
                     eprintln!("HEVC target {kbps} kbps");
+                    if let Some(rx) = &mut stats {
+                        while rx.try_recv().is_ok() {}
+                        log = fs::File::create("ingress.log").ok();
+                    }
                     match spawn_media(
                         &srv,
                         a.audio_config.channels as usize,
@@ -295,6 +316,7 @@ fn main() {
                 drop(bridge.take());
                 drop(media.take());
                 for _ in input.try_iter().take(1024) {}
+                log = None;
                 eprintln!("Session ended");
             }
             Err(_) => break,

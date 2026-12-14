@@ -17,3 +17,6 @@ strip = true
 
 [patch.crates-io]
 mooncrater = {path="build/mooncrater-0.1.0"}
+
+[dev-dependencies]
+tokio = { version = "1", features = ["sync"] }

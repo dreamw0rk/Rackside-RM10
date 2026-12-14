@@ -90,7 +90,7 @@ if __name__ == "__main__":
         sys.path.insert(0, str(Path.cwd()))
         import pattern
 
-        source = pattern.video(False)
+        source = pattern.video("ml")
     else:
         source = frames()
     # Local header flags: bit 0 IDR, bits 1-2 native mode (for pointer scaling).

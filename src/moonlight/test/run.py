@@ -18,7 +18,7 @@ from urllib.parse import urlencode
 
 p = argparse.ArgumentParser()
 p.add_argument("host")
-p.add_argument("modes", nargs="+", choices=["pair", "ml", "hy", "live"])
+p.add_argument("modes", nargs="+", choices=["pair", "ml", "hy", "ws", "live"])
 p.add_argument("--identity", required=True)
 p.add_argument("--known-hosts", required=True)
 p.add_argument("--seconds", type=float, default=10)
@@ -42,9 +42,14 @@ p.add_argument("--mbps", type=int, default=20, choices=range(1, 61), metavar="1.
 p.add_argument(
     "--synthetic-quality",
     action="store_true",
-    help="Keep HEVC from authenticated QHD pattern tests for offline analysis",
+    help="Keep HEVC from authenticated 1440p pattern tests for offline analysis",
 )
-p.add_argument("--mac", choices=(2304, 1920), type=int, help="16:10 live HDMI width")
+p.add_argument(
+    "--mac",
+    choices=(2304, 1920),
+    type=int,
+    help="16:10 width (1920 only for live HDMI)",
+)
 p.add_argument(
     "--resume-from",
     type=int,
@@ -57,19 +62,19 @@ if args.resume_from and (
     args.modes != ["live"] or args.pointer_check or args.pointer_timing
 ):
     p.error("--resume-from requires one live run with no input")
-if args.mac and (args.modes != ["live"] or args.qhd):
-    p.error("--mac requires a live HDMI test without --qhd")
+if args.mac and (args.qhd or (args.mac == 1920 and args.modes != ["live"])):
+    p.error("--mac conflicts with --qhd and 1920x1200 needs live HDMI")
 resolution = (
     (args.mac, args.mac * 10 // 16)
     if args.mac
     else ((2560, 1440) if args.qhd else (1920, 1080))
 )
-if args.synthetic_quality and (args.modes != ["ml"] or not args.qhd):
-    p.error("Quality capture requires ml --qhd with the synthetic fixture")
+if args.synthetic_quality and (
+    not set(args.modes) <= {"ml", "ws", "hy"} or resolution[1] != 1440
+):
+    p.error("Quality capture requires an isolated 1440p synthetic fixture")
 if args.mbps != 20 and "hy" in args.modes:
     p.error("Hybrid reference is fixed at 20 Mbps")
-if args.qhd and "hy" in args.modes:
-    p.error("--qhd supports Moonlight video probes only")
 if args.pointer_timing and (args.pointer_check or args.modes != ["live"]):
     p.error("--pointer-timing requires a single live test without --pointer-check")
 if args.pointer_check and args.modes != ["live"]:
@@ -430,12 +435,15 @@ def sample():
     return sorted(samples)[:5]
 
 
-def hybrid(seconds):
+def direct_stream(mode, seconds):
     from websockets.sync.client import connect
 
     direct = sig("direct", Int, S, Int, Int)
     with connect(
-        "wss://" + host + ":48375/video",
+        "wss://"
+        + host
+        + ":48375/video?"
+        + urlencode(dict(mode=mode, width=resolution[0], kbps=args.mbps * 1000)),
         ssl=tls((priv / "bench.crt").read_bytes(), False),
         additional_headers={"Authorization": (priv / "token").read_text().strip()},
         close_timeout=0.2,
@@ -458,7 +466,9 @@ def hybrid(seconds):
                     raise ValueError("invalid DHY2 frame")
                 nv += 1
             i += 1
-        print("Hybrid received", i, "NV12", nv, "HEVC", i - nv, flush=True)
+        if (L.decoded_width(), L.decoded_height()) != resolution:
+            raise RuntimeError("Wrong decoded resolution for " + mode)
+        print(mode, "received", i, "NV12", nv, "HEVC", i - nv, flush=True)
         if nv > i * 0.1:
             raise RuntimeError("Motion test requires sustained HEVC")
 
@@ -476,14 +486,17 @@ for num, mode in enumerate(args.modes):
     try:
         if args.synthetic_quality and L.start_fixture():
             raise RuntimeError("Cannot allocate synthetic buffer")
-        if mode == "hy":
-            hybrid(args.seconds)
+        if mode in ("ws", "hy"):
+            direct_stream(mode, args.seconds)
         else:
             moon(args.seconds)
         if mode != "live":
             second = sample()
             con = bench_con()
             server = bench_req(con, mode)
+            base.with_suffix(".board").write_bytes(bench_req(con, mode + ".board"))
+            if mode == "ml":
+                base.with_suffix(".ingress").write_bytes(bench_req(con, "ingress"))
             con.close()
             base.with_suffix(".server").write_bytes(server)
             base.with_suffix(".clock").write_text(json.dumps([first, second]))

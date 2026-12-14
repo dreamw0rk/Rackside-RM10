@@ -1434,6 +1434,7 @@ dependencies = [
  "crossbeam-channel",
  "libc",
  "mooncrater",
+ "tokio",
  "tracing-subscriber",
 ]
 

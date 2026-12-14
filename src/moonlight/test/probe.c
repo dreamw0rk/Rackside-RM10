@@ -239,8 +239,17 @@ static int process(const uint8_t *au, int size, int num, uint64_t arrived,
   fputc('\n', stats);
   return DR_OK;
 }
+static void record_fixture(const uint8_t *data, size_t n, int status) {
+  if (synth && fixture && status == DR_OK) {
+    if (used + n <= LIMIT)
+      memcpy(fixture + used, data, n);
+    used += n;
+  }
+}
 int direct(const uint8_t *au, int n, int num) {
-  return process(au, n, num, now(), 0);
+  int status = process(au, n, num, now(), 0);
+  record_fixture(au, n, status);
+  return status;
 }
 static int submit(PDECODE_UNIT d) {
   uint64_t t = now();
@@ -259,11 +268,7 @@ static int submit(PDECODE_UNIT d) {
     n += l->length;
   }
   int r = process(data, n, d->frameNumber, t, d->frameHostProcessingLatency);
-  if (synth && fixture && r == DR_OK) {
-    if (used + n <= LIMIT)
-      memcpy(fixture + used, data, n);
-    used += n;
-  }
+  record_fixture(data, n, r);
   free(data);
   return r;
 }

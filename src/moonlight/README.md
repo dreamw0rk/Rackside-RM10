@@ -123,6 +123,35 @@ The December 14 RM10 test included three completed trials per rate. Trial 6 (20)
 
 The tested VBR scene did not sustain 40 or 60 Mbit/s. Payload excludes audio, packet overhead and FEC. Separate live QHD tests verified both higher targets in MPP and native decoded frame sizes.
 
+## 2304×1440 transport and packetization tests
+
+Use the bench setup above. The 1440p fixtures share one scrolling panel. The text printed in that panel stays identical at both widths. Run each mode separately, with a new prefix for each series. The scorer expects labels of the form `path1-20` and logs with matching `.client`, `.clock`, `.board`, `.server`, `.hevc` and, for Moonlight, `.ingress` files.
+
+```sh
+i=0
+for spec in hy20 ml20 ws20 ml60 ws60 ml60 ws60 ws20 ml20 hy20; do
+    i=$((i+1))
+    rate=${spec#??}
+    probe_mac "${spec%??}" --mac 2304 --mbps "$rate" --seconds 10 --label "path$i-$rate" --synthetic-quality
+done
+run_board stop
+run_board live
+python3 -B test/test_paths.py
+python3 -B test/compare_paths.py build/path*-0-*.client
+```
+
+The `ws` control runs the same MPP encoder without Hybrid classification over the same TLS WebSocket as `hy`. These synthetic WebSocket paths use Python send and receive loops. Ordered messages are checked by index, length and suffix, including long stalls. Moonlight uses the depacketized HEVC size, suffix and timing, with a separate ingress check against its frame number. Timing stops at hardware decode. The scorer replays the recordings separately through FFmpeg, scoring all common animation indices. In `build/paths.json`, timing pairs are median and p95 in milliseconds. The two trace arrays give encode and decode completion times in ms relative to the steady window. Whole-board CPU usage and eth0 throughput include background activity. The HEVC payload excludes transport overhead.
+
+For a separate offline test, build with `PROFILE_PACKETS=1 BUILD_STD=1 ./build.sh`. This also creates `build/rm10-moonlight-arm-crypto` with the pinned AES and POLYVAL crates' ARMv8 flags. The normal deployment still uses `build/rm10-moonlight`. Copy only the two packet benchmarks and a text file of synthetic frame sizes to a test directory on ARM64. Supply 1–1024 whitespace-separated sizes between 32 and 256000 bytes. In this test we took every seventh matched encoded size from the two ml60 ingress logs, in order.
+
+```sh
+for variant in baseline accelerated accelerated baseline; do
+    ./packet-"$variant" --paced < sizes.txt
+done
+```
+
+Each invocation warms up with one pass. The timed pass prints index, bytes, encryption flag, FEC percentage, elapsed nanoseconds and a check value. Compare checks across builds for the same index and settings. Paced mode exercises only encrypted video with 10% FEC, waiting at least 16.667 ms between starts. Omitting `--paced` measures burst throughput and rotates four combinations of FEC and encryption using fixed synthetic data in memory. Neither benchmark opens the network or accesses HDMI. These measurements exclude the sender, decoder and network.
+
 ## Upstream notices
 
 Mooncrater 0.1.0 includes code adapted from moonshine by Hans Gaiser. See its LICENSE-MIT, LICENSE-APACHE, src/transport/moonlight/LICENSE, PROVENANCE.md and THIRD_PARTY_LICENSES.md inside the pinned crate. Keep those notices with any redistribution. The test client links moonlight-common-c and its dependencies under their upstream terms. The capture build uses this repository's existing patched uStreamer and Zstandard. No third-party source trees or built executables are committed.

@@ -11,7 +11,7 @@ def desc(xs):
     return [round(st.median(xs), 2), round(s[int(len(s) * 0.95)], 2)]
 
 
-def process(f, pool=None, indices=None):
+def process(f, pool=None, indices=None, trace=None):
     C = [r.split() for r in f.read_text().splitlines()]
     D = [r.split() for r in f.with_suffix(".server").read_text().splitlines()]
     before, after = json.loads(f.with_suffix(".clock").read_text())
@@ -39,11 +39,22 @@ def process(f, pool=None, indices=None):
     bad = 0
     for j, recv, decode, done, host, n, mark in frames:
         recv, decode, done = map(int, (recv, decode, done))
-        ok = [
-            k
-            for k in units[mark]
-            if abs(k[3] - int(n)) <= 16 and -5000 <= shift(recv) - k[1] <= 400000
-        ]
+        if f.stem.endswith(("-hy", "-ws")):
+            # Ordered WebSocket. The receiver numbers every message, including
+            # NV12, from zero. Retain long stalls and verify length and suffix.
+            index = int(j)
+            if not 0 <= index < len(D):
+                raise ValueError("Client frame outside source log")
+            seq, start, end, kind, length, suffix = D[index]
+            if (kind, length, suffix) != ("H", n, mark):
+                raise ValueError(f"WebSocket frame mismatch at {j}")
+            ok = [(int(start), int(end), int(seq), int(length))]
+        else:
+            ok = [
+                k
+                for k in units[mark]
+                if abs(k[3] - int(n)) <= 16 and -5000 <= shift(recv) - k[1] <= 400000
+            ]
         if len(ok) != 1:
             bad += 1
             continue
@@ -62,6 +73,12 @@ def process(f, pool=None, indices=None):
             )
         )
     elapsed = [(int(b[3]) - int(a[3])) / 1e3 for a, b in zip(frames, frames[1:])]
+    if trace is not None:
+        # Two independent time series on the same host clock. No frame bytes.
+        trace["encoded_ms"] = [round((int(r[2]) - left) / 1000, 3) for r in window]
+        trace["decoded_ms"] = [
+            round((shift(int(r[3])) - left) / 1000, 3) for r in frames
+        ]
     if pool is not None:
         pool["seconds"] += total
         pool["matches"].extend(matches)
@@ -80,6 +97,9 @@ def process(f, pool=None, indices=None):
         video_mbps=round(sum(int(r[4]) for r in window) * 8 / total / 1e6, 2),
         clock_min_rtt_ms=[g[0][0] / 1000 for g in [before, after]],
         offset_change_ms=round((y - x) / 1e3, 3),
+        source_max_gap_ms=round(
+            max(int(b[2]) - int(a[2]) for a, b in zip(window, window[1:])) / 1e3, 2
+        ),
         interval_ms=desc(elapsed),
         gaps_over_25ms=sum(t > 25 for t in elapsed),
         **{
@@ -120,6 +140,12 @@ def summary(files):
                 100 * sum(x > 25 for x in p["gaps"]) / len(p["gaps"]), 2
             ),
             gap_ms=desc(p["gaps"]),
+            gap_p99_ms=round(sorted(p["gaps"])[int(len(p["gaps"]) * 0.99)], 2),
+            gap_max_ms=round(max(p["gaps"]), 2),
+            gaps_over_100ms=sum(t > 100 for t in p["gaps"]),
+            gap_below_5_ms_pct=round(
+                100 * sum(t < 5 for t in p["gaps"]) / len(p["gaps"]), 2
+            ),
             **{
                 key: desc([r[i] for r in p["matches"]])
                 for i, key in enumerate(
@@ -154,7 +180,7 @@ if __name__ == "__main__":
     raw = summary(opts.files)
     raw.update(
         statistics="[median, p95] in ms. No display or HID. Drop first 3s and last 0.2s of synthetic runs. Both streams run through a common Mac HEVC decoder. Browser rendering excluded.",
-        format="1080p60 NV12 via DMA, MPP HEVC Main VBR target 20 Mbps",
+        format="Synthetic NV12 via DMA, MPP HEVC Main VBR. Size and target depend on the selected fixture.",
     )
     if opts.live:
         raw["live"] = [live(path) for path in opts.live]
