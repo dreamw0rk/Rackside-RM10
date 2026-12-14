@@ -34,14 +34,14 @@ def numbers(path, columns, client=False):
     for line in path.read_text().splitlines():
         fields = line.split()
         if client:
-            if fields.pop() != "-":
+            if not fields or fields.pop() != "-":
                 raise ValueError("Not an HDMI timing log")
         if len(fields) != columns:
             raise ValueError("Malformed row")
         yield tuple(map(int, fields))
 
 
-def analyze(root, label):
+def analyze(root, label, window_seconds=None):
     clocks = [json.loads(t) for t in (root / "clock.txt").read_text().splitlines()]
     if len(clocks) < 2 or clocks != sorted(clocks):
         raise ValueError("Need ordered clock probes")
@@ -54,6 +54,11 @@ def analyze(root, label):
         raise ValueError("Missing or duplicate client records")
     first, last = sent[0][1], sent[-1][1]
     lo, hi = first + 3_000_000, last - 200_000
+    if window_seconds is not None:
+        stop = lo + window_seconds * 1_000_000
+        if stop > hi:
+            raise ValueError("Requested window exceeds steady session")
+        hi = stop
     if hi - lo < 1_000_000:
         raise ValueError("Measurement too short")
     raw = list(numbers(root / (label + ".ve"), 9))
@@ -103,6 +108,7 @@ def analyze(root, label):
         duplicate_timestamps=len(sent) - len(set(s[1] for s in sent)),
         client_unmatched=len(received - by_id.keys()),
         measured=len(steady),
+        mean_au_bytes=round(statistics.mean(c[5] for c in steady), 1),
         encoder_count=len(ve),
         hw_split=sum(r[0] for r in ve),
         measured_socket=len(packets),
@@ -145,5 +151,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("label")
     parser.add_argument("--root", type=Path, default=Path("."))
+    parser.add_argument("--window-seconds", type=int, help="Limit the steady interval")
     args = parser.parse_args()
-    print(json.dumps(analyze(args.root, args.label), indent=2))
+    print(json.dumps(analyze(args.root, args.label, args.window_seconds), indent=2))

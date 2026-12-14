@@ -26,7 +26,7 @@ text = text.replace(
 )
 text = text.replace(
     "int started, moving,",
-    "ino_t moon_inode; int moon, moon_kbps, moon_rows, started, moving,",
+    "ino_t moon_inode; int moon, moon_kbps, moon_rows, moon_early, started, moving,",
 )
 text = text.replace("s->video=ve_create(", "s->video=ve_create_parts(")
 text = text.replace(
@@ -66,7 +66,9 @@ src.write_text(
             && read(lease,&kbps,sizeof(kbps))==sizeof(kbps) && kbps>=1000 && kbps<=60000;
         if (lease>=0) close(lease);
         if (active) {
-            int rows=can_split(w,h) ? 23 : 0;
+            enum split_mode mode=split_mode_for_lease(w,h);
+            int rows=mode==FRAME_WHOLE ? 0 : 23;
+            s->moon_early=mode==FRAME_EARLY;
             if (s->moon_rows!=rows || (s->moon_kbps ? s->moon_kbps : 20000)!=(int)kbps) {
                 ve_free(s->video);
                 s->video=NULL;
@@ -83,10 +85,10 @@ src.write_text(
         s->moon=1;
         out[0]='H';
         int bytes=ve_frame_parts(s->video,data,s->tiles->bytes,out+1,MAX_ACCESS-1,*key,fd,imported,
-                                 s->moon_rows && !*key ? post_prefix : NULL, &now);
+                                 s->moon_early && !*key ? post_prefix : NULL, &now);
         // Release a waiting reader even when this is a forced IDR. The
         // payload stays whole and the wakeup carries only the timestamp.
-        if (s->moon_rows && *key) post_prefix(&now,NULL,0);
+        if (s->moon_early && *key) post_prefix(&now,NULL,0);
         return bytes>0 ? bytes+1 : -1;
     }
     if (s->moon) {
@@ -94,7 +96,7 @@ src.write_text(
             ve_free(s->video);
             s->video=NULL;
         }
-        s->moon_rows=s->moon_kbps=0;
+        s->moon_early=s->moon_rows=s->moon_kbps=0;
         s->moon=s->started=s->moving=0;
         s->pressure_until=s->last_change=0;
         *key=1;

@@ -23,7 +23,12 @@ def publish_lease(path, kbps):
 
 def frames():
     # Only the temporary test kernel supports partial VEPU511 polling.
-    if os.uname().release != "6.12.69-rm10-slice1" or not Path("live-slices").exists():
+    marker = Path("live-slices")
+    if (
+        os.uname().release != "6.12.69-rm10-slice1"
+        or not marker.is_file()
+        or marker.is_symlink()
+    ):
         yield from leased_frames()
         return
     path = Path("hevc.sock")

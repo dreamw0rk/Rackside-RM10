@@ -15,8 +15,8 @@ class LiveReport(unittest.TestCase):
         (self.root / "build").mkdir()
         self.client = self.root / "build/hdmi-0-live.client"
         self.client.write_text(
-            "2 4130000 4130100 4132000 8000 0 -\n"
-            "3 4150000 4150100 4153000 7500 0 -\n"
+            "2 4130000 4130100 4132000 0 8000 -\n"
+            "3 4150000 4150100 4153000 0 7500 -\n"
         )
         (self.root / "hdmi.socket").write_text(
             "1 1000000 11000 0 0\n2 4100000 7200 1 0\n"
@@ -30,7 +30,7 @@ class LiveReport(unittest.TestCase):
             "1 4120010 4120050 4132100 4126100 4126200 4131900 4132200 4132300\n"
         )
         (self.root / "watch.log").write_text(
-            "tick 4050000 60000 0 0 1000 1 1\ntick 5050000 61000 0 0 1001000 121 121\n"
+            "tick 4000000 60000 0 0 1000 1 1\ntick 4900000 61000 0 0 901000 109 109\n"
         )
 
     def test_early_and_late(self):
@@ -41,13 +41,20 @@ class LiveReport(unittest.TestCase):
         self.assertEqual(report["eth0_mbps"], 8)
         self.assertEqual(report["irq_s"], 120)
 
+    def test_same_duration(self):
+        limited = analyze(self.root, "hdmi", 1)
+        self.assertEqual(limited["window_s"], 1)
+        self.assertEqual(limited["mean_au_bytes"], 7750)
+        with self.assertRaisesRegex(ValueError, "exceeds steady"):
+            analyze(self.root, "hdmi", 2)
+
     def test_wrong_scene(self):
         self.client.write_text(self.client.read_text().replace("-", "synthetic"))
         with self.assertRaisesRegex(ValueError, "HDMI"):
             analyze(self.root, "hdmi")
 
     def test_no_matches(self):
-        self.client.write_text("9 4150000 4150100 4153000 7500 0 -\n")
+        self.client.write_text("9 4150000 4150100 4153000 0 7500 -\n")
         with self.assertRaisesRegex(ValueError, "empty sample"):
             analyze(self.root, "hdmi")
 

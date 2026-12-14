@@ -4,13 +4,34 @@
 #include <sys/un.h>
 #include <sys/utsname.h>
 
-#define PREFIX_PATH "/run/rm10-moonlight/state/hevc.sock"
-static int can_split(int w, int h) {
+#define ML_STATE "/run/rm10-moonlight/state/"
+#define PREFIX_PATH ML_STATE "hevc.sock"
+
+enum split_mode { FRAME_WHOLE, FRAME_JOIN, FRAME_EARLY };
+
+static int lab_marker(const char *name) {
+    struct stat info;
+    return !lstat(name, &info) && S_ISREG(info.st_mode);
+}
+
+static enum split_mode split_mode_for_lease(int w, int h) {
     struct utsname kernel;
     struct stat peer;
-    return w == 2304 && h == 1440 && !uname(&kernel) &&
-        !strcmp(kernel.release, "6.12.69-rm10-slice1") &&
-        !lstat(PREFIX_PATH, &peer) && S_ISSOCK(peer.st_mode) && peer.st_uid == geteuid();
+    if (w != 2304 || h != 1440 || uname(&kernel) ||
+        strcmp(kernel.release, "6.12.69-rm10-slice1")) return FRAME_WHOLE;
+
+    // A killed source may leave an owned socket on disk. Only split
+    // when the new session explicitly requests it.
+    if (lab_marker(ML_STATE "live-slices")) {
+        if (!lstat(PREFIX_PATH, &peer) && S_ISSOCK(peer.st_mode) &&
+            peer.st_uid == geteuid()) return FRAME_EARLY;
+        return FRAME_WHOLE;
+    }
+#ifdef VE_LAB_TIMING
+    if (lab_marker(ML_STATE "live-join") && lab_marker(ML_STATE "live-timing"))
+        return FRAME_JOIN;
+#endif
+    return FRAME_WHOLE;
 }
 
 static void post_prefix(void *stamp, const void *data, size_t n) {

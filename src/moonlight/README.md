@@ -319,7 +319,15 @@ otherwise idle HDMI input. It does not reproduce a moving desktop.
 Rebuild without these flags before normal use.
 
 Create live-timing in the server state directory for the socket trace.
-Use live-slices for the early arm only. After stopping each test, retain
+Use live-slices for the early arm. With timing compiled in, live-join
+plus live-timing explicitly requests hardware slices and whole-frame
+delivery. Remove both live-slices and live-join for an unsplit control.
+Change markers only while idle. Check hw_split and partial in each log.
+A leftover socket alone could activate hardware splitting in the earlier
+lab build. This happened in the control after the ten-minute run, so that
+comparison measures early delivery versus joining, both with hardware
+splitting. The explicit join selector was added after that test.
+After stopping each test, retain
 the timing file live.socket as LABEL.socket, the encoder trace as LABEL.ve,
 and the live client trace as build/LABEL-0-live.client. Do not mix boots.
 The client trace must have a dash instead of a synthetic scene ID.
@@ -335,6 +343,7 @@ Run python3 -B test/live_report.py LABEL --root DIR on those files with:
   counts, cumulative eth0 TX bytes, and cumulative CIF and encoder IRQs.
 
 The steady window excludes the first three seconds and last 200 ms.
+Use --window-seconds 40 to compare the same interval in unequal runs.
 Timing triples are median, p95 and maximum. The first socket timestamp
 refers to sending the first group, measured from the capture process's
 encode marker. Count a lead only if sent before the final encoder packet.
