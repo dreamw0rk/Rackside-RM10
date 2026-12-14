@@ -22,7 +22,21 @@ p.add_argument("--identity", required=True)
 p.add_argument("--known-hosts", required=True)
 p.add_argument("--seconds", type=float, default=10)
 p.add_argument("--label", default="trial")
+p.add_argument(
+    "--pointer-check",
+    action="store_true",
+    help="Move the pointer near screen centre once, with no clicks or scrolling, in a live test only",
+)
+p.add_argument(
+    "--pointer-timing",
+    action="store_true",
+    help="Opt-in motion check between two central points on an idle desktop. No clicks.",
+)
 args = p.parse_args()
+if args.pointer_timing and (args.pointer_check or args.modes != ["live"]):
+    p.error("--pointer-timing requires a single live test without --pointer-check")
+if args.pointer_check and args.modes != ["live"]:
+    p.error("--pointer-check requires a single live test")
 host = args.host
 priv = Path("build/private")
 L = c.CDLL("./build/probe.dylib")
@@ -176,9 +190,54 @@ def pair():
         sig("LiFreePairingContext", None, V)(ctx)
 
 
+def measure_pointer():
+    short = c.c_short
+    absolute = sig("LiSendMousePositionEvent", Int, short, short, short, short)
+    delta = sig("LiSendMouseMoveEvent", Int, short, short)
+    result = sig("pointer_result", c.c_uint64)
+    if absolute(928, 540, 1920, 1080):
+        raise RuntimeError("Cannot position cursor")
+    time.sleep(0.45)
+    L.pointer_watch()
+    time.sleep(0.4)
+    if L.pointer_background():
+        raise RuntimeError("Desktop changing at both sample points")
+    values = []
+    for i in range(10):
+        if not L.alive():
+            break
+        right = i % 2 == 0
+        L.pointer_arm()
+        rc = (
+            absolute(992 if right else 928, 540, 1920, 1080)
+            if i < 4
+            else delta(64 if right else -64, 0)
+        )
+        if rc:
+            raise RuntimeError("Mouse send failed")
+        time.sleep(0.36 + i * 0.003)
+        us = result()
+        values.append(round(us / 1e3, 2) if us else None)
+    print(
+        "Motion to decoded HDMI (ms)",
+        values,
+        "other paired changes",
+        L.pointer_background(),
+        flush=True,
+    )
+    if len(values) != 10 or not all(values):
+        raise RuntimeError("Some changes not observed")
+
+
 def moon(seconds):
     pem = (priv / "server.pem").read_bytes()
     info = request("serverinfo", pem)
+    if info.findtext("currentgame") != "0" or not info.findtext("state", "").endswith(
+        "_FREE"
+    ):
+        raise RuntimeError(
+            "Viewer already connected or status unknown. Leaving it alone."
+        )
     apps = request("applist", pem)
     app = apps.findtext(".//App/ID")
     if not app:
@@ -214,8 +273,29 @@ def moon(seconds):
             raise RuntimeError("LiStartConnection", err)
         active = True
         until = time.monotonic() + seconds
+        sent = False
         while time.monotonic() < until and L.alive():
+            if args.pointer_timing and not sent and L.decoded_count() >= 20:
+                measure_pointer()
+                sent = True
+            if args.pointer_check and not sent and L.decoded_count() >= 20:
+                short = c.c_short
+                abs_move = sig(
+                    "LiSendMousePositionEvent", Int, short, short, short, short
+                )
+                delta = sig("LiSendMouseMoveEvent", Int, short, short)
+                if abs_move(960, 540, 1920, 1080):
+                    raise RuntimeError("Absolute mouse send failed")
+                time.sleep(0.07)
+                for dx in (3, -3):
+                    if delta(dx, 0):
+                        raise RuntimeError("Relative mouse send failed")
+                    time.sleep(0.07)
+                sent = True
+                print("Pointer motion sent (absolute and relative)", flush=True)
             time.sleep(0.05)
+        if (args.pointer_check or args.pointer_timing) and not sent:
+            raise RuntimeError("No mouse test sent")
     finally:
         if active:
             n = L.stop_ml()

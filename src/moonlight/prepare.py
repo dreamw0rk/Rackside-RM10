@@ -76,3 +76,18 @@ patch(
     r"""result.push_str("a=x-ss-general.encryptionRequested:2\n");
         // Codec advertisement must match""",
 )
+
+# The GameStream peer must authenticate the input payload with its negotiated
+# session key. Reject plaintext input even from the configured network peer.
+patch(
+    control,
+    "let decrypted;\n\t\t\t\tif let ControlMessage::Encrypted(message) = control_message {",
+    """let authenticated_input = matches!(&control_message, ControlMessage::Encrypted(_));
+                let decrypted;
+                if let ControlMessage::Encrypted(message) = control_message {""",
+)
+patch(
+    control,
+    "let _ = input_handler.handle_raw_input(event, feedback_tx.clone()).await;",
+    "if authenticated_input { let _ = input_handler.handle_raw_input(event, feedback_tx.clone()).await; }",
+)

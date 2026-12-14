@@ -1,4 +1,5 @@
 //! Single-viewer bridge. Only authenticated encrypted HEVC sessions acquire video.
+mod mouse;
 use crossbeam_channel::{Receiver, Sender};
 use mooncrater::protocol::{
     config::Config,
@@ -173,9 +174,11 @@ fn main() {
     let srv = ProtocolServer::start(cfg, opts).expect("GameStream startup failed");
     let events = srv.session_event_receiver();
     let input = srv.input_event_receiver();
-    let mut media = None;
+    let mut media: Option<Media> = None;
+    let mut pointer: Option<mouse::Mouse> = None;
+    let live = env::var("RM10_SOURCE").as_deref() == Ok("hdmi");
     let mut pair = None;
-    eprintln!("RM10 listening, HEVC Main 1080p60, view only");
+    eprintln!("RM10 listening, HEVC Main 1080p60, mouse bridge in HDMI mode");
     loop {
         if let Ok(id) = prx.try_recv() {
             pair = Some((id, Instant::now()));
@@ -193,11 +196,28 @@ fn main() {
                 pair = None;
             }
         }
-        // This first video prototype never injects input into the attached computer.
-        for _ in input.try_iter().take(512) {}
-        match events.recv_timeout(Duration::from_millis(20)) {
+        if media.as_ref().is_some_and(|m| m.video.is_finished()) {
+            drop(pointer.take());
+            drop(media.take());
+        }
+        if let Some(mouse) = pointer.as_mut() {
+            mouse.poll();
+        }
+        // Wake immediately for input. Give teardown priority over queued motion.
+        let next = crossbeam_channel::select_biased! {
+            recv(events) -> event => event,
+            recv(input) -> ev => {
+                let Ok(ev)=ev else { break; };
+                if let Some(mouse)=pointer.as_mut(){mouse.event(ev);}
+                continue
+            },
+            default(Duration::from_millis(20)) => continue,
+        };
+        match next {
             Ok(SessionEvent::StreamsStarted { video: v, audio: a }) => {
+                drop(pointer.take());
                 drop(media.take());
+                for _ in input.try_iter().take(1024) {}
                 eprintln!(
                     "Negotiated {:?} {}x{}@{} encrypted={}",
                     v.video_format, v.width, v.height, v.fps, v.encrypt_video
@@ -209,7 +229,12 @@ fn main() {
                     && v.encrypt_video
                 {
                     match spawn_media(&srv, a.audio_config.channels as usize) {
-                        Ok(m) => media = Some(m),
+                        Ok(m) => {
+                            media = Some(m);
+                            if live {
+                                pointer = Some(mouse::Mouse::new());
+                            }
+                        }
                         Err(e) => eprintln!("Cannot start source: {e}"),
                     }
                 } else {
@@ -217,14 +242,13 @@ fn main() {
                 }
             }
             Ok(SessionEvent::Stopped) => {
+                drop(pointer.take());
                 drop(media.take());
+                for _ in input.try_iter().take(1024) {}
                 eprintln!("Session ended");
             }
-            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+            Err(_) => break,
             _ => {}
-        }
-        if media.as_ref().is_some_and(|m| m.video.is_finished()) {
-            drop(media.take());
         }
     }
 }

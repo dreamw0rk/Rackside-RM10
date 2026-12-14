@@ -1,14 +1,29 @@
 # Moonlight on Rackside RM10
 
-This view-only prototype pairs one Mac with a RAM-only service on a board already running the Direct Hybrid 2.1.2 overlay. It leaves the firmware and boot partition untouched. Use it on a trusted LAN.
+This video and mouse prototype pairs one Mac with a RAM-only service on a board already running the Direct Hybrid 2.1.2 overlay. It leaves the firmware and boot partition untouched. Use it on a trusted LAN.
 
 ## Data path
 
 * The modified uStreamer worker feeds NV12 DMA buffers directly to the existing Rockchip MPP encoder at 1920×1080, 60 Hz, HEVC Main 8-bit SDR 4:2:0. The VBR target is 20 Mbit/s, independent of the bitrate selected in the client.
-* A short-lived lease in /run switches the shared worker to continuous HEVC. A separate service holds a stream subscription through the local KVMD Unix socket only while the lease is fresh. That service runs in a private network namespace with an empty capability bounding set. It discards events. On disconnect the lease expires within 750 ms, the next Hybrid frame is an independent NV12 update, and KVMD can stop idle capture. Simultaneous Direct Hybrid viewers also receive HEVC while Moonlight is active.
-* The transport runs as kvmd. It accepts already encoded Annex B access units through [Mooncrater 0.1.0](https://docs.rs/mooncrater/0.1.0/mooncrater/) ProtocolServer. No compositor or intermediate RGBA conversion. The frame channel drops stale references and requests IDR recovery under backpressure. An Opus silence track keeps audio negotiation alive. Keyboard, mouse, gamepad and sound forwarding are outside this video benchmark.
+* A short-lived lease in /run switches the shared worker to continuous HEVC. A separate service holds a stream subscription through the local KVMD Unix socket while the authenticated live session holds its local connection. That service runs in a private network namespace with an empty capability bounding set. On disconnect the lease expires within 750 ms, the next Hybrid frame is an independent NV12 update, and KVMD can stop idle capture. Simultaneous Direct Hybrid viewers also receive HEVC while Moonlight is active.
+* The transport runs as kvmd. It accepts already encoded Annex B access units through [Mooncrater 0.1.0](https://docs.rs/mooncrater/0.1.0/mooncrater/) ProtocolServer. No compositor or intermediate RGBA conversion. The frame channel drops stale references and requests IDR recovery under backpressure. An Opus silence track keeps audio negotiation alive. Keyboard, gamepad and sound forwarding are not implemented.
 * The transport is bound to the SSH destination. The peer must match the SSH source IP. The pinned build restricts TCP and stream peers, disables network PIN entry and discovery, requests encrypted video and requires HEVC 1080p60 before starting the source. Pairing is separate from Rackside web authentication. PINs go over the pinned SSH connection. The synthetic comparison listener only runs in bench mode.
 * This is a prototype with no security audit. The trusted computer's IP must remain stable. Use the Mac's local connection to the board, with no SSH proxy or forwarding. Session credentials on the board are ephemeral under /run. The client and benchmark credentials in build/private must stay local.
+
+## Mouse
+
+The live service forwards authenticated GameStream mouse messages on a dedicated local socket. Only the kvmd UID in the rm10-moonlight systemd cgroup is accepted. The helper translates fixed-size pointer records to the KVMD WebSocket protocol. It does not pass arbitrary commands. The video benchmark path has no input bridge. Session teardown closes the socket and releases any held buttons.
+
+Absolute coordinates use the last valid pixel given by the client. Relative motion on an absolute USB output accumulates against the last sample, starting at screen centre when no position is known. With the relative USB output, large deltas are split into bounded steps. No global mouse settings are changed. The bridge supports left, right, middle, side and extra buttons and accumulates both high-resolution wheel axes in units of 120.
+
+For an optional physical motion test, start with an idle static desktop, no active viewer, the absolute USB profile and a paired probe. The two commands below move the actual pointer. Neither sends clicks, wheel events or keys.
+
+```sh
+probe_mac live --seconds 6 --pointer-check --label mouse
+probe_mac live --seconds 8 --pointer-timing --label pointer-timing
+```
+
+The second command samples two 48 × 48 luma windows around the source and destination of alternating 64-pixel pointer movements. It times four absolute and six relative moves, from the client API call until both regions change in a decoded frame. The callback records a hit only when 16 to 1199 pixels in each region change by more than 30 luma levels. No image is written to disk. Background animation, cursor shape and contrast may affect this proxy. It excludes display refresh and physical mouse polling. A browser comparison needs the same endpoints.
 
 ## Build on Apple Silicon
 

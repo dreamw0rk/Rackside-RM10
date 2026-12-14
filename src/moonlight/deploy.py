@@ -154,6 +154,10 @@ def remote():
         raise RuntimeError(
             "Stop the HDMI deployment before running the synthetic bench"
         )
+    bridge = a / "mouse"
+    bridge.mkdir(mode=0o750, exist_ok=True)
+    os.chown(bridge, 0, user.pw_gid)
+    bridge.chmod(0o750)
     b.chmod(0o710)
     stop(ws)
     stop(unit)
@@ -188,6 +192,11 @@ def remote():
                 "--collect",
                 "--quiet",
                 "--unit=" + demand,
+                "--gid=kvmd",
+                "-p",
+                "ReadWritePaths=" + str(bridge),
+                "-p",
+                "UMask=0117",
                 "-p",
                 "CapabilityBoundingSet=",
                 "-p",

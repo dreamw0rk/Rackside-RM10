@@ -18,10 +18,63 @@ static atomic_int count, errors, ended;
 static uint64_t now(void) {
   return clock_gettime_nsec_np(CLOCK_MONOTONIC) / 1000;
 }
+// Optional round-trip pointer probe. Only the last two 48x48 luma windows
+// stay in memory. An event must change both the old and new cursor locations.
+static atomic_int watch_enabled, background_hits;
+static _Atomic uint64_t pending, latency;
+static uint8_t previous[2][48][48];
+static int ready;
+void pointer_watch(void) { watch_enabled = 1; }
+void pointer_arm(void) {
+  latency = 0;
+  pending = now();
+}
+uint64_t pointer_result(void) {
+  pending = 0;
+  return latency;
+}
+int pointer_background(void) { return background_hits; }
+static void detect_motion(CVImageBufferRef image, uint64_t at) {
+  OSType type = CVPixelBufferGetPixelFormatType(image);
+  if ((type != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange &&
+       type != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) ||
+      CVPixelBufferGetWidth(image) != 1920 ||
+      CVPixelBufferGetHeight(image) != 1080)
+    return;
+  if (CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly))
+    return;
+  const uint8_t *y = CVPixelBufferGetBaseAddressOfPlane(image, 0);
+  size_t stride = CVPixelBufferGetBytesPerRowOfPlane(image, 0);
+  int delta[2] = {0};
+  for (int k = 0; k < 2; k++) {
+    for (int j = 0; j < 48; j++) {
+      const uint8_t *row = y + (524 + j) * stride + 912 + 64 * k;
+      for (int x = 0; x < 48; x++) {
+        if (abs((int)row[x] - previous[k][j][x]) > 30)
+          delta[k]++;
+        previous[k][j][x] = row[x];
+      }
+    }
+  }
+  CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
+  uint64_t start = pending;
+  if (ready && delta[0] >= 16 && delta[1] >= 16 && delta[0] < 1200 &&
+      delta[1] < 1200) {
+    if (start && at > start && at - start < 300000) {
+      if (atomic_compare_exchange_strong(&pending, &start, 0))
+        latency = at - start;
+    } else if (!start)
+      background_hits++;
+  }
+  ready = 1;
+}
 static void output(void *ref, void *ctx, OSStatus s, VTDecodeInfoFlags flags,
                    CVImageBufferRef image, CMTime t, CMTime d) {
-  if (!s && image)
+  if (!s && image) {
     *(uint64_t *)ctx = now();
+    if (watch_enabled)
+      detect_motion(image, *(uint64_t *)ctx);
+  }
 }
 void reset_decoder(void) {
   if (vt) {
@@ -29,6 +82,11 @@ void reset_decoder(void) {
     CFRelease(vt);
     vt = NULL;
   }
+  watch_enabled = 0;
+  pending = latency = 0;
+  ready = 0;
+  background_hits = 0;
+  memset(previous, 0, sizeof(previous));
   if (fmt) {
     CFRelease(fmt);
     fmt = NULL;
@@ -233,6 +291,7 @@ int connect_ml(const char *ip, const char *app, const char *gfe,
   sound.decodeAndPlaySample = audio;
   return LiStartConnection(&si, &sc, &cb, &video, &sound, NULL, 0, NULL, 0);
 }
+int decoded_count(void) { return count; }
 int alive(void) { return !ended; }
 int stop_ml(void) {
   RTP_VIDEO_STATS st = {0};
