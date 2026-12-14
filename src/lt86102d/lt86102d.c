@@ -132,6 +132,45 @@ static int read_file(const char *path, char *buf, size_t len)
 	return 0;
 }
 
+#ifdef RM10_GPIO_CDEV
+/* 6.12 dynamically assigns GPIO bases. Request the two physical lines
+ * on bank 4 by offset and fail closed if the chip label differs. */
+#include <linux/gpio.h>
+static int reset_fd = -1;
+
+static int gpio_line(int offset, int output)
+{
+    int chip = open("/dev/gpiochip4", O_RDONLY | O_CLOEXEC);
+    if (chip < 0) return -1;
+    struct gpiochip_info info = {0};
+    struct gpio_v2_line_request req = {.num_lines = 1};
+    req.offsets[0] = offset;
+    snprintf(req.consumer, sizeof(req.consumer), "lt86102d");
+    if (output) {
+        req.config.flags = GPIO_V2_LINE_FLAG_OUTPUT;
+        req.config.num_attrs = 1;
+        req.config.attrs[0].attr.id = GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES;
+        req.config.attrs[0].attr.values = 1;
+        req.config.attrs[0].mask = 1;
+    } else {
+        req.config.flags = GPIO_V2_LINE_FLAG_INPUT | GPIO_V2_LINE_FLAG_EDGE_FALLING;
+    }
+    int ok = !ioctl(chip, GPIO_GET_CHIPINFO_IOCTL, &info)
+        && !strcmp(info.label, "gpio4") && info.lines == 32
+        && !ioctl(chip, GPIO_V2_GET_LINE_IOCTL, &req);
+    close(chip);
+    return ok ? req.fd : -1;
+}
+
+static void gpio_set(int gpio, int v)
+{
+    struct gpio_v2_line_values values = {.bits = !!v, .mask = 1};
+    if (gpio != GPIO_RESET || ioctl(reset_fd, GPIO_V2_LINE_SET_VALUES_IOCTL, &values)) {
+        logmsg(LOG_ERR, "cannot set HDMI reset line");
+        exit(1);
+    }
+}
+#else
 static void gpio_setup(int gpio, const char *dir, const char *edge)
 {
 	char path[64], num[8];
@@ -156,6 +195,7 @@ static void gpio_set(int gpio, int v)
 	snprintf(path, sizeof(path), "/sys/class/gpio/gpio%d/value", gpio);
 	write_file(path, v ? "1" : "0");
 }
+#endif
 
 /* ---------------------------------------------------------------------------------------------- */
 /* I2C. Registers live in two banks (0x60 and 0x70) selected through register 0xff. */
@@ -1164,6 +1204,13 @@ static void recover_capture(struct state *s, bool picture)
 
 static int run(void)
 {
+#ifdef RM10_GPIO_CDEV
+    int irq_fd = gpio_line(GPIO_IRQ % 32, 0);
+    struct gpio_v2_line_event junk[1];
+    if (irq_fd < 0) return -1;
+    const short gpio_poll = POLLIN;
+#else
+    const short gpio_poll = POLLPRI;
 	char path[64];
 	snprintf(path, sizeof(path), "/sys/class/gpio/gpio%d/value", GPIO_IRQ);
 	int irq_fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -1175,6 +1222,7 @@ static int run(void)
 	if (read(irq_fd, junk, sizeof(junk)) < 0)
 		logmsg(LOG_DEBUG, "irq pin read: %s", strerror(errno));
 
+#endif
 	while (!stop_requested) {
 		struct state s = { 0 };
 		if (chip_reset_and_setup()) {
@@ -1194,11 +1242,13 @@ static int run(void)
 		uint64_t next = 0;
 
 		while (!stop_requested) {
-			struct pollfd p = { irq_fd, POLLPRI, 0 };
+			struct pollfd p = { irq_fd, gpio_poll, 0 };
 			uint64_t now = now_ms();     /* read once: a second read could pass next and wrap */
 			int left = next > now ? (int)(next - now) : 0;
 			if (poll(&p, 1, s.tune_pending ? 20 : left) > 0) {
-				lseek(irq_fd, 0, SEEK_SET);
+#ifndef RM10_GPIO_CDEV
+                lseek(irq_fd, 0, SEEK_SET);
+#endif
 				if (read(irq_fd, junk, sizeof(junk)) < 0)
 					logmsg(LOG_DEBUG, "irq pin read: %s", strerror(errno));
 				if (handle_irq())
@@ -1281,9 +1331,14 @@ int main(int argc, char **argv)
 	sigaction(SIGTERM, &sa, NULL);
 	sigaction(SIGINT, &sa, NULL);
 
-	gpio_setup(GPIO_RESET, "out", NULL);
+#ifdef RM10_GPIO_CDEV
+    reset_fd = gpio_line(GPIO_RESET % 32, 1);
+    if (reset_fd < 0) return 1;
+#else
+    gpio_setup(GPIO_RESET, "out", NULL);
 	gpio_set(GPIO_RESET, 1);
 	gpio_setup(GPIO_IRQ, "in", "falling");
+#endif
 
 	i2c_fd = open(I2C_DEV, O_RDWR | O_CLOEXEC);
 	if (i2c_fd < 0) {

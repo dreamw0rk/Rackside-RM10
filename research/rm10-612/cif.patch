@@ -1,0 +1,20 @@
+--- a/arch/arm64/boot/dts/rockchip/rv1126bp-gl-rm10.dts
++++ b/arch/arm64/boot/dts/rockchip/rv1126bp-gl-rm10.dts
+@@ -609,3 +609,17 @@
+ 	snps,usb2-gadget-lpm-disable;
+ };
+ 
++
++/* HDMI uses the CIF stream directly. Do not enumerate the unrelated ISP
++ * graph on this experimental kernel (rkisp_runtime_resume at udev probe). */
++&rkcif_mipi_lvds_sditf { status = "disabled"; };
++&rkisp { status = "disabled"; };
++&rkisp_mmu { status = "disabled"; };
++&rkisp_vir0 { status = "disabled"; };
++&rkisp_vir1 { status = "disabled"; };
++&rkisp_vir0_sditf { status = "disabled"; };
++&rkisp_vir1_sditf { status = "disabled"; };
++&rkvpss { status = "disabled"; };
++&rkvpss_mmu { status = "disabled"; };
++&rkvpss_vir0 { status = "disabled"; };
++&rkvpss_vir1 { status = "disabled"; };

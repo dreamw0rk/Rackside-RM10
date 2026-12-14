@@ -34,6 +34,14 @@ def process(f, pool=None, indices=None, trace=None):
     assert total > 1
     window = [r for r in D if left <= int(r[1]) < right]
     frames = [r for r in C if left <= shift(int(r[3])) < right]
+    # Slice probes log the full encoded length before Moonlight strips
+    # parameter sets from IDRs. Use it to retain recovered IDR frames.
+    stages = None
+    if f.with_suffix(".parts").exists() and f.stem.endswith("-ml"):
+        stages = [
+            int(line.split()[0])
+            for line in f.with_suffix(".ingress").read_text().splitlines()
+        ]
     matches = []
     client_order = {r[0]: i for i, r in enumerate(C)} if indices is not None else {}
     bad = 0
@@ -49,6 +57,14 @@ def process(f, pool=None, indices=None, trace=None):
             if (kind, length, suffix) != ("H", n, mark):
                 raise ValueError(f"WebSocket frame mismatch at {j}")
             ok = [(int(start), int(end), int(seq), int(length))]
+        elif stages is not None:
+            number = int(j)
+            sz = stages[number - 1] if 0 < number <= len(stages) else None
+            ok = [
+                k
+                for k in units[mark]
+                if k[3] == sz and -5000 <= shift(recv) - k[1] <= 2_000_000
+            ]
         else:
             ok = [
                 k

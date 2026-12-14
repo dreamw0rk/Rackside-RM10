@@ -45,13 +45,48 @@ def video(mode, width=None, kbps=None):
         f.argtypes = args
         return f
 
-    vf = bind("ve_frame_dma", Int, V, V, U, V, U, Int, Int, P)
+    import sys
+
+    # Volatile opt-in on the tested kernel. "join" keeps the same bitstream
+    # as "early", but withholds both slices until the full frame is ready.
+    layout = "whole"
+    if mode == "ml" and Path("slice-mode").is_file():
+        layout = Path("slice-mode").read_text().strip()
+    if layout not in ("whole", "join", "early"):
+        raise ValueError("unknown slice mode")
+    rows = 0
+    if layout != "whole":
+        if (w, h) != (2304, 1440) or os.uname().release != "6.12.69-rm10-slice1":
+            raise RuntimeError("slice polling requires the tested VEPU511 kernel")
+        rows = 23
+    cb = c.CFUNCTYPE(None, V, V, U)
+    vf = bind("ve_frame_parts", Int, V, V, U, V, U, Int, Int, P, cb, V)
+    first = prefix = sent = 0
+    failed = False
+
+    @cb
+    def ready(_, data, length):
+        nonlocal first, prefix, sent, failed
+        first, prefix = now(), length
+        if layout != "early" or key.value or length < 4096:
+            return
+        try:
+            pipe = sys.stdout.buffer
+            pipe.write(struct.pack("<IQB", length, a, 0x80 | (index << 1)))
+            pipe.write(c.string_at(data, length))
+            pipe.flush()
+            sent = length
+        except Exception:
+            failed = True
+
     hf = bind("hy_frame", Int, V, V, U, Int, Int, U, Int, V, P, P)
     free = bind("hy_free" if hybrid else "ve_free", None, V)
     enc = (
         bind("hy_create", V, Int, Int)(w, h)
         if hybrid
-        else bind("ve_create", V, Int, Int, Int, Int, Int)(w, h, 265, kbps, 0)
+        else bind("ve_create_parts", V, Int, Int, Int, Int, Int, Int)(
+            w, h, 265, kbps, 0, rows
+        )
     )
     if not enc:
         raise RuntimeError("No MPP")
@@ -100,6 +135,7 @@ def video(mode, width=None, kbps=None):
         with (
             open(mode + ".log", "w", buffering=1) as stats,
             open(mode + ".board", "w", buffering=1) as counters,
+            open(mode + ".parts", "w", buffering=1) as parts,
         ):
             next_sample = 0
             while True:
@@ -121,6 +157,7 @@ def video(mode, width=None, kbps=None):
                         ask = bool(os.read(0, 1024))
                     except BlockingIOError:
                         pass
+                first = prefix = sent = 0
                 a = now()
                 if hybrid:
                     n = hf(
@@ -129,10 +166,19 @@ def video(mode, width=None, kbps=None):
                 else:
                     key.value = i == 0 or ask
                     n = vf(
-                        enc, src, len(src), dst, len(dst), key.value, fd, c.byref(dma)
+                        enc,
+                        src,
+                        len(src),
+                        dst,
+                        len(dst),
+                        key.value,
+                        fd,
+                        c.byref(dma),
+                        ready if rows else cb(),
+                        None,
                     )
                 b = now()
-                if n < 0:
+                if failed or n < 0 or (sent and sent >= n):
                     raise RuntimeError("MPP error")
                 if not n:
                     continue
@@ -145,6 +191,7 @@ def video(mode, width=None, kbps=None):
                 raw = au.rstrip(b"\x00")
                 mark = raw[-24:].hex()
                 print(i, a, b, typ.decode(), len(raw), mark, file=stats)
+                print(i, a, first or b, b, prefix, n, sent, file=parts)
                 yield (
                     (
                         b"\x02"
@@ -153,10 +200,10 @@ def video(mode, width=None, kbps=None):
                         )
                         + (body if hybrid else b"H" + au)
                         if mode != "ml"
-                        else au
+                        else au[sent:]
                     ),
                     a,
-                    key.value | (index << 1),
+                    key.value | (index << 1) | (0x40 if sent else 0),
                     dma.value,
                 )
     finally:

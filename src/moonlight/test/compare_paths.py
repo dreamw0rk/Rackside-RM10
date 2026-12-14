@@ -15,9 +15,26 @@ def ingress_rows(f, positions):
     ]
     client = [r.split() for r in f.read_text().splitlines()]
     rows = []
-    for k in positions.values():
+    parts = f.with_suffix(".parts")
+    lengths = (
+        {
+            int(r[0]): int(r[5])
+            for r in (line.split() for line in parts.read_text().splitlines())
+        }
+        if parts.exists()
+        else {}
+    )
+    for seq, k in positions.items():
         j = int(client[k][0]) - 1
-        if j < 0 or j >= len(ingress) or abs(ingress[j][0] - int(client[k][5])) > 16:
+        if (
+            j < 0
+            or j >= len(ingress)
+            or (
+                ingress[j][0] != lengths.get(seq)
+                if lengths
+                else abs(ingress[j][0] - int(client[k][5])) > 16
+            )
+        ):
             raise ValueError("Frame ID or length mismatch in packetizer stats")
         rows.append(ingress[j])
     return rows

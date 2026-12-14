@@ -221,6 +221,52 @@ python3 -B test/irq_report.py build build/irq[1-8]*-60-0-ml.client
 
 After the live service restarts, reconnect the viewer. The report in `build/irq.json` checks the actual per-CPU interrupt deltas and the final restoration. Each timing pair is a median and p95 in milliseconds. The live measurement starts at the V4L2 timestamp and ends at encoded frame readiness. The synthetic measurement starts when a generated frame enters MPP and ends at Mac hardware decode. They overlap at the encoder and cannot be added together.
 
+## Experimental VEPU511 HEVC slices
+
+[Linux 6.12 test image and rollback](../../research/rm10-612/README.md).
+**Unstable on this board.** The lab runs used a generated NV12 scene. Two
+early-output runs were interrupted by board resets. This feature is disabled
+by default. A full HDMI session on 6.12 still needs validation.
+
+The 2304×1440 8-bit HEVC mode uses 72 columns of 32-pixel CTUs, split into
+23 and 22 rows. The default encoder API still returns a complete AU. The
+optional split path holds the DMA buffer until end of image and drains MPP
+while encode_put_frame waits for the input task to return. MPP's low-delay
+mode disables re-encoding. The first prefix may be sent while MPP is still
+producing the final packet.
+
+Only an explicitly selected lab session on 6.12.69-rm10-slice1 can request
+partial output. The synthetic fixture reads the private state file slice-mode
+at stream start. Its values are whole (default), join (split then wait for EOI)
+and early (split and dispatch). The HDMI reader has a separate opt-in sentinel
+live-slices in its private state directory. That path uses a bounded local
+datagram for the prefix, keeps the shared full frame intact, validates the
+timestamp, serial and byte prefix and requests a keyframe on mismatch.
+Do not enable it on a production deployment.
+
+The source pipe marks prefixes with bit 7 and suffixes with bit 6. There is a
+bounded continuation channel per AU. IDRs, small AUs and prefixes outside the
+first-block size budget are sent in full. Only complete RTP payloads enter
+the first FEC group. The rest of the prefix is prepended to the suffix with
+no intermediate padding. Both encrypted groups share an RTP timestamp and frame
+number with consecutive sequence and nonce counters. The first header uses a
+full last-payload hint. This relies on Moonlight's HEVC Annex B parser, which
+ignores this hint. This path is not for AV1. A failed continuation, including
+an oversized second group, causes a fresh IDR request.
+
+The synthetic experiment adds ml.parts and ml.socket to the private working
+directory. Save their numeric contents over the pinned SSH connection after
+each run, next to the corresponding .client, .server, .board, .ingress and
+.clock logs, using the same stem and the extensions .parts and .socket.
+A completed first socket batch is a local send completion. It does not
+measure when a packet reaches the wire or the client. The last handoff ends
+when the final batch is queued. Neither metric includes display presentation.
+
+```sh
+python3 -B test/slice_report.py whole=build/sl1whole-60-0-ml.client \
+    join=build/sl2join-60-0-ml.client early=build/sl3early-60-0-ml.client
+```
+
 ## Upstream notices
 
 Mooncrater 0.1.0 includes code adapted from moonshine by Hans Gaiser. See its LICENSE-MIT, LICENSE-APACHE, src/transport/moonlight/LICENSE, PROVENANCE.md and THIRD_PARTY_LICENSES.md inside the pinned crate. Keep those notices with any redistribution. The test client links moonlight-common-c and its dependencies under their upstream terms. The capture build uses this repository's existing patched uStreamer and Zstandard. No third-party source trees or built executables are committed.

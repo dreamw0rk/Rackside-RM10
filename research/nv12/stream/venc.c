@@ -6,6 +6,7 @@
 #include <mpp_frame.h>
 #include <mpp_packet.h>
 #include <stdint.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -16,7 +17,7 @@ typedef struct {
     MppEncCfg cfg;
     MppBufferGroup group;
     MppBuffer buffer;
-    int w, h, ready;
+    int w, h, ready, parts;
     int64_t index;
 } Encoder;
 
@@ -39,7 +40,10 @@ void ve_free(Encoder *v) {
 #define VE_HEVC_MAX_KBPS 20000
 #endif
 
-Encoder *ve_create(int w, int h, int codec, int kbps, int gop) {
+// Explicit opt-in only. 6.1 without the VEPU511 fix cannot poll slice IRQs.
+Encoder *ve_create_parts(int w, int h, int codec, int kbps, int gop, int rows) {
+    if (rows && (codec != 265 || rows < ((h+31)/32+1)/2 || rows >= (h+31)/32))
+        return NULL;
     if (w < 128 || w > 3840 || h < 128 || h > 2160 || w%16 || h%2 ||
         (codec!=264 && codec!=265) || kbps<25 ||
         kbps>(codec==265 ? VE_HEVC_MAX_KBPS : 20000) || gop<0 || gop>600) return NULL;
@@ -66,6 +70,13 @@ Encoder *ve_create(int w, int h, int codec, int kbps, int gop) {
     SET("rc:fps_out_flex", 0); SET("rc:fps_out_num", fps); SET("rc:fps_out_denom", 1);
     SET("rc:gop", gop);
     SET("codec:type", type);
+    if (rows) {
+        SET("rc:max_reenc_times", 0);
+        SET("split:mode", MPP_ENC_SPLIT_BY_CTU);
+        SET("split:arg", ((w+31)/32)*rows);
+        SET("split:out", MPP_ENC_SPLIT_OUT_LOWDELAY);
+        v->parts=1;
+    }
     if (codec==264) {
         SET("h264:profile", 66); SET("h264:level", h>1080?51:41);
         SET("h264:cabac_en", 0); SET("h264:trans8x8", 0);
@@ -81,11 +92,28 @@ fail:
     return NULL;
 }
 
-// The capture worker holds its V4L2 reference until encode_get_packet returns.
-// A rejected import or padded input uses the original packed copy path.
-int ve_frame_dma(Encoder *v, const void *src, size_t len, void *out, size_t cap, int key,
-                 int fd, int *imported) {
+Encoder *ve_create(int w, int h, int codec, int kbps, int gop) {
+    return ve_create_parts(w,h,codec,kbps,gop,0);
+}
+
+// The callback observes a stable prefix of out. It never owns MPP memory.
+// Hold the imported DMA buffer through EOI, including while sending the prefix.
+// On Rockchip MPP, encode_put_frame waits for the input task to return.
+// Drain slice notifications in parallel instead of sitting on that barrier.
+typedef struct { Encoder *v; MppFrame f; int result; } VeSubmit;
+static void *ve_submit(void *arg) {
+    VeSubmit *s=arg;
+    s->result=s->v->api->encode_put_frame(s->v->ctx,s->f);
+    return NULL;
+}
+
+typedef void (*VePrefix)(void *opaque, const void *data, size_t length);
+int ve_frame_parts(Encoder *v, const void *src, size_t len, void *out, size_t cap, int key,
+                   int fd, int *imported, VePrefix prefix, void *opaque) {
     MppFrame f = NULL;
+    pthread_t producer;
+    VeSubmit submit={v,NULL,-1};
+    int running=0;
     MppPacket p = NULL;
     MppBuffer dma = NULL;
     if (!v || len != (size_t)v->w*v->h*3/2) return -1;
@@ -115,22 +143,50 @@ int ve_frame_dma(Encoder *v, const void *src, size_t len, void *out, size_t cap,
     mpp_frame_set_fmt(f,MPP_FMT_YUV420SP);
     mpp_frame_set_pts(f,v->index);
     mpp_frame_set_buffer(f,dma ? dma : v->buffer);
-    TRY(v->api->encode_put_frame(v->ctx,f));
-    mpp_frame_deinit(&f);
-    TRY(v->api->encode_get_packet(v->ctx,&p));
-    if (!p || mpp_packet_get_pts(p) != v->index || mpp_packet_is_partition(p)) goto fail;
-    size_t n = mpp_packet_get_length(p);
-    if (!n || n>cap) goto fail;
-    memcpy(out,mpp_packet_get_pos(p),n);
-    mpp_packet_deinit(&p);
+    if (v->parts) {
+        submit.f=f;
+        TRY(pthread_create(&producer,NULL,ve_submit,&submit));
+        running=1;
+    } else {
+        TRY(v->api->encode_put_frame(v->ctx,f));
+        mpp_frame_deinit(&f);
+    }
+    size_t n=0;
+    for (int i=0;;i++) {
+        TRY(v->api->encode_get_packet(v->ctx,&p));
+        if (!p || mpp_packet_get_pts(p)!=v->index) goto fail;
+        int part=mpp_packet_is_partition(p);
+        if ((!!part)!=v->parts || (part && (!!mpp_packet_is_soi(p))!=(i==0))) goto fail;
+        int last=!part || mpp_packet_is_eoi(p);
+        size_t count=mpp_packet_get_length(p);
+        const void *pos=mpp_packet_get_pos(p);
+        if (!pos || !count || count>cap-n || (i && !last)) goto fail;
+        memcpy((uint8_t *)out+n,pos,count);
+        n+=count;
+        mpp_packet_deinit(&p);
+        if (last) break;
+        if (prefix) prefix(opaque,out,n);
+    }
+    if (running) {
+        pthread_join(producer,NULL);
+        running=0;
+        if (submit.result) goto fail;
+        mpp_frame_deinit(&f);
+    }
     if (dma) mpp_buffer_put(dma);
     v->index++;
     return (int)n;
 fail:
+    if (running) pthread_join(producer,NULL);
     if (p) mpp_packet_deinit(&p);
     if (dma) mpp_buffer_put(dma);
     if (f) mpp_frame_deinit(&f);
     return -1;
+}
+
+int ve_frame_dma(Encoder *v, const void *src, size_t len, void *out, size_t cap, int key,
+                 int fd, int *imported) {
+    return ve_frame_parts(v,src,len,out,cap,key,fd,imported,NULL,NULL);
 }
 
 int ve_frame(Encoder *v, const void *src, size_t len, void *out, size_t cap, int key) {

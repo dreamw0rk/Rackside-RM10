@@ -1,0 +1,69 @@
+--- a/drivers/input/touchscreen/spd2010.c
++++ b/drivers/input/touchscreen/spd2010.c
+@@ -494,7 +494,7 @@
+ 		.of_match_table = spd2010_of_match,
+ 		.pm = pm_sleep_ptr(&spd2010_pm),
+ 	},
+-	.probe_new = spd2010_probe,
++	.probe = spd2010_probe,
+ 	.remove = spd2010_remove,
+ };
+ module_i2c_driver(spd2010_driver);
+--- a/drivers/media/i2c/lt6911c.c
++++ b/drivers/media/i2c/lt6911c.c
+@@ -1244,6 +1244,7 @@
+  * who can open the subdevice.
+  */
+ static int lt6911c_user_s_dv_timings(struct v4l2_subdev *sd,
++				    unsigned int pad,
+ 				     struct v4l2_dv_timings *timings)
+ {
+ 	struct lt6911c_state *lt6911c = to_state(sd);
+@@ -1263,6 +1264,7 @@
+ }
+ 
+ static int lt6911c_g_dv_timings(struct v4l2_subdev *sd,
++				    unsigned int pad,
+ 				struct v4l2_dv_timings *timings)
+ {
+ 	struct lt6911c_state *lt6911c = to_state(sd);
+@@ -1285,6 +1287,7 @@
+ }
+ 
+ static int lt6911c_query_dv_timings(struct v4l2_subdev *sd,
++				    unsigned int pad,
+ 				struct v4l2_dv_timings *timings)
+ {
+ 	struct lt6911c_state *lt6911c = to_state(sd);
+@@ -1653,9 +1656,6 @@
+ 
+ static const struct v4l2_subdev_video_ops lt6911c_video_ops = {
+ 	.g_input_status = lt6911c_g_input_status,
+-	.s_dv_timings = lt6911c_user_s_dv_timings,
+-	.g_dv_timings = lt6911c_g_dv_timings,
+-	.query_dv_timings = lt6911c_query_dv_timings,
+ 	.s_stream = lt6911c_s_stream,
+ };
+ 
+@@ -1665,6 +1665,9 @@
+ 	.enum_frame_interval = lt6911c_enum_frame_interval,
+ 	.set_fmt = lt6911c_set_fmt,
+ 	.get_fmt = lt6911c_get_fmt,
++	.s_dv_timings = lt6911c_user_s_dv_timings,
++	.g_dv_timings = lt6911c_g_dv_timings,
++	.query_dv_timings = lt6911c_query_dv_timings,
+ 	.enum_dv_timings = lt6911c_enum_dv_timings,
+ 	.dv_timings_cap = lt6911c_dv_timings_cap,
+ 	.get_mbus_config = lt6911c_g_mbus_config,
+--- a/drivers/media/i2c/lt86102sxe/lt86102sxe.c
++++ b/drivers/media/i2c/lt86102sxe/lt86102sxe.c
+@@ -132,8 +132,7 @@
+ }
+ 
+ /* Probe函数 */
+-static int lt86102sxe_probe(struct i2c_client *client,
+-                           const struct i2c_device_id *id)
++static int lt86102sxe_probe(struct i2c_client *client)
+ {
+     struct device *dev = &client->dev;
+     struct lt86102sxe_priv *priv;

@@ -149,3 +149,8 @@ patch(
         self.initialize_session(context).await?;
         self.launch_session().await""",
 )
+
+# The checksum above also pins the transport functions patched for split HEVC.
+from slices import prepare_slices  # noqa: E402
+
+prepare_slices(root, patch)

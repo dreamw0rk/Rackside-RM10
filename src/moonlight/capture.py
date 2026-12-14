@@ -12,6 +12,7 @@ for p in Path("../direct-hybrid/device").iterdir():
     if p.suffix in (".c", ".h"):
         (d / "device").mkdir(exist_ok=True)
         shutil.copyfile(p, d / "device" / p.name)
+shutil.copyfile("prefix.h", d / "device/prefix.h")
 sh = d / "build-capture.sh"
 sh.write_text(sh.read_text().replace('root="$here/../.."', 'root="$here/../../../.."'))
 src = d / "device/pipeline.c"
@@ -20,12 +21,16 @@ text = src.read_text().replace(
 )
 text = text.replace(
     '#include "venc.c"',
-    '#define VE_HEVC_MAX_KBPS 60000\n#include <fcntl.h>\n#include <unistd.h>\n#include "venc.c"',
+    '#define VE_HEVC_MAX_KBPS 60000\n#include <fcntl.h>\n#include <unistd.h>\n#include "venc.c"\n#include "prefix.h"',
 )
 text = text.replace(
-    "int started, moving,", "ino_t moon_inode; int moon, moon_kbps, started, moving,"
+    "int started, moving,",
+    "ino_t moon_inode; int moon, moon_kbps, moon_rows, started, moving,",
 )
-text = text.replace("265,20000,0", "265,s->moon_kbps ? s->moon_kbps : 20000,0")
+text = text.replace("s->video=ve_create(", "s->video=ve_create_parts(")
+text = text.replace(
+    "265,20000,0", "265,s->moon_kbps ? s->moon_kbps : 20000,0,s->moon_rows"
+)
 marker = "    *key=!s->started || request || s->seq==UINT32_MAX;"
 assert text.count(marker) == 1
 src.write_text(
@@ -56,11 +61,13 @@ src.write_text(
             && read(lease,&kbps,sizeof(kbps))==sizeof(kbps) && kbps>=1000 && kbps<=60000;
         if (lease>=0) close(lease);
         if (active) {
-            if ((s->moon_kbps ? s->moon_kbps : 20000)!=(int)kbps) {
+            int rows=can_split(w,h) ? 23 : 0;
+            if (s->moon_rows!=rows || (s->moon_kbps ? s->moon_kbps : 20000)!=(int)kbps) {
                 ve_free(s->video);
                 s->video=NULL;
             }
             s->moon=0;
+            s->moon_rows=rows;
             s->moon_kbps=(int)kbps;
             s->moon_inode=st.st_ino;
         }
@@ -70,15 +77,16 @@ src.write_text(
         if (start_video(s,now)) return -1;
         s->moon=1;
         out[0]='H';
-        int bytes=ve_frame_dma(s->video,data,s->tiles->bytes,out+1,MAX_ACCESS-1,*key,fd,imported);
+        int bytes=ve_frame_parts(s->video,data,s->tiles->bytes,out+1,MAX_ACCESS-1,*key,fd,imported,
+                                 s->moon_rows && !*key ? post_prefix : NULL, &now);
         return bytes>0 ? bytes+1 : -1;
     }
     if (s->moon) {
-        if (s->moon_kbps!=20000) {
+        if (s->moon_rows || s->moon_kbps!=20000) {
             ve_free(s->video);
             s->video=NULL;
         }
-        s->moon_kbps=0;
+        s->moon_rows=s->moon_kbps=0;
         s->moon=s->started=s->moving=0;
         s->pressure_until=s->last_change=0;
         *key=1;

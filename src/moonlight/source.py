@@ -1,6 +1,7 @@
 """Private pipe from uStreamer DHY2 to the authenticated protocol server."""
 
 import os
+import socket
 import struct
 import sys
 import time
@@ -21,17 +22,33 @@ def publish_lease(path, kbps):
 
 
 def frames():
+    # Only the temporary test kernel supports partial VEPU511 polling.
+    if os.uname().release != "6.12.69-rm10-slice1" or not Path("live-slices").exists():
+        yield from leased_frames()
+        return
+    path = Path("hevc.sock")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as peer:
+        path.unlink(missing_ok=True)
+        peer.bind(str(path))
+        peer.settimeout(0.023)
+        try:
+            yield from leased_frames(peer)
+        finally:
+            path.unlink(missing_ok=True)
+
+
+def leased_frames(peer=None):
     publish_lease(Path("hdmi.lease"), int(os.environ.get("RM10_KBPS", "20000")))
     # uStreamer can be restarted independently on a video mode change.
     while True:
         try:
             Path("hdmi.lease").touch()
-            yield from read_sink()
+            yield from read_sink(peer)
         except (FileNotFoundError, OSError):
             time.sleep(0.12)
 
 
-def read_sink():
+def read_sink(peer=None):
     import ustreamer
 
     lease = Path("hdmi.lease")
@@ -46,7 +63,38 @@ def read_sink():
                     request = True
             except BlockingIOError:
                 pass
+            prefix = None
+            if peer is not None and not request and size == (2304, 1440):
+                try:
+                    packet = peer.recv(163848)
+                except TimeoutError:
+                    packet = b""
+                if len(packet) > 8:
+                    stamp = struct.unpack_from("<Q", packet)[0]
+                    if 0 <= time.monotonic_ns() // 1000 - stamp < 15000:
+                        prefix = packet[8:]
+                        yield prefix, stamp, 0x84, 1
             f = sink.wait_frame(key_required=request)
+            if prefix is not None:
+                # Accept the suffix only from the same sink timestamp, AU
+                # prefix and next serial. An empty suffix aborts this AU.
+                data = f["data"] if f and f["online"] else b""
+                if (
+                    len(data) > 6 + len(prefix)
+                    and data[5] == 72
+                    and (f["width"], f["height"]) == size
+                    and not f["key"]
+                    and abs(int(f["encode_begin_ts"] * 1e6) - stamp) <= 1
+                    and data.startswith(prefix, 6)
+                    and struct.unpack_from("<I", data)[0] == (serial + 1) & 0xFFFFFFFF
+                ):
+                    serial = (serial + 1) & 0xFFFFFFFF
+                    last = time.monotonic()
+                    yield data[6 + len(prefix) :], stamp, 0x44, data[4]
+                else:
+                    request = True
+                    yield b"", stamp, 0x44, 0
+                continue
             if not f or not f["online"]:
                 if time.monotonic() - last > 2:
                     return

@@ -1,0 +1,36 @@
+Subject: [EXPERIMENTAL] Rebase RM10 patch contexts for Rockchip develop-6.12
+For a separate source checkout only. Tested for patch application against
+470f9dccbdc42e7b8a824d0a5c5640a10e9457d2. No build or boot validation.
+No kernel version switch, driver changes or board deployment included.
+
+--- a/patches/kernel/0003-pikvm-hid-remote-wakeup-support.patch
++++ b/patches/kernel/0003-pikvm-hid-remote-wakeup-support.patch
+@@ -148,12 +148,13 @@
+  	&f_hid_opts_attr_report_length,
+  	&f_hid_opts_attr_report_desc,
+  	&f_hid_opts_attr_dev,
+-@@ -1300,6 +1313,7 @@ static struct usb_function *hidg_alloc(struct usb_function_instance *fi)
++@@ -1300,7 +1313,8 @@ static struct usb_function *hidg_alloc(struct usb_function_instance *fi)
+  		}
+  	}
+  	hidg->use_out_ep = !opts->no_out_endpoint;
+ +	hidg->wakeup_on_write = opts->wakeup_on_write;
+  
++ 	++opts->refcnt;
+  	mutex_unlock(&opts->lock);
+  
+ diff --git a/drivers/usb/gadget/function/u_hid.h b/drivers/usb/gadget/function/u_hid.h
+--- a/patches/kernel/0010-hdmi-lt6911c-colorimetry.patch
++++ b/patches/kernel/0010-hdmi-lt6911c-colorimetry.patch
+@@ -512,9 +512,9 @@
+ +};
+ +ATTRIBUTE_GROUPS(lt6911c);
+ +
+- static int lt6911c_probe(struct i2c_client *client,
+- 			  const struct i2c_device_id *id)
++ static int lt6911c_probe(struct i2c_client *client)
+  {
++ 	struct lt6911c_state *lt6911c;
+ @@ -1791,6 +2117,7 @@ MODULE_DEVICE_TABLE(of, lt6911c_of_match);
+  static struct i2c_driver lt6911c_driver = {
+  	.driver = {

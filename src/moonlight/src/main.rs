@@ -75,6 +75,11 @@ fn forward(
         }
         let us = u64::from_le_bytes(h[4..12].try_into().unwrap());
         let key = h[12] & 1 != 0;
+        let partial = h[12] & 0x80 != 0;
+        if h[12] & 0x78 != 0 || (partial && key) {
+            return Err(io::Error::other("unexpected HEVC prefix"));
+        }
+        let (complete, tail) = crossbeam_channel::bounded(1);
         let mut data = vec![0; len];
         pipe.read_exact(&mut data)?;
         let age = now_us().saturating_sub(us);
@@ -90,13 +95,14 @@ fn forward(
             requested = true;
         }
         if !wait_key {
-            let geometry = h[12] >> 1;
+            let geometry = (h[12] & 7) >> 1;
             if geometry as usize >= SIZES.len() {
                 return Err(io::Error::other("invalid source geometry"));
             }
             mode.store(geometry, Ordering::Relaxed);
             let frame = EncodedFrame {
                 data,
+                rm10_tail: partial.then_some(tail),
                 is_key_frame: key,
                 frame_index: index,
                 capture_ts: Instant::now() - Duration::from_micros(age),
@@ -105,6 +111,28 @@ fn forward(
             if tx.try_send(frame).is_err() {
                 wait_key = true;
                 requested = true
+            }
+        }
+        // Consume the rest even if the prefix was dropped. Each frame owns
+        // its own bounded channel so a stale suffix can never join another AU.
+        if partial {
+            let mut end = [0; 13];
+            pipe.read_exact(&mut end)?;
+            let n = u32::from_le_bytes(end[..4].try_into().unwrap()) as usize;
+            if end[4..12] != h[4..12] || end[12] != (h[12] ^ 0xc0) || n > (8 << 20) - len {
+                return Err(io::Error::other("invalid HEVC continuation"));
+            }
+            if n == 0 {
+                wait_key = true;
+                control.write_all(b"I")?;
+                requested = false;
+                continue;
+            }
+            let mut bytes = vec![0; n];
+            pipe.read_exact(&mut bytes)?;
+            if complete.try_send(bytes).is_err() && !wait_key {
+                wait_key = true;
+                requested = true;
             }
         }
         if requested || (wait_key && index % 15 == 0) {
@@ -227,12 +255,14 @@ fn main() {
             while let Ok(f) = stats.try_recv() {
                 let _ = writeln!(
                     file,
-                    "{} {} {} {} {}",
+                    "{} {} {} {} {} {} {}",
                     f.encoded_bytes,
                     f.channel_wait.as_micros(),
                     f.packetize.as_micros(),
                     f.send.as_micros(),
-                    f.total.as_micros()
+                    f.total.as_micros(),
+                    f.rm10_first.as_micros(),
+                    f.rm10_prefix
                 );
             }
         }
@@ -321,6 +351,60 @@ fn main() {
             }
             Err(_) => break,
             _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod slice_tests {
+    use super::*;
+
+    fn record(pipe: &mut Vec<u8>, flags: u8, timestamp: u64, data: &[u8]) {
+        pipe.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        pipe.extend_from_slice(&timestamp.to_le_bytes());
+        pipe.push(flags);
+        pipe.extend_from_slice(data);
+    }
+
+    #[test]
+    fn only_a_matching_tail_completes_the_access_unit() {
+        for case in ["ok", "abort", "wrong_time", "truncated"] {
+            let mut pipe = vec![];
+            let timestamp = now_us();
+            record(&mut pipe, 5, timestamp, b"keyframe");
+            record(&mut pipe, 0x84, timestamp, b"prefix");
+            if case != "truncated" {
+                record(
+                    &mut pipe,
+                    0x44,
+                    timestamp + u64::from(case == "wrong_time"),
+                    if case == "abort" { b"" } else { b"tail" },
+                );
+            }
+            let (tx, rx) = crossbeam_channel::bounded(4);
+            let (_ctl, commands) = crossbeam_channel::unbounded();
+            let mut control = vec![];
+            let result = forward(
+                pipe.as_slice(),
+                &mut control,
+                tx,
+                commands,
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicU8::new(0)),
+            );
+            assert!(result.is_err()); // the input ends after this single AU
+            assert!(rx.try_recv().unwrap().is_key_frame);
+            let frame = rx.try_recv().unwrap();
+            assert_eq!(frame.data, b"prefix");
+            let tail = frame.rm10_tail.unwrap().try_recv();
+            if case == "ok" {
+                assert_eq!(tail.unwrap(), b"tail");
+            } else {
+                assert!(tail.is_err());
+            }
+            if case == "abort" {
+                assert_eq!(control, b"I");
+            }
         }
     }
 }
