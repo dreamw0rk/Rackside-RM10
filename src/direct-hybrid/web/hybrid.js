@@ -1,4 +1,4 @@
-// Direct Hybrid 2. The authenticated media WebSocket carries one ordered stream.
+// Direct Hybrid 2.1.2. The authenticated media WebSocket carries one ordered stream.
 // An exact key resets the HEVC generation, including delayed VideoDecoder output.
 const N = 78, H = 72;
 let modulePromise;
@@ -6,7 +6,7 @@ let modulePromise;
 async function decoderModule() {
 	if (!modulePromise) {
 		modulePromise = (async () => {
-			const response = await fetch(new URL("./hybrid.wasm", import.meta.url));
+			const response = await fetch(new URL("./hybrid.wasm?v=211", import.meta.url));
 			if (!response.ok) throw Error("NV12 module missing");
 			return WebAssembly.compile(await response.arrayBuffer());
 		})().catch(e => { modulePromise = null; throw e; });
@@ -14,8 +14,44 @@ async function decoderModule() {
 	return modulePromise;
 }
 
+// At most one extra HEVC picture can cross a display tick. Never postpone
+// a lone frame. Discard an old pair on a stall, key, resize or codec switch.
+export function framePresenter(render, panel, host=window) {
+	const queue = [];
+	let ticket = null;
+	function discard() {
+		queue.shift().frame.close();
+		panel.replaced();
+	}
+	function schedule() {
+		if (ticket === null && queue.length) ticket = host.requestAnimationFrame(draw);
+	}
+	function draw() {
+		ticket = null;
+		if (queue.length > 1 && (!panel.smooth || host.performance.now()-queue[0].sample.decoded > 21))
+			discard();
+		if (!queue.length) return;
+		const {frame, sample} = queue.shift();
+		try { render(frame, sample); }
+		finally { schedule(); }
+	}
+	return {
+		push(frame, sample) {
+			const limit = sample.mode === H && panel.smooth ? 2 : 1;
+			while (queue.length >= limit) discard();
+			queue.push({frame, sample});
+			schedule();
+		},
+		reset() {
+			if (ticket !== null) host.cancelAnimationFrame(ticket);
+			ticket = null;
+			while (queue.length) discard();
+		},
+	};
+}
+
 export async function openHybrid(meta, render, fail, resync) {
-	if (meta?.version !== 1 || meta.tile !== 32 || !window.VideoDecoder || !window.VideoFrame)
+	if (![1,2].includes(meta?.version) || meta.tile !== 32 || !window.VideoDecoder || !window.VideoFrame)
 		throw Error("Hybrid requires WebCodecs and the RM10 hybrid server");
 	const config = {codec: meta.hevc, optimizeForLatency: true};
 	const result = await VideoDecoder.isConfigSupported(config);
@@ -33,14 +69,16 @@ export async function openHybrid(meta, render, fail, resync) {
 	let decoder = null, format = 0, generation = 0, closed = false, waiting = false, timer = 0;
 
 	const panel = controls();
+	const presenter = framePresenter(render, panel);
 	const inflight = new Map();
 	let serial = 0;
 	function decoded(frame, sample) {
 		sample.decoded = performance.now();
-		render(frame, sample);
+		presenter.push(frame, sample);
 	}
 
 	function retire() {
+		presenter.reset();
 		inflight.clear();
 		generation++;
 		if (decoder && decoder.state !== "closed") decoder.close();
@@ -51,13 +89,13 @@ export async function openHybrid(meta, render, fail, resync) {
 		if (data.length < 43 || (!key && format !== N)) throw Error("Missing NV12 key");
 		const dv = new DataView(data.buffer, data.byteOffset, data.length);
 		const w = dv.getUint16(6,true), h = dv.getUint16(8,true);
-		if (!w || w > 1920 || !h || h > 1080 || (w|h)&1) throw Error("Invalid geometry");
+		if (!w || w > 2560 || !h || h > 1440 || (w|h)&1) throw Error("Invalid geometry");
 		const ptr = wasm.prepare(w,h);
 		if (!ptr || data.length > wasm.capacity()) throw Error("Invalid NV12 size");
 		new Uint8Array(wasm.memory.buffer,ptr,data.length).set(data);
 		const addr = wasm.reconstruct(data.length, Number(key));
 		if (!addr) throw Error("NV12 reference or CRC mismatch");
-		if (format !== N) retire();
+		if (format !== N || key) retire();
 		format = N;
 		// VideoFrame copies the samples before the next delta mutates WASM memory.
 		decoded(new VideoFrame(new Uint8Array(wasm.memory.buffer,addr,w*h*3/2), {
@@ -94,8 +132,9 @@ export async function openHybrid(meta, render, fail, resync) {
 
 	return {
 		get name() { return format === N ? "NV12 lossless" : format === H ? "H.265" : "Starting"; },
-		drawn: panel.drawn, replaced: panel.replaced, pong: panel.pong,
+		drawn: panel.drawn, pong: panel.pong,
 		packet(key, bytes, timing) {
+			panel.received();
 			const sample = {arrival: performance.now(), timing, mode: bytes[0], length: bytes.length};
 			if (closed || (waiting && !key)) return;
 			try {
@@ -127,7 +166,7 @@ function controls() {
 	const box = document.getElementById("stream-box");
 	const row = document.createElement("tr");
 	row.id = "hybrid-controls";
-	row.insertCell().textContent = "Direct Hybrid 2";
+	row.insertCell().textContent = "Direct Hybrid 2.1.2";
 	const cell = row.insertCell();
 	const pointer = document.createElement("select");
 	pointer.id = "hybrid-pointer";
@@ -138,6 +177,16 @@ function controls() {
 		pointer.add(new Option(text, value));
 	}
 	pointer.value = localStorage.getItem("hybrid.cursor") || "crosshair";
+	const pacing = document.createElement("select");
+	pacing.id = "hybrid-pacing";
+	pacing.className = "small";
+	pacing.style.marginLeft = "6px";
+	pacing.setAttribute("aria-label", "Motion display");
+	pacing.title = "Smooth keeps one extra HEVC frame during bursts. Latest minimises delay.";
+	pacing.add(new Option("Smooth", "smooth"));
+	pacing.add(new Option("Latest", "latest"));
+	pacing.value = localStorage.getItem("hybrid.pacing") === "latest" ? "latest" : "smooth";
+	pacing.onchange = () => localStorage.setItem("hybrid.pacing", pacing.value);
 	const button = document.createElement("button");
 	button.type = "button";
 	button.id = "hybrid-stats";
@@ -145,7 +194,7 @@ function controls() {
 	button.textContent = "Live stats";
 	button.style.marginLeft = "6px";
 	button.setAttribute("aria-controls", "hybrid-hud");
-	cell.append(pointer, button);
+	cell.append(pointer, pacing, button);
 	document.getElementById("stream-mode").after(row);
 	const hud = document.createElement("div");
 	hud.id = "hybrid-hud";
@@ -166,7 +215,7 @@ function controls() {
 	};
 	updatePointer();
 
-	let count = 0, replaced = 0, rtt = null, last = null, start = performance.now();
+	let count = 0, received = 0, replaced = 0, rtt = null, last = null, start = performance.now();
 	const ms = n => n == null ? "—" : n.toFixed(1) + " ms";
 	function refresh() {
 		const now = performance.now();
@@ -181,6 +230,7 @@ function controls() {
 			const idle = last && now - last.arrival > 1000;
 			hud.textContent = [
 				mode + "  ·  " + Math.round(1000*count/Math.max(1, now-start)) + " fps" + (idle ? "  ·  idle" : ""),
+				"Received         " + Math.round(1000*received/Math.max(1, now-start)) + " fps",
 				"Last frame       " + (last ? (last.length/1024).toFixed(1)+" KiB" : "—"),
 				"Capture          " + phase(0),
 				"Capture queue    " + phase(1),
@@ -193,7 +243,7 @@ function controls() {
 			].join("\n");
 		}
 		start = now;
-		count = replaced = 0;
+		count = received = replaced = 0;
 	}
 	function visible(on) {
 		hud.hidden = !on;
@@ -207,6 +257,8 @@ function controls() {
 	};
 	const timer = setInterval(refresh, 1000);
 	return {
+		get smooth() { return pacing.value === "smooth"; },
+		received() { received++; },
 		drawn(sample) {
 			if (sample) {
 				sample.draw = performance.now();

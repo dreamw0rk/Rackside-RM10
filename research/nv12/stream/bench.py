@@ -20,20 +20,20 @@ from compare import edge_mask, export_png, require
 PICKS = (0, 59, 90, 150, 210, 299)
 
 
-def quality(raw, got):
-    src = np.frombuffer(raw, np.uint8).reshape(-1, W).astype(np.int16)
-    err = np.abs(src - np.frombuffer(got, np.uint8).reshape(-1, W))
-    edges = edge_mask(src[:H])
+def quality(raw, got, width=W, height=H):
+    src = np.frombuffer(raw, np.uint8).reshape(-1, width).astype(np.int16)
+    err = np.abs(src - np.frombuffer(got, np.uint8).reshape(-1, width))
+    edges = edge_mask(src[:height])
     sq = np.square(err, dtype=np.int32)
-    return Counter(y=int(sq[:H].sum()), uv=int(sq[H:].sum()), edges=int(np.count_nonzero(edges)),
-                   errors=int(np.count_nonzero(edges & (err[:H] >= 5))),
+    return Counter(y=int(sq[:height].sum()), uv=int(sq[height:].sum()), edges=int(np.count_nonzero(edges)),
+                   errors=int(np.count_nonzero(edges & (err[:height] >= 5))),
                    different=int(np.count_nonzero(err)))
 
 
-def score(values, n):
+def score(values, n, width=W, height=H):
     def psnr(sse, count):
         return round(10*math.log10(255**2*count/sse), 4) if sse else None
-    pixels = n*W*H
+    pixels = n*width*height
     return dict(y_db=psnr(values['y'], pixels), uv_db=psnr(values['uv'], pixels//2),
                 edge_pct=(round(100*values['errors']/values['edges'], 4) if values['edges'] else None),
                 changed_samples=values['different'])

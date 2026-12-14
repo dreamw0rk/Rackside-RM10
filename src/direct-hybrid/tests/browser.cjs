@@ -11,8 +11,11 @@ for (let pos=0;pos<frames.length;) {
     if (n) packets.push([i,frames.subarray(pos,pos+n)]);
     pos+=n;
 }
+assert.equal(packets[0][1][2],78);
+const width=packets[0][1].readUInt16LE(9), height=packets[0][1].readUInt16LE(11);
+assert.ok((width===1920 && height===1080) || (width===2560 && height===1440));
 const hello = JSON.stringify({event_type:"media",event:{video:{
-    h264:{profile_level_id:"42E01F"},hybrid:{version:1,timing:2,tile:32,hevc:"hev1.1.6.L123.B0"}
+    h264:{profile_level_id:"42E01F"},hybrid:{version:2,timing:2,tile:32,hevc:"hev1.1.6.L153.B0"}
 }}});
 const sleep = ms=>new Promise(r=>setTimeout(r,ms));
 async function test(browser, fallback) {
@@ -48,7 +51,7 @@ async function test(browser, fallback) {
         ws.send(hello);
     });
     await page.goto("https://localhost/kvm/");
-    await page.evaluate(async unsupported=>{
+    await page.evaluate(async ({unsupported,width,height})=>{
         if(unsupported) VideoDecoder.isConfigSupported=async()=>({supported:false});
         const {setRootPrefix}=await import("/share/js/vars.js");
         setRootPrefix("../");
@@ -63,8 +66,8 @@ async function test(browser, fallback) {
         await new Promise(resolve=>stream.ensureDeps(resolve));
         const range={min:1,max:60};
         stream.setState({features:{h264:true},limits:{desired_fps:range,h264_bitrate:{min:25,max:20000},h264_gop:range},
-                         streamer:{source:{online:true,resolution:{width:1920,height:1080}}}});
-    },fallback);
+                         streamer:{source:{online:true,resolution:{width,height}}}});
+    },{unsupported:fallback,width,height});
     for (let i=0; i<100 && !started.length; i++) await sleep(50);
     assert.equal(started[0],fallback?"h264":"hybrid",errors.join(", "));
     const checked = () =>page.locator('input[name="stream-mode-radio"]:checked').inputValue();
@@ -75,8 +78,13 @@ async function test(browser, fallback) {
         const info = ()=>get("stream-info").textContent();
         const checkMode=async name=>{
             await page.waitForFunction(s=>document.getElementById("stream-info").innerText.includes(s),name,{timeout:3500});
-            assert.match(await info(),/1920x1080/);
+            assert.ok((await info()).includes(width+"x"+height));
         };
+        const pacing=get("hybrid-pacing");
+        assert.equal(await pacing.inputValue(),"smooth");
+        await pacing.evaluate(el=>{el.value="latest";el.onchange();});
+        assert.equal(await page.evaluate(()=>localStorage.getItem("hybrid.pacing")),"latest");
+        await pacing.evaluate(el=>{el.value="smooth";el.onchange();});
         const cursor=get("hybrid-pointer");
         assert.equal(await cursor.inputValue(),"crosshair");
         await get("stream-box").evaluate(el=>el.classList.add("stream-box-mouse-dot"));
@@ -95,7 +103,7 @@ async function test(browser, fallback) {
             await sleep(last===72 ? 26 : 12);
         }
         await checkMode("NV12 lossless");
-        assert.equal(await get("stream-canvas").evaluate(c=>c.width===1920 && c.height===1080),true);
+        assert.equal(await get("stream-canvas").evaluate((c,[w,h])=>c.width===w && c.height===h,[width,height]),true);
         assert.equal(await checked(),"hybrid");
         assert.match(await get("hybrid-hud").textContent(),/Encode +8.7 ms/);
         // A damaged delta must never paint. One key request recovers the same session.

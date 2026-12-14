@@ -41,7 +41,7 @@ Encoder *ve_create(int w, int h, int codec, int kbps, int gop) {
     if (!v) return NULL;
     v->w=w; v->h=h;
     MppCodingType type = codec==264 ? MPP_VIDEO_CodingAVC : MPP_VIDEO_CodingHEVC;
-    int rate = kbps*1000, fps = h>1080 ? 30 : 60;
+    int rate = kbps*1000, fps = (w<=2560 && h<=1440 && codec==265) || h<=1080 ? 60 : 30;
     MppPollType timeout = (MppPollType)2000;
     MppEncHeaderMode header = MPP_ENC_HEADER_MODE_EACH_IDR;
     TRY(mpp_check_support_format(MPP_CTX_ENC,type));

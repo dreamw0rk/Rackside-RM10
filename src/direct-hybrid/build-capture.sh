@@ -45,4 +45,4 @@ s="$src/src"
     "$RM10_LIB"/libz.so -pthread -lm -lrt -o "$out/native/ustreamer"
 
 "$ZIG" cc -target aarch64-linux-gnu.2.31 -O3 -fPIC -shared -s -I"$ZSTD_SRC/lib" \
-    -I"$MPP_SRC/inc" -I"$tiles" "$here/device/pipeline.c" "$tiles/build/zstd.o" -o "$out/native/pipeline.so"
+    -I"$MPP_SRC/inc" -I"$tiles" "$here/device/pipeline.c" "$tiles/build/zstd.o" -pthread -o "$out/native/pipeline.so"

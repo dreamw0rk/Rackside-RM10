@@ -4,10 +4,22 @@
 
 static Codec *codec;
 static byte *input, *reference, *output;
-static uint32_t seq, table[256];
+static uint32_t seq, table[8][256];
 
 static uint32_t crc32_update(uint32_t crc, const byte *p, size_t size) {
-    while (size--) crc = table[(crc ^ *p++) & 255] ^ (crc >> 8);
+    // Slicing-by-8 keeps the full reconstructed-frame CRC while avoiding
+    // one dependent table lookup per byte on the browser main thread.
+    while (size>=8) {
+        uint32_t lo, hi;
+        memcpy(&lo,p,4);
+        memcpy(&hi,p+4,4);
+        lo^=crc;
+        crc=table[7][lo&255] ^ table[6][lo>>8&255] ^ table[5][lo>>16&255] ^ table[4][lo>>24] ^
+            table[3][hi&255] ^ table[2][hi>>8&255] ^ table[1][hi>>16&255] ^ table[0][hi>>24];
+        p+=8;
+        size-=8;
+    }
+    while (size--) crc = table[0][(crc ^ *p++) & 255] ^ (crc >> 8);
     return crc;
 }
 
@@ -26,7 +38,11 @@ byte *prepare(int w, int h) {
     for (unsigned i=0; i<256; ++i) {
         uint32_t n = i;
         for (int j=0; j<8; ++j) n = (n>>1) ^ ((n&1) ? 0xedb88320U : 0);
-        table[i] = n;
+        table[0][i] = n;
+    }
+    for (unsigned k=1;k<8;k++) for (unsigned i=0;i<256;i++) {
+        uint32_t v=table[k-1][i];
+        table[k][i]=table[0][v&255] ^ (v>>8);
     }
     reference = malloc(codec->bytes);
     output = malloc(codec->bytes);

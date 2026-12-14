@@ -7,7 +7,7 @@ import struct
 import time
 
 SINK = "kvmd::hybrid2::raw"
-META = {"version": 1, "tile": 32, "hevc": "hev1.1.6.L123.B0", "kbps": 20000, "timing": 2}
+META = {"version": 2, "tile": 32, "hevc": "hev1.1.6.L153.B0", "kbps": 20000, "timing": 2}
 LOG = logging.getLogger(__name__)
 FMT = int.from_bytes(b"DHY2", "little")
 

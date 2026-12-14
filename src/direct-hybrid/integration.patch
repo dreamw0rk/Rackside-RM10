@@ -99,7 +99,7 @@
 +			if (__hybrid || (__decoder && __decoder.state === "configured")) {
 @@ -147,0 +153 @@
 +			__ws.onmessage = __ws.onopen = __ws.onerror = null;
-@@ -178,2 +184,26 @@
+@@ -178,2 +184,27 @@
 -			__setupCodec(ev.video);
 -		}
 +			if (hybrid) __startHybrid(ev.video.hybrid, __ws);
@@ -116,34 +116,35 @@
 +		};
 +		__startup = setTimeout(() => fallback("No hybrid frame"), 9000);
 +		try {
-+			const {openHybrid} = await import("./hybrid.js");
++			const {openHybrid} = await import("./hybrid.js?v=212");
 +			const client = await openHybrid(meta, (frame, sample) => {
 +				if (!current()) return frame.close();
 +				clearTimeout(__startup);
 +				__setActive();
 +				__marks.set(frame, sample);
-+				__renderFrame(frame);
++				__frame = frame;
++				__drawPendingFrame();
 +			}, fallback, () => socket.send(new Uint8Array([1])));
 +			if (!current()) return client.close();
 +			__hybrid = client;
 +			socket.send(JSON.stringify({event_type:"start", event:{type:"video",format:"hybrid",timing:meta.timing}}));
 +		} catch (error) { fallback(error); }
-@@ -208 +238,4 @@
+@@ -208 +239,4 @@
 -		if (header[0] === 255) { // Pong
 +		if (header[0] === 2 && hybrid && data.byteLength >= 12) {
 +			__hybrid?.packet(!!header[1], new Uint8Array(data, 11), new DataView(data, 2, 9));
 +		} else if (header[0] === 255) { // Pong
 +			__hybrid?.pong(performance.now() - __pingAt);
-@@ -212 +245,3 @@
+@@ -212 +246,3 @@
 -			if (await __ensureDecoder(key)) {
 +			if (hybrid) {
 +				__hybrid?.packet(key, new Uint8Array(data, 2));
 +			} else if (await __ensureDecoder(key)) {
-@@ -232 +267,2 @@
+@@ -232 +268,2 @@
 -				__ws.send(new Uint8Array([0]));
 +				__pingAt = performance.now();
 +			__ws.send(new Uint8Array([0]));
-@@ -257,0 +294,7 @@
+@@ -257,0 +295,7 @@
 +		clearTimeout(__startup);
 +		if (__hybrid) {
 +			__hybrid.close();
@@ -151,12 +152,7 @@
 +			if (__frame) __frame.close();
 +			__frame = null;
 +		}
-@@ -278,0 +322,4 @@
-+		} else if (hybrid) {
-+			__hybrid?.replaced();
-+			__closeFrame(__frame);
-+			__frame = frame;
-@@ -318,0 +366 @@
+@@ -318,0 +363 @@
 +			if (__hybrid) __hybrid.drawn(__marks.get(__frame));
 --- a/web/share/js/kvm/mouse.js
 +++ b/web/share/js/kvm/mouse.js

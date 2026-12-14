@@ -4,25 +4,25 @@ SIZE = W*H*3//2
 STAGES = ("still", "pointer", "scroll", "drag", "settled")
 
 
-def pointer(buf, step):
+def pointer(buf, step, pitch=W, lines=H):
     x = 282 + step*20
     y = 340 + (step*6 if step < 30 else (60-step)*6)
     for r in range(22):
-        i = (y+r)*W+x
+        i = (y+r)*pitch+x
         n = r//2 + 2
         buf[i:i+n] = bytes([16]) + bytes([234])*(n-2) + bytes([16])
-        q = W*H + ((y+r)//2)*W + x
+        q = pitch*lines + ((y+r)//2)*pitch + x
         buf[q:q+((n+1)&~1)] = bytes([128])*((n+1)&~1)
 
 
-def rect(out, source, x, y, sx, sy, width, height, shift=0):
+def rect(out, source, x, y, sx, sy, width, height, shift=0, pitch=W, lines=H):
     # Operate on both planes, with wrap around inside the source rectangle.
-    for offset, div in [(0, 1), (W*H, 2)]:
-        top = offset + (sy//div)*W + sx
-        start = offset + (y//div)*W + x
+    for offset, div in [(0, 1), (pitch*lines, 2)]:
+        top = offset + (sy//div)*pitch + sx
+        start = offset + (y//div)*pitch + x
         for line in range(height//div):
-            a = start + line*W
-            b = top + (line+shift//div)%(height//div)*W
+            a = start + line*pitch
+            b = top + (line+shift//div)%(height//div)*pitch
             out[a:a+width] = source[b:b+width]
 
 
@@ -53,3 +53,13 @@ def frames(base, limit=None, odd=False):
             rect(out, base, 108+t*14, 96+t*6, 320, 236, 824, 530)
             last = bytes(out)
         yield i, last
+
+
+def tile_qhd(frame):
+    # Repeat Y and UV independently. No signal changes on the attached PC.
+    parts = []
+    for offset, height, target in [(0, H, 1440), (W*H, H//2, 720)]:
+        for y in range(target):
+            i = offset + y % height * W
+            parts.append(frame[i:i+W] + frame[i:i+2560-W])
+    return b"".join(parts)

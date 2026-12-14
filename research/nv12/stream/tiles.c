@@ -6,7 +6,7 @@
 #include <zstd.h>
 
 typedef uint8_t byte;
-enum { LITERAL = 0, XOR = 65535 };
+enum { LITERAL = 0, RECT = 65534, XOR = 65535 };
 typedef struct { int w, h, tile; size_t pixels, bytes, limit; byte *buf; ZSTD_CCtx *ctx; } Codec;
 
 void nt_free(Codec *s) {
@@ -173,20 +173,65 @@ int nt_encode(Codec *s, const byte *cur, const byte *prev, byte *out, int *count
     return encode_marked(s,cur,prev,out,counts,dirty,changed);
 }
 
+// A reserved tile index introduces a rect list. Immutable reference reads
+// make overlapping scroll copies safe. Plane-local, ordered strips cover
+// only the affected rows. Literal strips carry tightly packed new pixels.
+static int decode_rects(const Codec *s, const byte *p, const byte *end,
+                        const byte *prev, byte *dst) {
+    int next = 0, copied = 0;
+    while (p < end) {
+        if (end-p < 10) return -1;
+        int src = get16(p), row = get16(p+2), x = get16(p+4);
+        int width = get16(p+6), height = get16(p+8);
+        p += 10;
+        int start = row < s->h ? 0 : s->h;
+        int stop = start ? s->h*3/2 : s->h;
+        if (row < next || !height || row+height > stop || !width || x+width > s->w ||
+            (start && ((x|width)&1))) return -1;
+        if (src == 65535) {
+            if ((size_t)(end-p) < (size_t)width*height) return -1;
+        } else {
+            if (src == row || src < start || src+height > stop) return -1;
+            copied = 1;
+        }
+        for (int y=0; y<height; ++y) {
+            const byte *from = src == 65535 ? p : prev+(src+y)*s->w+x;
+            memcpy(dst+(row+y)*s->w+x,from,width);
+            if (src == 65535) p+=width;
+        }
+        next = row+height;
+    }
+    return copied ? 0 : -1;
+}
+
 int nt_decode(Codec *s, const byte *src, size_t sz, const byte *prev, byte *dst,
               int count, int copies, int length) {
     const int t = s->tile, cols = (s->w+t-1)/t, cells = cols*((s->h+t-1)/t);
     if (count < 1 || count > cells || copies < 0 || copies > count ||
-        length < 1 || (size_t)length > s->limit || sz > nt_bound(s) ||
-        ZSTD_findFrameCompressedSize(src,sz) != sz ||
-        ZSTD_getFrameContentSize(src,sz) != (size_t)length) return -1;
+        length < 1 || (size_t)length > s->limit || sz > nt_bound(s)) return -1;
     if (!prev) {
         if (count != cells || copies || length != (int)s->bytes) return -1;
-        return ZSTD_decompress(dst,s->bytes,src,sz) == s->bytes ? 0 : -1;
+        // Accept one legacy frame or exactly three independently compressed
+        // stripes. Never accept skippable frames, unknown sizes or trailing data.
+        size_t stripe=(s->h/32)*16*s->w;
+        int parts=ZSTD_findFrameCompressedSize(src,sz)==sz ? 1 : 3;
+        if (parts==3 && (!stripe || t!=32)) return -1;
+        for (int i=0;i<parts;i++) {
+            size_t z=ZSTD_findFrameCompressedSize(src,sz);
+            size_t len=i+1==parts ? s->bytes-i*stripe : stripe;
+            if (!z || z>sz || ZSTD_getFrameContentSize(src,z)!=len ||
+                ZSTD_decompress(dst,len,src,z)!=len) return -1;
+            dst+=len; src+=z; sz-=z;
+        }
+        return sz ? -1 : 0;
     }
+    if (ZSTD_findFrameCompressedSize(src,sz)!=sz ||
+        ZSTD_getFrameContentSize(src,sz)!=(size_t)length) return -1;
     if (ZSTD_decompress(s->buf,s->limit,src,sz) != (size_t)length) return -1;
     memcpy(dst,prev,s->bytes);
     const byte *p = s->buf, *end = p + length;
+    if (length>=4 && count==1 && copies==1 && get16(p)==65535 && get16(p+2)==RECT)
+        return decode_rects(s,p+4,end,prev,dst);
     int last = -1;
     for (int k = 0; k < count; k++) {
         if (end-p < 4) return -1;

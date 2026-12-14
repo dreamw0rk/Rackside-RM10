@@ -1,6 +1,7 @@
 import io
 from pathlib import Path
 import random
+import struct
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -33,6 +34,43 @@ class StreamTests(unittest.TestCase):
                 payload = s.encode(a,2)
                 self.assertEqual(nvt.inspect(payload)[3], 1)
                 self.assertEqual(r.decode(payload), (2,a))
+
+    @staticmethod
+    def raw_zstd(data):
+        # Single-segment Zstandard frame containing one uncompressed block.
+        return (struct.pack("<IBI", 0xfd2fb528, 0xa0, len(data)) +
+                (len(data)*8 + 1).to_bytes(3, "little") + data)
+
+    def test_rects(self):
+        _, r = self.pair(64, 64)
+        prev = bytes(i for i in range(96) for _ in range(64))
+        def rect(src, row, x=0, width=64, height=1):
+            return struct.pack("<5H", src, row, x, width, height)
+        def decode(records):
+            data = struct.pack("<2H", 65535, 65534) + records
+            z = self.raw_zstd(data)
+            return LIB.nt_decode(r.ctx, z, len(z), prev, r.tmp, 1, 1, len(data))
+        # The second copied row must come from the unchanged reference.
+        copy = rect(0, 1, height=2)
+        self.assertEqual(decode(copy + rect(65535, 3, width=2) + b"xy" + rect(65, 64)), 0)
+        expected = prev[:64]+prev[:128]+b"xy"+prev[194:4096]+prev[4160:4224]+prev[4160:]
+        self.assertEqual(r.tmp[:r.size], expected)
+        for bad in [b"", copy[:-1], copy+copy, rect(0, 63, height=2), rect(0, 64),
+                    rect(64, 1), rect(97, 65), rect(1, 1), rect(65, 64, 1, 60),
+                    rect(3, 1, 2), rect(4, 1, height=0), rect(4, 1, width=0),
+                    copy+rect(65535, 3)+b"x", copy+b"x"]:
+            self.assertNotEqual(decode(bad), 0)
+
+    def test_parallel_key(self):
+        _, r = self.pair(64, 66)
+        data = random.Random(9).randbytes(r.size)
+        a, b, c = [self.raw_zstd(x) for x in (data[:2048], data[2048:4096], data[4096:])]
+        def decode(z):
+            return LIB.nt_decode(r.ctx, z, len(z), None, r.tmp, 6, 0, len(data))
+        self.assertEqual(decode(a+b+c), 0)
+        self.assertEqual(r.tmp[:r.size], data)
+        for bad in [a, a+b, c+a+b, a+b+c[:-1], a+b+c+a, a+b+c+b"x"]:
+            self.assertNotEqual(decode(bad), 0)
 
     def test_corruption_and_recovery(self):
         s, r = self.pair()
