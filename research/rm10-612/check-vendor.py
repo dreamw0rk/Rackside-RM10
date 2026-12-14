@@ -8,6 +8,7 @@ import hashlib
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 VERSION = "2aca60f2e7da3af1e87830a4143a62ced468ab2263c2fb9a7ea4fda6a8f35ce6"
 
@@ -39,7 +40,21 @@ def adapt(original):
         if src.count(old) != n:
             raise ValueError(old)
         src = src.replace(old, new)
-    return src
+    lab = Path(__file__).resolve().parent
+    # Never run patch inside the kernel tree.
+    with tempfile.TemporaryDirectory() as scratch:
+        target = Path(scratch) / "rm10_vendor_check.c"
+        target.write_text(src)
+        subprocess.run(
+            ["patch", "--batch", "--fuzz=0", "-s", target.name, str(lab / "gl-v4l2.patch")],
+            cwd=scratch,
+            check=True,
+        )
+        src = target.read_text()
+    marker = '#include "rm10_gl_timings.h"'
+    if src.count(marker) != 1:
+        raise ValueError("missing V4L2 timing helpers")
+    return src.replace(marker, (lab / "gl-timings.h").read_text())
 
 
 if __name__ == "__main__":
@@ -57,6 +72,7 @@ if __name__ == "__main__":
             [
                 "make",
                 "ARCH=arm64",
+                "KCFLAGS=-Werror",
                 "LOCALVERSION=-rm10-slice1",
                 str(target.with_suffix(".o")),
             ],
@@ -65,6 +81,8 @@ if __name__ == "__main__":
         )
         print("Translation unit compiled. No driver was linked or loaded.")
         for op in ("query_dv_timings", "g_dv_timings", "g_input_status"):
-            print(op, "present" if "." + op in src else "absent")
+            if f".{op} = rm10_{op}," not in src:
+                raise ValueError(f"missing callback {op}")
+            print(op, "compiled")
     finally:
         (tree / target).unlink()

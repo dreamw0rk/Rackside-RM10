@@ -1,0 +1,66 @@
+--- a/drivers/video/rockchip/mpp/mpp_rkvenc2.c
++++ b/drivers/video/rockchip/mpp/mpp_rkvenc2.c
+@@ -275,0 +276 @@
++	bool rm10_two_slices;
+@@ -1235,0 +1237,11 @@
++
++		/* RM10 lab profile: HEVC 2304x1440, CTU split 23+22 rows.
++		 * Do not delay notifications for byte splits or other modes.
++		 * VEPU511 registers 0x310, 0x360 and 0x368 are relative to
++		 * ENC_PIC (0x300). The picture class also contains earlier regs.
++		 */
++		if (hw->vepu_type == RKVENC_VEPU_511 && enc_stnd == RKVENC2_BIT_VAL_H265 &&
++		    slen_fifo_en && sli_split_en && (reg[reg_slt_split] & BIT(1)) &&
++		    (reg[reg_enc_pic + 4] & 0x07ff07ff) == ((179U << 16) | 287U) &&
++		    (reg[reg_slt_split + 2] & 0xfffff) == 72 * 23 - 1)
++			task->rm10_two_slices = true;
+@@ -1645,0 +1658,2 @@
++	if (task->rm10_two_slices)
++		dev_info_once(mpp->dev, "RM10 HEVC single early slice IRQ enabled\n");
+@@ -1717 +1731,6 @@
+-		/* after vepu510, HW will return last slice flag in bit(31) */
++		/* Keep the software queue's bit 31 convention. VEPU511 uses
++		 * bit 30 for last and bit 31 for stream id. This path is video
++		 * only. Preserve the original word when copying it to MPP.
++		 */
++		if (hw->vepu_type == RKVENC_VEPU_511)
++			slice_info.last = !!(slice_info.val & BIT(30));
+@@ -1739,0 +1759,2 @@
++			if (hw->vepu_type == RKVENC_VEPU_511)
++				slice_info.val |= BIT(30);
+@@ -1828,2 +1849,8 @@
+-	/* clear int first */
+-	mpp_write(mpp, hw->int_clr_base, irq_status);
++	/* An unread VEPU511 slice FIFO may keep the level IRQ asserted.
++	 * Defer the slice acknowledgement until the lengths are consumed.
++	 * Frame completion and hardware errors retain their normal handling.
++	 */
++	if (hw->vepu_type == RKVENC_VEPU_511)
++		mpp_write(mpp, hw->int_clr_base, irq_status & ~INT_STA_SLC_DONE_STA);
++	else
++		mpp_write(mpp, hw->int_clr_base, irq_status);
+@@ -1857,0 +1885,16 @@
++	if (hw->vepu_type == RKVENC_VEPU_511 &&
++	    (irq_status & INT_STA_SLC_DONE_STA)) {
++		/* Exactly one early wakeup is needed for the two-slice mode.
++		 * Drain the final entry on ENC_DONE. Mask only the slice IRQ
++		 * for this task, retaining watchdog, fault and completion bits.
++		 * New jobs write their own mask in the control register block.
++		 */
++		if (!task || (task->rm10_two_slices && task->slice_wr_cnt)) {
++			u32 mask = mpp_read(mpp, hw->int_mask_base);
++
++			mpp_write(mpp, hw->int_mask_base, mask | RKVENC2_BIT_SLICE_DONE_MASK);
++		}
++		mpp_write(mpp, hw->int_clr_base, INT_STA_SLC_DONE_STA);
++		mpp_read(mpp, hw->int_sta_base);
++	}
++
+@@ -2788 +2831,6 @@
+-			if (put_user(slice_info.val, dst + cfg.count_ret))
++			u32 word = slice_info.val;
++
++			if (enc_task->hw_info->vepu_type == RKVENC_VEPU_511)
++				word = (word & GENMASK(29, 0)) |
++					(slice_info.last ? BIT(30) : 0);
++			if (put_user(word, dst + cfg.count_ret))

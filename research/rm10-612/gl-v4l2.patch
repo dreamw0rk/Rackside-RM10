@@ -1,0 +1,154 @@
+--- a/rm10_vendor_check.c
++++ b/rm10_vendor_check.c
+@@ -229,0 +230,3 @@
++	struct v4l2_dv_timings timings;
++	int timing_ret;
++	int timing_io_error;
+@@ -531 +534,3 @@
+-static int lt6911c_power_on(struct lt6911c *lt6911c){
++static int lt6911c_power_on(struct lt6911c *lt6911c)
++{
++	int ret;
+@@ -542,4 +547,9 @@
+-        regulator_enable(lt6911c->vcc3v3);
+-        usleep_range(2000, 3000);//1.2比3.3晚20ms
+-        regulator_enable(lt6911c->vcc1v2);
+-        // 按照system模式要求，上电后需要延时>1ms,拉高reset
++		ret = regulator_enable(lt6911c->vcc3v3);
++		if (ret)
++			return ret;
++		usleep_range(2000, 3000);
++		ret = regulator_enable(lt6911c->vcc1v2);
++		if (ret) {
++			regulator_disable(lt6911c->vcc3v3);
++			return ret;
++		}
+@@ -552 +562,3 @@
+-static int lt6911c_reset(struct lt6911c *lt6911c){
++static int lt6911c_reset(struct lt6911c *lt6911c)
++{
++	int ret;
+@@ -559 +571,3 @@
+-		lt6911c_power_on(lt6911c);
++		ret = lt6911c_power_on(lt6911c);
++		if (ret)
++			return ret;
+@@ -596,0 +611,2 @@
++		memset(values, 0, n);
++		lt6911c->timing_io_error = err < 0 ? err : -EIO;
+@@ -653 +669,2 @@
+-	if (err < 0) {
++	if (err != ARRAY_SIZE(msgs)) {
++		lt6911c->timing_io_error = err < 0 ? err : -EIO;
+@@ -683 +700 @@
+-	u32 val;
++	u8 val = 0;
+@@ -685 +702 @@
+-	i2c_rd(sd, reg, (u8 __force *)&val, 1);
++	i2c_rd(sd, reg, &val, 1);
+@@ -1038,2 +1055,9 @@
+-	if (!ret && status == 1)
+-		lt6911c_reset(lt6911c);
++	if (!ret && status == 1) {
++		mutex_lock(&lt6911c->mutex);
++		ret = lt6911c_reset(lt6911c);
++		lt6911c->timing_ret = ret ?: -ENOLINK;
++		lt6911c->nosignal = true;
++		mutex_unlock(&lt6911c->mutex);
++		if (ret)
++			return ret;
++	}
+@@ -1268 +1292,3 @@
+-			lt6911c_power_on(lt6911c);
++			ret = lt6911c_power_on(lt6911c);
++			if (ret)
++				goto unlock_and_return;
+@@ -1358,2 +1384,2 @@
+-    if (!IS_ERR(lt6911c->vcc1v2))
+-        regulator_disable(lt6911c->vcc1v2);
++	if (!IS_ERR(lt6911c->vcc1v2))
++		regulator_disable(lt6911c->vcc1v2);
+@@ -1459,0 +1486,2 @@
++#include "rm10_gl_timings.h"
++
+@@ -1460,0 +1489 @@
++	.g_input_status = rm10_g_input_status,
+@@ -1466,0 +1496,2 @@
++	.query_dv_timings = rm10_query_dv_timings,
++	.g_dv_timings = rm10_g_dv_timings,
+@@ -1835 +1866,3 @@
+-    lt6911c_i2c_enable(sd);
++	lockdep_assert_held(&lt6911c->mutex);
++	lt6911c->timing_io_error = 0;
++	lt6911c_i2c_enable(sd);
+@@ -1841,3 +1874 @@
+-		lt6911c->nosignal = true;
+-		dev_err(sd->dev, "0xD211 is %x\n", stable_status);
+-		return true;
++		return lt6911c->timing_io_error ?: -ENOLINK;
+@@ -1902,0 +1934,3 @@
++	if (lt6911c->timing_io_error)
++		return lt6911c->timing_io_error;
++
+@@ -1914 +1948,3 @@
+-    fps = fps_calc(&bt);
++	if (rm10_validate_bt(&bt, htotal, vtotal))
++		return -ERANGE;
++	fps = fps_calc(&bt);
+@@ -1925,6 +1961,2 @@
+-    if (!lt6911c_rcv_supported_res(sd, hact, vact, fps)) {
+-        lt6911c->nosignal = true;
+-        v4l2_err(sd, "%s: rcv err res, return no signal!\n", __func__);
+-		// lt6911c_do_reset_if_pluged(lt6911c);
+-        return false;
+-    }
++	if (!lt6911c_rcv_supported_res(sd, hact, vact, fps))
++		return -ERANGE;
+@@ -1932,3 +1964,4 @@
+-	// 分辨率匹配,清空reset队列
+-	// lt6911c_clean_reset_work(lt6911c);
+-
++	lt6911c->timings = (struct v4l2_dv_timings) {
++		.type = V4L2_DV_BT_656_1120,
++		.bt = bt,
++	};
+@@ -1941,3 +1974 @@
+-	lt6911c->nosignal = false;
+-
+-    return true;
++	return 0;
+@@ -1958 +1989,9 @@
+-	lt6911c_get_timing(lt6911c);
++	struct device *dev = &lt6911c->client->dev;
++	int ret = pm_runtime_resume_and_get(dev);
++
++	mutex_lock(&lt6911c->mutex);
++	lt6911c->timing_ret = ret < 0 ? ret : lt6911c_get_timing(lt6911c);
++	lt6911c->nosignal = !!lt6911c->timing_ret;
++	mutex_unlock(&lt6911c->mutex);
++	if (ret >= 0)
++		pm_runtime_put(dev);
+@@ -2021,0 +2061 @@
++	lt6911c->timing_ret = -ENOLINK;
+@@ -2127 +2167,4 @@
+-	lt6911c_reset(lt6911c); //电源管理需要直接poweron
++	mutex_init(&lt6911c->mutex);
++	ret = lt6911c_reset(lt6911c);
++	if (ret)
++		goto err_destroy_mutex;
+@@ -2140,2 +2183,3 @@
+-	lt6911c_reset(lt6911c);
+-	mutex_init(&lt6911c->mutex);
++	ret = lt6911c_reset(lt6911c);
++	if (ret)
++		goto err_destroy_mutex;
+@@ -2212,0 +2257,2 @@
++	/* The cable may already be connected when IRQ registration finishes. */
++	schedule_delayed_work(&lt6911c->resolution_work, msecs_to_jiffies(100));
+@@ -2237,0 +2284,3 @@
++	if (!IS_ERR(lt6911c->resolution_change_gpio))
++		devm_free_irq(&client->dev, lt6911c->resolution_irq, lt6911c);
++	cancel_delayed_work_sync(&lt6911c->resolution_work);
+@@ -2245 +2294 @@
+-	cancel_delayed_work_sync(&lt6911c->resolution_work);
++

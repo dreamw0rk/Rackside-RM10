@@ -31,6 +31,52 @@ requests GPIO4 pins 7 and 8 and checks the chip label. In the third trial the da
 could not read the capture chip EDID. Wi-Fi is unavailable in
 the test image. The normal 6.1 system, its modules and its daemon are unchanged.
 
+## Optional VEPU511 experiment
+
+Use `RM10_LAB_MAC=1 RM10_LAB_SLICE_IRQ=1` for the diagnostic build with
+the 16:10 profile and the separate VEPU511 patch. Both switches default
+to off. Check the Image and FIT hashes for each build. The unpatched
+and patched trials intentionally have the same uname release, since
+existing lab clients require that value. The hardware log must show
+`RM10 HEVC single early slice IRQ enabled` on the first matching task.
+The patch checks the exact driver source digest before and after application.
+
+The 511 format in Rockchip MPP (osal/inc/mpp_device.h and
+mpp/hal/rkenc/common/vepu511_common.h) encodes length in bits 0–29,
+last in bit 30 and stream ID in bit 31. The vendor kernel used bit 31
+as the last flag. For this video-only experiment the driver normalizes
+the flag in its internal queue and returns the video format to MPP.
+It acknowledges the slice interrupt after draining the length FIFO.
+For HEVC at 2304×1440 with a 72×23 CTU split it masks further slice
+notifications after the first result, leaving frame completion,
+watchdog and error interrupts available. The final length is collected
+on frame completion. The next control block supplies a fresh interrupt mask.
+
+On the unmodified kernel the VEPU interrupt count jumped by 161445
+in 138130 microseconds just before loss of board connectivity. The
+console logged I2C timeouts several seconds later. This ordering alone
+cannot establish which silicon flag triggered the storm or explain an
+earlier single slow encoder call. The changes were tested as a set.
+Do not reuse this patch for simultaneous JPEG/video streams or other
+SoCs without reviewing the stream ID, interrupt and FIFO semantics.
+
+## Optional Rackside LT6911C checks
+
+Set RM10_LAB_LT6911_GUARDS=1 independently of the encoder change to
+apply rackside-lt6911c.patch after the port to 6.12. This variant was
+compiled on ARM64, but was not present in the HDMI trial. That trial used
+the existing Rackside driver with a working resolution IRQ and no
+plugin-det GPIO in the live device tree. Register the optional IRQ only
+when present and valid. Quiesce IRQs or the polling timer before work
+cancellation on remove and failed probe. Reject nonzero DV timing pads.
+
+This addresses probe diagnostics and cleanup. It does not change HDMI
+registers, CSI receiver startup, format, slice handling or timing delays.
+The driver's enable_stream only logs requests. Check CSI receiver events
+relative to stream start and the first complete buffer before changing
+any bridge programming. Validate cold boot, signal loss, relock, client
+restart and rollback on a separate test boot before adopting this patch.
+
 ## Rollback design and observations
 
 The tested board had Rackside OS 0.27.0 with only active slot a. Its running
@@ -80,11 +126,30 @@ curl -fLsS "https://raw.githubusercontent.com/gl-inet/kernel-6.1/$rev/drivers/me
 python3 /path/to/Rackside-RM10/research/rm10-612/check-vendor.py linux gl-lt6911uxc.c
 ```
 
-The check verifies the source digest and adapts the I²C probe, V4L2
-subdevice state and interval callbacks and string copying. The vendor source
-still has four warnings including unchecked regulator enables. It lacks
-query_dv_timings, g_dv_timings and g_input_status. No replacement driver
-was registered. The lab retained the Rackside LT6911C implementation.
+The checker adapts the verified source in a temporary directory and
+compiles one translation unit with warnings treated as errors. Its patch
+adds get/query DV timings on pad 0 and input status on the video ops.
+The resolution worker takes the existing mutex and publishes complete
+progressive timings only after checking I²C transfers, porch totals,
+pixel clock, size and rate. A query reports detection errors, while
+get returns the last valid active mode. Both read cached values. There
+is an initial sample, followed by updates on the vendor resolution IRQ.
+The checker also handles regulator-enable errors and synchronizes the
+resolution worker before destroying its mutex.
+
+Run the callback tests in a Linux environment with the UAPI headers.
+
+```sh
+gcc -Wall -Wextra -Werror -fsanitize=address,undefined -o /tmp/gl-check test-gl-timings.c
+/tmp/gl-check
+```
+
+This is a compile-only port. The test exercises cached signal states, not
+physical I²C. The vendor DT compatible string, GPIO handling, supply names,
+runtime power sequencing, vendor misc interface and resolution events
+require a separate hardware review. The HDMI experiments use the Rackside
+LT6911C driver throughout. The optional VEPU patch does not install
+or load any GL.iNet driver.
 
 For a bounded encoder-only run with the existing synthetic test assets and
 an idle device, from src/moonlight use the following commands. Use join

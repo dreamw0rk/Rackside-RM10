@@ -16,6 +16,18 @@ tar xzf "$tarball" -C linux --strip-components=1 "kernel-$id"
     for p in ../overlay/patches/kernel/[0-9]*.patch "$lab/drivers.patch" "$lab/cif.patch"; do
         git apply --whitespace=nowarn --no-index "$p"
     done
+    if [[ ${RM10_LAB_LT6911_GUARDS:-0} == 1 ]]; then
+        bridge=drivers/media/i2c/lt6911c.c
+        echo "c9f416f7fc68891ce33d235a77669a330a19841ca1a8a205337edd17bda0fe73  $bridge" | sha256sum -c -
+        git apply --unidiff-zero --whitespace=error --no-index "$lab/rackside-lt6911c.patch"
+        echo "99d1be4490321c2602ed7bf07f5254e9c62aeb54242131d70f51f3444499c4a5  $bridge" | sha256sum -c -
+    fi
+    if [[ ${RM10_LAB_SLICE_IRQ:-0} == 1 ]]; then
+        driver=drivers/video/rockchip/mpp/mpp_rkvenc2.c
+        echo "40cad7700a1163bf9ce74da3110d18621b73305c2df4505f32b8088a87b8f6ee  $driver" | sha256sum -c -
+        git apply --unidiff-zero --whitespace=error --no-index "$lab/vepu511.patch"
+        echo "fbd32d9d204f2030d32ba5f6e81c54fd0b33dc2a9c8d216cba6f21ecaa5ed058  $driver" | sha256sum -c -
+    fi
     export ARCH=arm64 LOCALVERSION=-rm10-slice1
     make rv1126bp_gl_rm10_defconfig
     printf 'CONFIG_IKCONFIG=y\nCONFIG_IKCONFIG_PROC=y\n' > ../extra.config

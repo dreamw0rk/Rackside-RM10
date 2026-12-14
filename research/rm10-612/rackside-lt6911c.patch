@@ -1,0 +1,83 @@
+--- a/drivers/media/i2c/lt6911c.c
++++ b/drivers/media/i2c/lt6911c.c
+@@ -1253 +1253 @@
+-	if (!timings)
++	if (pad || !timings)
+@@ -1271,0 +1272,3 @@
++	if (pad || !timings)
++		return -EINVAL;
++
+@@ -1293,0 +1297,3 @@
++
++	if (pad || !timings)
++		return -EINVAL;
+@@ -1949,0 +1956,15 @@
++/* Called after the primary IRQ or polling timer has been installed. */
++static void lt6911c_stop_events(struct lt6911c_state *lt6911c)
++{
++	if (lt6911c->plugin_irq > 0)
++		disable_irq(lt6911c->plugin_irq);
++	if (lt6911c->i2c_client->irq) {
++		disable_irq(lt6911c->i2c_client->irq);
++	} else {
++		timer_shutdown_sync(&lt6911c->timer);
++		cancel_work_sync(&lt6911c->work_i2c_poll);
++	}
++	cancel_delayed_work_sync(&lt6911c->delayed_work_enable_hotplug);
++	cancel_delayed_work_sync(&lt6911c->delayed_work_res_change);
++}
++
+@@ -2035 +2056 @@
+-			goto err_work_queues;
++			goto err_unregister;
+@@ -2046,10 +2067,21 @@
+-	lt6911c->plugin_irq = gpiod_to_irq(lt6911c->plugin_det_gpio);
+-	if (lt6911c->plugin_irq < 0)
+-		dev_err(dev, "failed to get plugin det irq, maybe no use\n");
+-
+-	err = devm_request_threaded_irq(dev, lt6911c->plugin_irq, NULL,
+-			plugin_detect_irq_handler, IRQF_TRIGGER_FALLING |
+-			IRQF_TRIGGER_RISING | IRQF_ONESHOT, "lt6911c",
+-			lt6911c);
+-	if (err)
+-		dev_err(dev, "failed to register plugin det irq (%d), maybe no use\n", err);
++	/* RM10 uses the firmware change IRQ without a separate 5V GPIO. */
++	if (lt6911c->plugin_det_gpio) {
++		int irq = gpiod_to_irq(lt6911c->plugin_det_gpio);
++
++		if (irq == -EPROBE_DEFER) {
++			err = irq;
++			goto err_work_queues;
++		}
++		if (irq > 0) {
++			err = devm_request_threaded_irq(dev, irq, NULL,
++					plugin_detect_irq_handler,
++					IRQF_TRIGGER_FALLING | IRQF_TRIGGER_RISING |
++					IRQF_ONESHOT, "lt6911c", lt6911c);
++			if (!err)
++				lt6911c->plugin_irq = irq;
++		} else {
++			err = irq ? irq : -EINVAL;
++		}
++		if (err)
++			dev_warn(dev, "optional plug detection IRQ unavailable: %d\n", err);
++	}
+@@ -2074,4 +2106,3 @@
+-	if (!lt6911c->i2c_client->irq)
+-		flush_work(&lt6911c->work_i2c_poll);
+-	cancel_delayed_work(&lt6911c->delayed_work_enable_hotplug);
+-	cancel_delayed_work(&lt6911c->delayed_work_res_change);
++	lt6911c_stop_events(lt6911c);
++err_unregister:
++	v4l2_async_unregister_subdev(sd);
+@@ -2093,9 +2124 @@
+-	if (!lt6911c->i2c_client->irq) {
+-		del_timer_sync(&lt6911c->timer);
+-		flush_work(&lt6911c->work_i2c_poll);
+-	} else {
+-		/* Freed by devm only after this: it must not queue the work again. */
+-		disable_irq(lt6911c->i2c_client->irq);
+-	}
+-	cancel_delayed_work_sync(&lt6911c->delayed_work_enable_hotplug);
+-	cancel_delayed_work_sync(&lt6911c->delayed_work_res_change);
++	lt6911c_stop_events(lt6911c);
