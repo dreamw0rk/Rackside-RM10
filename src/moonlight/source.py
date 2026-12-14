@@ -22,7 +22,7 @@ def read_sink():
 
     lease = Path("hdmi.lease")
     request = True
-    serial = None
+    serial = size = None
     last = time.monotonic()
     with ustreamer.Memsink("kvmd::hybrid2::raw", wait_timeout=0.12) as sink:
         while True:
@@ -39,12 +39,22 @@ def read_sink():
                 continue
             last = time.monotonic()
             data = f["data"]
+            if data == b"\0\0\0\0\0!":
+                if size is not None:
+                    print("Hybrid capture reported encoder failure", file=sys.stderr)
+                size, serial, request = None, None, True
+                time.sleep(0.1)
+                continue
+            native = f["width"], f["height"]
+            if native != size:
+                size, serial, request = native, None, True
+                print("Native HDMI %dx%d" % size, file=sys.stderr)
             if (
                 len(data) < 7
                 or data[5] != 72
-                or f["width"] != 1920
-                or f["height"] != 1080
+                or size not in ((1920, 1080), (2560, 1440))
             ):
+                request = True
                 continue
             seq, dma = struct.unpack_from("<IB", data)
             if time.monotonic() - f["encode_end_ts"] > 0.060 or (
@@ -56,7 +66,12 @@ def read_sink():
             if request and not f["key"]:
                 continue
             request = False
-            yield data[6:], int(f["encode_begin_ts"] * 1e6), f["key"], dma
+            yield (
+                data[6:],
+                int(f["encode_begin_ts"] * 1e6),
+                int(f["key"]) | (2 if size[0] == 2560 else 0),
+                dma,
+            )
 
 
 if __name__ == "__main__":
@@ -68,9 +83,10 @@ if __name__ == "__main__":
         source = pattern.video(False)
     else:
         source = frames()
+    # Local header flags: bit 0 IDR, bit 1 native QHD (for pointer scaling).
     try:
-        for i, (au, stamp, key, dma) in enumerate(source):
-            sys.stdout.buffer.write(struct.pack("<IQB", len(au), stamp, key))
+        for i, (au, stamp, flags, dma) in enumerate(source):
+            sys.stdout.buffer.write(struct.pack("<IQB", len(au), stamp, flags))
             sys.stdout.buffer.write(au)
             sys.stdout.buffer.flush()
             if i % 120 == 0:

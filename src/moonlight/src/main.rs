@@ -1,5 +1,5 @@
 //! Single-viewer bridge. Only authenticated encrypted HEVC sessions acquire video.
-mod mouse;
+mod input;
 use crossbeam_channel::{Receiver, Sender};
 use mooncrater::protocol::{
     config::Config,
@@ -36,6 +36,7 @@ fn now_us() -> u64 {
 }
 struct Media {
     child: Child,
+    qhd: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     video: JoinHandle<()>,
     audio: JoinHandle<()>,
@@ -58,6 +59,7 @@ fn forward(
     tx: Sender<EncodedFrame>,
     commands: Receiver<EncoderControl>,
     stop: Arc<AtomicBool>,
+    qhd: Arc<AtomicBool>,
 ) -> io::Result<()> {
     let mut index = 0;
     let mut wait_key = true;
@@ -70,7 +72,7 @@ fn forward(
             return Err(io::Error::other("bad AU"));
         }
         let us = u64::from_le_bytes(h[4..12].try_into().unwrap());
-        let key = h[12] != 0;
+        let key = h[12] & 1 != 0;
         let mut data = vec![0; len];
         pipe.read_exact(&mut data)?;
         let age = now_us().saturating_sub(us);
@@ -86,6 +88,7 @@ fn forward(
             requested = true;
         }
         if !wait_key {
+            qhd.store(h[12] & 2 != 0, Ordering::Relaxed);
             let frame = EncodedFrame {
                 data,
                 is_key_frame: key,
@@ -105,9 +108,10 @@ fn forward(
     }
     Ok(())
 }
-fn spawn_media(server: &ProtocolServer, channels: usize) -> io::Result<Media> {
+fn spawn_media(server: &ProtocolServer, channels: usize, requested_qhd: bool) -> io::Result<Media> {
     let mut child = Command::new("/usr/bin/python3")
         .args(["-I", "-B", "/run/rm10-moonlight/source.py"])
+        .env("RM10_QHD", if requested_qhd { "1" } else { "0" })
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
@@ -119,8 +123,10 @@ fn spawn_media(server: &ProtocolServer, channels: usize) -> io::Result<Media> {
         server.video_frame_sender(),
         server.encoder_control_receiver(),
     );
+    let qhd = Arc::new(AtomicBool::new(requested_qhd));
+    let native = qhd.clone();
     let video = thread::spawn(move || {
-        let r = forward(pipe, control, tx, cmd, st.clone());
+        let r = forward(pipe, control, tx, cmd, st.clone(), native);
         if !st.load(Ordering::Acquire) {
             eprintln!("Source ended: {r:?}")
         }
@@ -142,6 +148,7 @@ fn spawn_media(server: &ProtocolServer, channels: usize) -> io::Result<Media> {
         }
     });
     Ok(Media {
+        qhd,
         child,
         stop,
         video,
@@ -175,10 +182,10 @@ fn main() {
     let events = srv.session_event_receiver();
     let input = srv.input_event_receiver();
     let mut media: Option<Media> = None;
-    let mut pointer: Option<mouse::Mouse> = None;
+    let mut bridge: Option<input::Bridge> = None;
     let live = env::var("RM10_SOURCE").as_deref() == Ok("hdmi");
     let mut pair = None;
-    eprintln!("RM10 listening, HEVC Main 1080p60, mouse bridge in HDMI mode");
+    eprintln!("RM10 listening, HEVC Main 1080p60/1440p60, keyboard + mouse in HDMI mode");
     loop {
         if let Ok(id) = prx.try_recv() {
             pair = Some((id, Instant::now()));
@@ -197,25 +204,25 @@ fn main() {
             }
         }
         if media.as_ref().is_some_and(|m| m.video.is_finished()) {
-            drop(pointer.take());
+            drop(bridge.take());
             drop(media.take());
         }
-        if let Some(mouse) = pointer.as_mut() {
-            mouse.poll();
+        if let (Some(hid), Some(m)) = (bridge.as_mut(), media.as_ref()) {
+            hid.poll(m.qhd.load(Ordering::Relaxed));
         }
         // Wake immediately for input. Give teardown priority over queued motion.
         let next = crossbeam_channel::select_biased! {
             recv(events) -> event => event,
             recv(input) -> ev => {
                 let Ok(ev)=ev else { break; };
-                if let Some(mouse)=pointer.as_mut(){mouse.event(ev);}
+                if let Some(hid)=bridge.as_mut(){hid.event(ev);}
                 continue
             },
             default(Duration::from_millis(20)) => continue,
         };
         match next {
             Ok(SessionEvent::StreamsStarted { video: v, audio: a }) => {
-                drop(pointer.take());
+                drop(bridge.take());
                 drop(media.take());
                 for _ in input.try_iter().take(1024) {}
                 eprintln!(
@@ -223,26 +230,29 @@ fn main() {
                     v.video_format, v.width, v.height, v.fps, v.encrypt_video
                 );
                 if v.video_format == VideoFormat::Hevc
-                    && (v.width, v.height, v.fps) == (1920, 1080, 60)
+                    && matches!(
+                        (v.width, v.height, v.fps),
+                        (1920, 1080, 60) | (2560, 1440, 60)
+                    )
                     && v.chroma_sampling_type == VideoChromaSampling::Yuv420
                     && v.dynamic_range == VideoDynamicRange::Sdr
                     && v.encrypt_video
                 {
-                    match spawn_media(&srv, a.audio_config.channels as usize) {
+                    match spawn_media(&srv, a.audio_config.channels as usize, v.width == 2560) {
                         Ok(m) => {
                             media = Some(m);
                             if live {
-                                pointer = Some(mouse::Mouse::new());
+                                bridge = Some(input::Bridge::new(v.width == 2560));
                             }
                         }
                         Err(e) => eprintln!("Cannot start source: {e}"),
                     }
                 } else {
-                    eprintln!("Choose HEVC SDR 1080p60 with encryption enabled")
+                    eprintln!("Choose HEVC SDR 1080p60 or 1440p60 with encryption enabled")
                 }
             }
             Ok(SessionEvent::Stopped) => {
-                drop(pointer.take());
+                drop(bridge.take());
                 drop(media.take());
                 for _ in input.try_iter().take(1024) {}
                 eprintln!("Session ended");

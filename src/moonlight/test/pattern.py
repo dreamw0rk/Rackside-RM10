@@ -1,4 +1,4 @@
-"""Reproducible 1080p60 moving panel, synthesized on the RM10. Never opens HDMI."""
+"""Reproducible 1080p60 or 1440p60 moving panel, synthesized on the RM10. Never opens HDMI."""
 
 import ctypes as c
 import os
@@ -24,7 +24,8 @@ def video(hybrid):
     vf = bind("ve_frame_dma", Int, V, V, U, V, U, Int, Int, P)
     hf = bind("hy_frame", Int, V, V, U, Int, Int, U, Int, V, P, P)
     free = bind("hy_free" if hybrid else "ve_free", None, V)
-    w, h = 1920, 1080
+    qhd = not hybrid and os.getenv("RM10_QHD") == "1"
+    w, h = (2560, 1440) if qhd else (1920, 1080)
     enc = (
         bind("hy_create", V, Int, Int)(w, h)
         if hybrid
@@ -63,7 +64,7 @@ def video(hybrid):
         )
     scene = bytes(panel)
     draw = c.CDLL("./draw.so").draw
-    draw.argtypes = V, V, Int
+    draw.argtypes = V, V, Int, Int
     draw.restype = None
     key = Int()
     dma = Int()
@@ -79,7 +80,7 @@ def video(hybrid):
                 i = max(i, (now() - base) * 60 // 1000000)
                 prev = i
                 fcntl.ioctl(fd, 0x40086200, struct.pack("Q", 2))
-                draw(src, scene, i)
+                draw(src, scene, i, w)
                 fcntl.ioctl(fd, 0x40086200, struct.pack("Q", 6))
                 ask = False
                 if not hybrid:
@@ -122,7 +123,7 @@ def video(hybrid):
                         else au
                     ),
                     a,
-                    key.value,
+                    key.value | (2 if qhd else 0),
                     dma.value,
                 )
     finally:

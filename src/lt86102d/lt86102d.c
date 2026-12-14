@@ -63,6 +63,7 @@
 #define CYCLE_MS      500          /* status poll period */
 
 static int verbose;
+static bool prefer_qhd;            /* -Q: make the headless timing preferred */
 static bool offer_qhd;             /* -q: optional extra timing without a loop-out monitor */
 static unsigned hpd_low_ms = 4000;  /* shorter pulses make macOS re-read the EDID but keep its mode */
 static int i2c_fd = -1;
@@ -665,9 +666,9 @@ static int cea_size(const struct cea *c)
 }
 
 /* Optional CVT-RB timing, 241.50 MHz, 2720 x 1481 total (+H, -V).
- * Keep the original preferred mode. Fill only spare space in the CTA block.
+ * With -q, keep the original preferred mode. With -Q, move it to spare CTA space.
  * Never assume 4K30 support on a loop-out display implies QHD support. */
-static void add_qhd_timing(struct cea *c, const uint8_t *base)
+static void add_qhd_timing(struct cea *c, uint8_t *base)
 {
 	static const uint8_t timing[18] = {
 		0x56, 0x5e, 0x00, 0xa0, 0xa0, 0xa0, 0x29, 0x50, 0x30, 0x20, 0x35, 0x00,
@@ -683,8 +684,18 @@ static void add_qhd_timing(struct cea *c, const uint8_t *base)
 			return;
 	uint8_t *d = c->dtd[c->ndtd++];
 	memcpy(d, timing, 18);
-	if (dtd_khz(base + 54))
+	if (dtd_khz(base + 54)) {
 		memcpy(d + 12, base + 54 + 12, 3);
+		if (prefer_qhd) {
+			/* Preserve the old first DTD and every fallback timing. */
+			uint8_t original[18];
+			memcpy(original, base + 54, 18);
+			memcpy(base + 54, d, 18);
+			memcpy(d, original, 18);
+			base[24] |= 2;  /* EDID 1.3 preferred timing */
+			edid_checksum(base);
+		}
+	}
 }
 
 /*
@@ -795,8 +806,11 @@ static int build_rx_edid(const uint8_t cap[256], bool allow_4k, const uint8_t *m
 		edid_checksum(out);
 	}
 	bool with_hdr = mon && add_hdr(&c, mon);
-	if (offer_qhd && allow_4k && !mon)
+	if (offer_qhd && allow_4k && !mon) {
 		add_qhd_timing(&c, out);
+		if (prefer_qhd && dtd_khz(out + 54) == 241500)
+			logmsg(LOG_INFO, "headless EDID prefers 2560x1440");
+	}
 	if (hdr)
 		*hdr = with_hdr;
 	if (cea_build(&c, out + 128))
@@ -1227,11 +1241,13 @@ static int run(void)
 int main(int argc, char **argv)
 {
 	int opt;
-	while ((opt = getopt(argc, argv, "vql:p:w:")) != -1) {
+	while ((opt = getopt(argc, argv, "vqQl:p:w:")) != -1) {
 		if (opt == 'v')
 			verbose = 1;
-		else if (opt == 'q')
+		else if (opt == 'q' || opt == 'Q') {
 			offer_qhd = true;
+			prefer_qhd = opt == 'Q';
+		}
 		else if (opt == 'l')
 			hpd_low_ms = (unsigned)atoi(optarg);
 		else if (opt == 'p')
@@ -1239,7 +1255,7 @@ int main(int argc, char **argv)
 		else if (opt == 'w')
 			watch_path = optarg;
 		else {
-			fprintf(stderr, "usage: %s [-v] [-q] [-l hpd_low_ms] [-p privacy_file] [-w watch_path]\n", argv[0]);
+			fprintf(stderr, "usage: %s [-v] [-q|-Q] [-l hpd_low_ms] [-p privacy_file] [-w watch_path]\n", argv[0]);
 			return 2;
 		}
 	}

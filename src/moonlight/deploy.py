@@ -110,6 +110,110 @@ def remote():
         time.sleep(1.2)
         run("systemctl", "is-active", "--quiet", "kvmd", "kvmd-media")
 
+    if cmd in ("qhd", "edid-default"):
+        # A dedicated volatile override. Never replace another HDMI configuration.
+        import re
+
+        hdmi = "lt86102d.service"
+        drop = Path("/run/systemd/system/lt86102d.service.d/70-rm10-qhd.conf")
+        program = Path("/run/rm10-qhd/lt86102d")
+        args = " -p /userdata/system/kvmd/privacy -w /run/kvmd/ustreamer.sock"
+        config = f"[Service]\nExecStart=\nExecStart={program} -Q{args}\n"
+        guard = "rm10-qhd-rollback"
+        if drop.exists() and drop.read_text() != config:
+            raise RuntimeError("Unexpected EDID override")
+
+        def restore():
+            drop.unlink(missing_ok=True)
+            run("systemctl", "daemon-reload")
+            run("systemctl", "restart", hdmi)
+
+        if cmd == "edid-default":
+            if drop.exists():
+                restore()
+            stop(guard + ".timer")
+            print("Stock HDMI policy")
+            return
+        if drop.exists():
+            print("QHD policy already installed")
+            return
+        if (
+            Path("/sys/bus/i2c/devices/3-0038/hdmi_out").read_text().strip()
+            != "disconnected"
+        ):
+            raise RuntimeError("Requires disconnected loop-out")
+        if subprocess.check_output(
+            ["systemctl", "show", hdmi, "-p", "DropInPaths", "--value"]
+        ).strip():
+            raise RuntimeError("Existing HDMI customisation")
+        service_file = Path("/usr/lib/systemd/system/lt86102d.service")
+        if (
+            "ExecStart=/usr/sbin/lt86102d" + args
+            not in service_file.read_text().splitlines()
+        ):
+            raise RuntimeError("Unexpected HDMI service")
+        run("systemctl", "is-active", "--quiet", hdmi)
+        payload = blob()
+        if payload[:4] != b"\x7fELF" or len(payload) > 2**20:
+            raise ValueError("HDMI executable")
+        program.parent.mkdir(mode=0o755, exist_ok=True)
+        program.write_bytes(payload)
+        program.chmod(0o755)
+        drop.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        # This guard also survives a lost SSH connection or interrupted deployer.
+        run(
+            "systemd-run",
+            "--collect",
+            "--quiet",
+            "--unit=" + guard,
+            "--on-active=55s",
+            "--timer-property=AccuracySec=1s",
+            "/bin/sh",
+            "-ec",
+            f"test -f {drop} || exit 0; unlink {drop}; systemctl daemon-reload; systemctl restart {hdmi}",
+        )
+        try:
+            drop.write_text(config)
+            run("systemctl", "daemon-reload")
+            run("systemctl", "restart", hdmi)
+            time.sleep(6)
+            stable = 0
+            previous = None
+            for _ in range(22):
+                time.sleep(1)
+                result = subprocess.run(
+                    ["v4l2-ctl", "-d", "/dev/kvmd-video-subdev", "--query-dv-timings"],
+                    capture_output=True,
+                    text=True,
+                    timeout=2,
+                )
+                match = re.search(
+                    r"Active width:\s*(\d+)\s+Active height:\s*(\d+).*?Pixelclock:.*?\(([\d.]+) frames",
+                    result.stdout,
+                    re.S,
+                )
+                mode = match.groups() if match else None
+                if (
+                    mode
+                    and mode[:2] in (("1920", "1080"), ("2560", "1440"))
+                    and 59 <= float(mode[2]) <= 61
+                ):
+                    stable = stable + 1 if mode == previous else 1
+                    if stable >= 3:
+                        for name in (hdmi, "kvmd", "kvmd-media"):
+                            run("systemctl", "is-active", "--quiet", name)
+                        print("Stable HDMI %sx%s at %s Hz" % mode)
+                        break
+                else:
+                    stable = 0
+                previous = mode
+            else:
+                raise RuntimeError("No stable 1080p60 or 1440p60 signal")
+        except BaseException:
+            restore()
+            raise
+        stop(guard + ".timer")
+        return
     if cmd == "pin":
         pin = blob()
         if len(pin) != 4 or not pin.isdigit():
@@ -236,7 +340,10 @@ def main():
     import inspect
 
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=["bench", "live", "pin", "stop", "status"])
+    p.add_argument(
+        "action",
+        choices=["bench", "live", "pin", "stop", "status", "qhd", "edid-default"],
+    )
     p.add_argument("host")
     p.add_argument("--known-hosts", required=True)
     p.add_argument("--identity", required=True)
@@ -266,6 +373,8 @@ def main():
                     "build/private/token",
                 )
             )
+    if args.action == "qhd":
+        data = [(root / "build/lt86102d").read_bytes()]
     if args.action == "pin":
         data = [
             (getpass.getpass("Moonlight PIN: ") if sys.stdin.isatty() else input())

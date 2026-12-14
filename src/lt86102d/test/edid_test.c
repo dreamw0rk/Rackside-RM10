@@ -72,6 +72,17 @@ int main(int argc, char **argv)
 			{ puts("bad QHD descriptor"); fails++; }
 		if (build_rx_edid(out, true, NULL, again, NULL) || memcmp(out, again, 256))
 			{ puts("duplicate QHD timing"); fails++; }
+		prefer_qhd = true;
+		if (build_rx_edid(cap, true, NULL, out, NULL) ||
+		    !block_sum_ok(out) || !block_sum_ok(out + 128) ||
+		    !(out[24] & 2) || dtd_khz(out + 54) != 241500 ||
+		    dtd_hactive(out + 54) != 2560 || dtd_vactive(out + 54) != 1440 ||
+		    memcmp(out + 72, cap + 72, 54))
+			{ puts("bad preferred QHD or lost fallback"); fails++; }
+		cea_parse(out + 128, &q);
+		if (q.ndtd != 1 || memcmp(q.dtd[0], cap + 54, 18) ||
+		    build_rx_edid(out, true, NULL, again, NULL) || memcmp(out, again, 256))
+			{ puts("preferred QHD lost original timing or duplicated DTD"); fails++; }
 		for (int monitor = 0; monitor < 2; ++monitor) {
 			offer_qhd = false;
 			int err = build_rx_edid(cap, monitor, monitor ? mon : NULL, normal, NULL);
@@ -80,7 +91,7 @@ int main(int argc, char **argv)
 			    memcmp(normal, again, 256))
 				{ puts("QHD escaped headless mode"); fails++; }
 		}
-		offer_qhd = false;
+		offer_qhd = prefer_qhd = false;
 	}
 	if (build_rx_edid(cap, false, NULL, out, NULL)) { puts("1080p build failed"); fails++; }
 	else {

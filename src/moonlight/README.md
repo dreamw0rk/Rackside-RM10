@@ -1,22 +1,29 @@
 # Moonlight on Rackside RM10
 
-This video and mouse prototype pairs one Mac with a RAM-only service on a board already running the Direct Hybrid 2.1.2 overlay. It leaves the firmware and boot partition untouched. Use it on a trusted LAN.
+This video, keyboard and mouse prototype pairs one Mac with a RAM-only service on a board already running the Direct Hybrid 2.1.2 overlay. It leaves the firmware and boot partition untouched. Use it on a trusted LAN.
 
 ## Data path
 
-* The modified uStreamer worker feeds NV12 DMA buffers directly to the existing Rockchip MPP encoder at 1920×1080, 60 Hz, HEVC Main 8-bit SDR 4:2:0. The VBR target is 20 Mbit/s, independent of the bitrate selected in the client.
+* The modified uStreamer worker feeds NV12 DMA buffers directly to the existing Rockchip MPP encoder at 1920×1080 or 2560×1440, 60 Hz, HEVC Main 8-bit SDR 4:2:0. The VBR target is 20 Mbit/s, independent of the bitrate selected in the client.
 * A short-lived lease in /run switches the shared worker to continuous HEVC. A separate service holds a stream subscription through the local KVMD Unix socket while the authenticated live session holds its local connection. That service runs in a private network namespace with an empty capability bounding set. On disconnect the lease expires within 750 ms, the next Hybrid frame is an independent NV12 update, and KVMD can stop idle capture. Simultaneous Direct Hybrid viewers also receive HEVC while Moonlight is active.
-* The transport runs as kvmd. It accepts already encoded Annex B access units through [Mooncrater 0.1.0](https://docs.rs/mooncrater/0.1.0/mooncrater/) ProtocolServer. No compositor or intermediate RGBA conversion. The frame channel drops stale references and requests IDR recovery under backpressure. An Opus silence track keeps audio negotiation alive. Keyboard, gamepad and sound forwarding are not implemented.
-* The transport is bound to the SSH destination. The peer must match the SSH source IP. The pinned build restricts TCP and stream peers, disables network PIN entry and discovery, requests encrypted video and requires HEVC 1080p60 before starting the source. Pairing is separate from Rackside web authentication. PINs go over the pinned SSH connection. The synthetic comparison listener only runs in bench mode.
+* The transport runs as kvmd. It accepts already encoded Annex B access units through [Mooncrater 0.1.0](https://docs.rs/mooncrater/0.1.0/mooncrater/) ProtocolServer. No compositor or intermediate RGBA conversion. The frame channel drops stale references and requests IDR recovery under backpressure. An Opus silence track keeps audio negotiation alive. Gamepad and sound forwarding remain unsupported.
+* The transport is bound to the SSH destination. The peer must match the SSH source IP. The pinned build restricts TCP and stream peers, disables network PIN entry and discovery, requests encrypted video and requires HEVC 1080p60 or 1440p60 before starting the source. Pairing is separate from Rackside web authentication. PINs go over the pinned SSH connection. The synthetic comparison listener only runs in bench mode.
 * This is a prototype with no security audit. The trusted computer's IP must remain stable. Use the Mac's local connection to the board, with no SSH proxy or forwarding. Session credentials on the board are ephemeral under /run. The client and benchmark credentials in build/private must stay local.
 
-## Mouse
+## Keyboard and mouse
 
-The live service forwards authenticated GameStream mouse messages on a dedicated local socket. Only the kvmd UID in the rm10-moonlight systemd cgroup is accepted. The helper translates fixed-size pointer records to the KVMD WebSocket protocol. It does not pass arbitrary commands. The video benchmark path has no input bridge. Session teardown closes the socket and releases any held buttons.
+The live service forwards authenticated GameStream keyboard and mouse messages on a dedicated local socket. Only the kvmd UID in the rm10-moonlight systemd cgroup is accepted. The helper translates fixed-size input records to the KVMD WebSocket protocol. It does not pass arbitrary commands. The video benchmark path has no input bridge. Session teardown closes the socket and releases held buttons and keys.
 
-Absolute coordinates use the last valid pixel given by the client. Relative motion on an absolute USB output accumulates against the last sample, starting at screen centre when no position is known. With the relative USB output, large deltas are split into bounded steps. No global mouse settings are changed. The bridge supports left, right, middle, side and extra buttons and accumulates both high-resolution wheel axes in units of 120.
+The keyboard path uses Mooncrater's Windows virtual key to evdev mapping and KVMD binary WebSocket event 1. The target computer selects the layout. Modifier keys stay down during chords. Duplicate key-down events are suppressed and the target handles repeats. Disconnect cleanup releases keys in reverse order. No keyboard contents are logged. Power controls and clipboard text injection are excluded. [The board-side test](test/kvmd_keyboard.py) checks the installed KVMD handler and its USB report generator with a simulated receiver. Run it after live installation, under the kvmd UID in a private device namespace.
 
-For an optional physical motion test, start with an idle static desktop, no active viewer, the absolute USB profile and a paired probe. The two commands below move the actual pointer. Neither sends clicks, wheel events or keys.
+~~~sh
+ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PINNED" -i "$ID" "root@$HOST" \
+    'systemd-run --wait --pipe --collect --quiet --uid=kvmd --gid=kvmd -p PrivateNetwork=yes -p PrivateDevices=yes -p ProtectSystem=strict -p NoNewPrivileges=yes -p InaccessiblePaths=/run/kvmd /usr/bin/python3 -I -B -' < test/kvmd_keyboard.py
+~~~
+
+Absolute coordinates use the last valid pixel given by the client. Relative motion on an absolute USB output accumulates against the last sample, starting at screen centre when no position is known. The native HDMI frame size determines the geometry, including when the client requests another supported size. Relative input to absolute USB uses 1080p as the sensitivity reference. At 1440p it scales deltas by 4/3 and retains fractional motion. For a burst of buffered moves the helper integrates each delta and sends the latest absolute position before any button, wheel or key event. Single reports go through immediately. With the relative USB output, large deltas are split into bounded steps. No global mouse settings are changed. The bridge supports left, right, middle, side and extra buttons and accumulates both high-resolution wheel axes in units of 120.
+
+For an optional physical motion test, start with an idle static desktop, no active viewer, the absolute USB profile and a paired probe. The two commands below move the actual pointer. Neither sends clicks, wheel events or keys. Add --qhd to match a 1440p HDMI source.
 
 ```sh
 probe_mac live --seconds 6 --pointer-check --label mouse
@@ -50,7 +57,13 @@ run_board live
 run_board status
 ```
 
-In Moonlight add the address manually. Choose HEVC, 1080p, 60 FPS, SDR and enable video encryption. When the Mac shows the four digits, run `run_board pin` and enter them in the terminal. Choose **RM10 HDMI**. The eight-hour service limit is for this RAM test. To restore the original capture and stop the services use `run_board stop`. Reboot also clears the entire RAM overlay, including Direct Hybrid.
+In Moonlight add the address manually. Choose HEVC, the current HDMI size (1080p or 1440p), 60 FPS, SDR and enable video encryption. When the Mac shows the four digits, run `run_board pin` and enter them in the terminal. Choose **RM10 HDMI**. The eight-hour service limit is for this RAM test. To restore the original capture and stop the services use `run_board stop`. Reboot also clears the entire RAM overlay, including Direct Hybrid.
+
+## Optional QHD input
+
+With loop-out disconnected, run `run_board qhd` to prefer 2560×1440 at 59.95 Hz on the HDMI input. This triggers a brief HDMI hot-plug. It installs a separate runtime override for lt86102d with -Q and retains the original timing as a fallback. An independent rollback timer protects against SSH loss. Three stable 1080p60 or 1440p60 samples are required before cancelling the timer. A computer retaining a prior mode may need its display settings adjusted. Set the client to 1440p60 and check the actual decoder dimensions with `probe_mac live --qhd --seconds 11`. A lower resolution request never upscales the input. The native HDMI size in the HEVC headers determines the delivered resolution.
+
+Use `run_board edid-default` to restore the stock HDMI policy. This setting is independent of `run_board stop`. A reboot clears both overrides.
 
 ## Reproduce the comparison
 

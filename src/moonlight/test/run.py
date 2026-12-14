@@ -32,7 +32,14 @@ p.add_argument(
     action="store_true",
     help="Opt-in motion check between two central points on an idle desktop. No clicks.",
 )
+p.add_argument(
+    "--qhd",
+    action="store_true",
+    help="Request 2560x1440 and check actual VideoToolbox output",
+)
 args = p.parse_args()
+if args.qhd and "hy" in args.modes:
+    p.error("--qhd supports Moonlight video probes only")
 if args.pointer_timing and (args.pointer_check or args.modes != ["live"]):
     p.error("--pointer-timing requires a single live test without --pointer-check")
 if args.pointer_check and args.modes != ["live"]:
@@ -190,12 +197,25 @@ def pair():
         sig("LiFreePairingContext", None, V)(ctx)
 
 
+def surface():
+    size = L.decoded_width(), L.decoded_height()
+    expected = (2560, 1440) if args.qhd else (1920, 1080)
+    if size != expected:
+        raise RuntimeError(
+            "Pointer test requires matching HDMI and client", size, expected
+        )
+    return size
+
+
 def measure_pointer():
+    w, h = surface()
+    x, y = w // 2, h // 2
+    step = 48 if w == 2560 else 64
     short = c.c_short
     absolute = sig("LiSendMousePositionEvent", Int, short, short, short, short)
     delta = sig("LiSendMouseMoveEvent", Int, short, short)
     result = sig("pointer_result", c.c_uint64)
-    if absolute(928, 540, 1920, 1080):
+    if absolute(x - 32, y, w, h):
         raise RuntimeError("Cannot position cursor")
     time.sleep(0.45)
     L.pointer_watch()
@@ -209,9 +229,9 @@ def measure_pointer():
         right = i % 2 == 0
         L.pointer_arm()
         rc = (
-            absolute(992 if right else 928, 540, 1920, 1080)
+            absolute(x + 32 if right else x - 32, y, w, h)
             if i < 4
-            else delta(64 if right else -64, 0)
+            else delta(step if right else -step, 0)
         )
         if rc:
             raise RuntimeError("Mouse send failed")
@@ -248,7 +268,7 @@ def moon(seconds):
         "launch",
         pem,
         appid=app,
-        mode="1920x1080x60",
+        mode="2560x1440x60" if args.qhd else "1920x1080x60",
         additionalStates=1,
         sops=0,
         rikey=key.hex(),
@@ -267,8 +287,9 @@ def moon(seconds):
             int(info.findtext("ServerCodecModeSupport")),
             key,
             kid,
+            int(args.qhd),
         )
-        err = sig("connect_ml", Int, S, S, S, S, Int, S, U)(*params)
+        err = sig("connect_ml", Int, S, S, S, S, Int, S, U, Int)(*params)
         if err:
             raise RuntimeError("LiStartConnection", err)
         active = True
@@ -284,7 +305,8 @@ def moon(seconds):
                     "LiSendMousePositionEvent", Int, short, short, short, short
                 )
                 delta = sig("LiSendMouseMoveEvent", Int, short, short)
-                if abs_move(960, 540, 1920, 1080):
+                w, h = surface()
+                if abs_move(w // 2, h // 2, w, h):
                     raise RuntimeError("Absolute mouse send failed")
                 time.sleep(0.07)
                 for dx in (3, -3):
@@ -300,6 +322,10 @@ def moon(seconds):
         if active:
             n = L.stop_ml()
         request("cancel", pem)
+    pixels = L.decoded_width(), L.decoded_height()
+    print("Native decoded pixels %dx%d" % pixels, flush=True)
+    if args.qhd and pixels != (2560, 1440):
+        raise RuntimeError("QHD requested, actual HDMI/decoder size differs", pixels)
     if n < 5:
         raise RuntimeError("Not enough decoded HEVC frames")
 

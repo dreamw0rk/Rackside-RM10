@@ -1,5 +1,5 @@
 // One local connection per authenticated HDMI session. A broken connection
-// releases all buttons in the helper. No keyboard or raw KVMD messages.
+// releases held keys and buttons in the helper. No raw KVMD messages.
 use mooncrater::InputEvent;
 use std::{
     io::Write,
@@ -8,9 +8,15 @@ use std::{
 };
 
 const PATH: &str = "/run/rm10-moonlight/mouse/bridge.sock";
+// Standard PC keyboard evdev codes supported by KVMD, excluding power.
+fn keyboard(k: u32) -> bool {
+    matches!(k, 1..=83 | 86..=88 | 96..=100 | 102..=111 | 119 | 125..=126 | 183..=194)
+}
 fn packet(ev: InputEvent) -> Option<[u8; 9]> {
     use InputEvent::*;
     let (kind, fields) = match ev {
+        KeyDown { keycode: k } if keyboard(k) => (5, [k as i16, 1, 0, 0]),
+        KeyUp { keycode: k } if keyboard(k) => (5, [k as i16, 0, 0, 0]),
         MouseMoveAbsolute {
             x,
             y,
@@ -36,36 +42,46 @@ fn packet(ev: InputEvent) -> Option<[u8; 9]> {
     Some(out)
 }
 
-pub struct Mouse {
+pub struct Bridge {
+    ping: [u8; 9],
     stream: Option<UnixStream>,
     retry: Instant,
     next_ping: Instant,
 }
-impl Mouse {
-    pub fn new() -> Self {
+impl Bridge {
+    pub fn new(qhd: bool) -> Self {
         let now = Instant::now();
-        Self {
+        let mut s = Self {
+            ping: [0; 9],
             stream: None,
             retry: now,
             next_ping: now,
-        }
+        };
+        s.poll(qhd);
+        s
     }
     pub fn event(&mut self, ev: InputEvent) {
         if let Some(data) = packet(ev) {
             self.send(&data)
         }
     }
-    pub fn poll(&mut self) {
-        if Instant::now() >= self.next_ping {
-            self.send(&[0; 9])
+    pub fn poll(&mut self, qhd: bool) {
+        let (w, h): (i16, i16) = if qhd { (2560, 1440) } else { (1920, 1080) };
+        if self.ping[1..3] != w.to_be_bytes() || Instant::now() >= self.next_ping {
+            self.ping[1..3].copy_from_slice(&w.to_be_bytes());
+            self.ping[3..5].copy_from_slice(&h.to_be_bytes());
+            let ping = self.ping;
+            self.send(&ping)
         }
     }
     fn send(&mut self, data: &[u8]) {
         let now = Instant::now();
         if self.stream.is_none() && now >= self.retry {
             self.retry = now + Duration::from_millis(150);
-            if let Ok(sock) = UnixStream::connect(PATH) {
-                if sock.set_nonblocking(true).is_ok() {
+            if let Ok(mut sock) = UnixStream::connect(PATH) {
+                if sock.set_nonblocking(true).is_ok()
+                    && (data[0] == 0 || sock.write_all(&self.ping).is_ok())
+                {
                     self.stream = Some(sock)
                 }
             }
@@ -85,7 +101,18 @@ mod tests {
     #[test]
     fn restrict_forwarding() {
         use InputEvent::*;
-        assert!(packet(KeyDown { keycode: 16 }).is_none());
+        for keycode in [0, 84, 116, 142, 272, 65552, u32::MAX] {
+            assert!(packet(KeyDown { keycode }).is_none());
+            assert!(packet(KeyUp { keycode }).is_none());
+        }
+        assert_eq!(
+            packet(KeyDown { keycode: 16 }),
+            Some([5, 0, 16, 0, 1, 0, 0, 0, 0])
+        );
+        assert_eq!(
+            packet(KeyUp { keycode: 97 }),
+            Some([5, 0, 97, 0, 0, 0, 0, 0, 0])
+        );
         assert!(packet(MouseButtonUp { button: 5 }).is_none());
         assert!(
             packet(MouseMoveAbsolute {

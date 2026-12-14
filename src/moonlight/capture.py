@@ -30,7 +30,7 @@ src.write_text(
     // loss of demand, a killed source, or a stalled session.
     struct stat st;
     int active = 0;
-    if (w==1920 && h==1080 && stride==w &&
+    if (((w==1920 && h==1080) || (w==2560 && h==1440)) && stride==w &&
         !stat("/run/rm10-moonlight/state/hdmi.lease", &st)) {
         struct timespec rt;
         clock_gettime(CLOCK_REALTIME,&rt);

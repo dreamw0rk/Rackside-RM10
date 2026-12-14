@@ -14,7 +14,9 @@ static VTDecompressionSessionRef vt;
 static CMVideoFormatDescriptionRef fmt;
 static FILE *stats;
 static int synth;
-static atomic_int count, errors, ended;
+static atomic_int count, errors, ended, pixels_w, pixels_h;
+int decoded_width(void) { return pixels_w; }
+int decoded_height(void) { return pixels_h; }
 static uint64_t now(void) {
   return clock_gettime_nsec_np(CLOCK_MONOTONIC) / 1000;
 }
@@ -36,10 +38,10 @@ uint64_t pointer_result(void) {
 int pointer_background(void) { return background_hits; }
 static void detect_motion(CVImageBufferRef image, uint64_t at) {
   OSType type = CVPixelBufferGetPixelFormatType(image);
+  size_t w = CVPixelBufferGetWidth(image), h = CVPixelBufferGetHeight(image);
   if ((type != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange &&
        type != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) ||
-      CVPixelBufferGetWidth(image) != 1920 ||
-      CVPixelBufferGetHeight(image) != 1080)
+      !((w == 1920 && h == 1080) || (w == 2560 && h == 1440)))
     return;
   if (CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly))
     return;
@@ -48,7 +50,7 @@ static void detect_motion(CVImageBufferRef image, uint64_t at) {
   int delta[2] = {0};
   for (int k = 0; k < 2; k++) {
     for (int j = 0; j < 48; j++) {
-      const uint8_t *row = y + (524 + j) * stride + 912 + 64 * k;
+      const uint8_t *row = y + (h / 2 - 16 + j) * stride + (w / 2 - 48) + 64 * k;
       for (int x = 0; x < 48; x++) {
         if (abs((int)row[x] - previous[k][j][x]) > 30)
           delta[k]++;
@@ -72,6 +74,8 @@ static void output(void *ref, void *ctx, OSStatus s, VTDecodeInfoFlags flags,
                    CVImageBufferRef image, CMTime t, CMTime d) {
   if (!s && image) {
     *(uint64_t *)ctx = now();
+    pixels_w = (int)CVPixelBufferGetWidth(image);
+    pixels_h = (int)CVPixelBufferGetHeight(image);
     if (watch_enabled)
       detect_motion(image, *(uint64_t *)ctx);
   }
@@ -100,7 +104,7 @@ void recording(const char *file, int test) {
   reset_decoder();
   stats = fopen(file, "w");
   synth = test;
-  count = errors = ended = 0;
+  count = errors = ended = pixels_w = pixels_h = 0;
 }
 static int setup(int vf, int w, int h, int fps, void *p, int f) {
   fprintf(stderr, "format=%x %dx%d@%d\n", vf, w, h, fps);
@@ -253,7 +257,7 @@ static void logger(const char *fmt, ...) {
   va_end(ap);
 }
 int connect_ml(const char *ip, const char *app, const char *gfe,
-               const char *url, int modes, const char *key, uint32_t id) {
+               const char *url, int modes, const char *key, uint32_t id, int qhd) {
   SERVER_INFORMATION si;
   STREAM_CONFIGURATION sc;
   CONNECTION_LISTENER_CALLBACKS cb;
@@ -270,8 +274,8 @@ int connect_ml(const char *ip, const char *app, const char *gfe,
   si.serverInfoGfeVersion = gfe;
   si.rtspSessionUrl = url;
   si.serverCodecModeSupport = modes;
-  sc.width = 1920;
-  sc.height = 1080;
+  sc.width = qhd ? 2560 : 1920;
+  sc.height = qhd ? 1440 : 1080;
   sc.fps = 60;
   sc.bitrate = 20000;
   sc.packetSize = 1200;

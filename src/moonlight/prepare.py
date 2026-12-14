@@ -91,3 +91,35 @@ patch(
     "let _ = input_handler.handle_raw_input(event, feedback_tx.clone()).await;",
     "if authenticated_input { let _ = input_handler.handle_raw_input(event, feedback_tx.clone()).await; }",
 )
+
+# Moonlight Qt reads a DisplayMode child for each available resolution.
+patch(
+    "webserver/mod.rs",
+    "<SupportedDisplayMode></SupportedDisplayMode>",
+    "<SupportedDisplayMode>"
+    + "".join(
+        f"<DisplayMode><Width>{w}</Width><Height>{h}</Height>"
+        "<RefreshRate>60</RefreshRate></DisplayMode>"
+        for w, h in ((1920, 1080), (2560, 1440))
+    )
+    + "</SupportedDisplayMode>",
+)
+# Drop unsupported keys without printing any keyboard data.
+inputs = "session/stream/control/input/"
+patch(
+    inputs + "keyboard.rs",
+    'ok_or_else(|| tracing::warn!("Unknown keycode: {}", buffer[5]))',
+    "ok_or(())",
+)
+for action in ("Pressing", "Releasing"):
+    patch(
+        inputs + "mod.rs",
+        'tracing::trace!("' + action + ' key: {key:?} (keycode: {keycode})");',
+        "",
+    )
+patch(
+    inputs + "keyboard.rs",
+    "Key::NonUsBackslash => Some(86),",
+    "Key::NonUsBackslash => Some(86),\nKey::SysRq | Key::Print => Some(99),\n"
+    + "".join(f"Key::F{i} => Some({i + 170}),\n" for i in range(13, 25)),
+)
