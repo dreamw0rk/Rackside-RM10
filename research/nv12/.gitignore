@@ -1,0 +1,8 @@
+# Never publish captures with the diagnostic code.
+*.dat
+*.nv12
+*.h264
+*.png
+compare.html
+capture.json
+metrics.json

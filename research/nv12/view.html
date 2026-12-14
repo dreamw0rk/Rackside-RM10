@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>RM10 · NV12 и Direct H.264</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101417;color:#f3f5f5;font:15px/1.45 system-ui,sans-serif}main{max-width:1660px;margin:auto;padding:20px clamp(14px,3vw,54px) 40px}
+header,.line,.bar,nav,.parts{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header,.line{justify-content:space-between}h1{font-size:clamp(21px,2.1vw,31px);font-weight:570;letter-spacing:-.04em;margin:2px 0}
+p{margin:3px 0;color:#aab8be}small,.tag{font:12px ui-monospace,monospace;letter-spacing:.04em;color:#9fafb6}.tag{color:#81ddc8}nav{margin:20px 0 12px;justify-content:space-between}
+.bar{gap:3px;padding:3px;border-radius:9px;border:1px solid #343c43;background:#191f23}
+button{font:inherit;color:#c0cbd0;background:transparent;padding:6px 12px;border:0;cursor:pointer;border-radius:6px;font-size:14px}button[aria-pressed=true]{background:#d9ede8;color:#12241e;font-weight:600}button:hover{box-shadow:inset 0 0 0 1px #859ca2}button:focus-visible,input:focus-visible{outline:2px solid #76e4c8}
+#stage{position:relative;overflow:hidden;border-radius:8px;background:#252c31;height:clamp(280px,55vh,900px)}
+canvas{width:100%;height:100%;display:block;touch-action:none;cursor:grab}canvas:active{cursor:grabbing}
+#blade{position:absolute;top:0;bottom:0;width:3px;background:#31e9bf;box-shadow:0 0 0 1px #0d3439a0;transform:translateX(-50%);pointer-events:none}
+#blade:before{content:"‹  ›";position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);background:#39ecc4;color:#0b2a2e;font:bold 23px/37px system-ui;width:37px;text-align:center;border-radius:50%;box-shadow:0 2px 14px #0005}
+.line{margin-top:10px;flex-wrap:nowrap;font-size:13px}input{accent-color:#70e7c7;min-width:50px;flex:1;cursor:ew-resize}b{font-weight:600}#left{color:#7ce6c8}#right{color:#ffc58b}#guide{font-size:13px}
+.parts{display:grid;grid-template-columns:repeat(4,1fr);margin:22px 0 15px;border-top:1px solid #394247;padding-top:14px;gap:12px;color:#bec9ce}
+.parts strong{display:block;color:#fff;font-weight:550;font-size:22px;font-variant-numeric:tabular-nums;margin-bottom:2px}
+details{font-size:14px;color:#b5c2c8}summary{cursor:pointer;color:#e0e8e9}details p{max-width:1050px;margin:8px 0}#stat{font-size:13px}
+@media(max-width:800px){.parts{grid-template-columns:1fr 1fr}button{font-size:13px;padding:6px 9px}#stage{height:44vh}.parts strong{font-size:19px}nav{margin-top:12px}}
+</style>
+<main>
+<header><div><span class="tag">RM10 &nbsp; / &nbsp; СРАВНЕНИЕ КАДРОВ</span><h1>NV12 и Direct H.264</h1></div><div id="spec"></div></header>
+<nav><div class="bar" id="time"></div>
+<div class="bar" id="mode"><button value="source">NV12</button><button value="split">Разделить</button><button value="direct">H.264</button></div>
+<div class="bar" id="zoom"><button value="0">Весь кадр</button><button value="1">1:1</button><button value="2">2×</button><button value="4">4×</button><button value="8">8×</button></div></nav>
+<div id="stage"><canvas aria-label="Сравнение исходного и декодированного кадра"></canvas><div id="blade"></div></div>
+<div class="line"><b id="left">NV12</b><input id="slider" type="range" min="0" max="1000" value="500" aria-label="Доля исходного изображения"><b id="right">Direct H.264</b></div>
+<p id="guide">Перетащи разделитель или сам кадр. Двойной щелчок увеличивает выбранную область. Зажми пробел для показа исходника.</p>
+<div class="parts"><div><strong id="psnr"></strong>PSNR по яркости</div><div><strong id="avg"></strong>Средняя ошибка на границах</div><div><strong id="edge"></strong>Ошибка ≥ 5 на границах</div><div><strong id="full"></strong>Ошибка ≥ 5 по всему кадру</div></div>
+<details><summary>Что измерено</summary>
+<p>Слева показан кадр NV12 из uStreamer до кодирования, справа — тот же кадр из потока Direct после декодирования H.264. Совпадают размер и обе временные метки захвата. Влияние масштабирования браузера, передачи по сети и потерь цвета до NV12 в измерение не входит.</p>
+<p>Сравнение выполняется по исходным 8-битным отсчётам яркости Y. Ошибка — модуль разницы от 0 до 255. Границы включают обе стороны перепада яркости от 32 между соседними пикселями по горизонтали или вертикали. Эти точки могут принадлежать буквам, значкам и другим деталям. Порог 5 выбран для сравнения и не обозначает порог видимости.</p>
+<p id="extra"></p><p>При 1:1 один пиксель кадра занимает один пиксель буфера браузера с учётом плотности экрана. В режимах 2×, 4× и 8× сглаживание отключено. В режиме «Весь кадр» применяется подгонка под окно.</p>
+</details>
+</main>
+<script>
+const data=__CAPTURE_DATA__;
+const by=id=>document.getElementById(id), c=document.querySelector('canvas'),ctx=c.getContext('2d',{alpha:false});
+const w=data.width,h=data.height,frames=data.frames;
+let idx=frames.length-1, mode='split', zoom=2, cut=.5, x=w*.5,y=h*.5,drag=null,space=false;
+const fmt=(n,k=2)=>n.toLocaleString('ru-RU',{minimumFractionDigits:k,maximumFractionDigits:k});
+const imgs=data.png.map(src=>{const img=new Image();img.src=src;return img});
+let ready=false;
+by('spec').textContent=w+' × '+h+'  ·  '+data.packet_count+' кадр.  ·  '+data.preview_matrix.toUpperCase()+'  ·  4:2:0';
+frames.forEach((f,i)=>{let b=document.createElement('button');b.value=i;b.textContent=f.type+' · '+f.time_ms+' мс';by('time').append(b)});
+function group(name,value){for(const b of by(name).children)b.setAttribute('aria-pressed',String(b.value===String(value)))}
+function scale(){return zoom||Math.min(c.width/w,c.height/h)}
+function clamp(v,m){return Math.max(0,Math.min(v,m))}
+function draw(){
+ if(!ready)return;
+ const z=scale(),W=Math.round(w*z),H=Math.round(h*z);
+ const lx=c.width/(2*z),ly=c.height/(2*z);
+ if(zoom){x=lx>=w/2?w/2:lx+clamp(x-lx,w-2*lx);y=ly>=h/2?h/2:ly+clamp(y-ly,h-2*ly)}
+ const dx=Math.round((c.width-W)/2+(zoom?(w/2-x)*z:0)),dy=Math.round((c.height-H)/2+(zoom?(h/2-y)*z:0));
+ ctx.imageSmoothingEnabled=!zoom;ctx.fillStyle='#23292d';ctx.fillRect(0,0,c.width,c.height);
+ const f=frames[idx],m=space?'source':mode;
+ const image=key=>ctx.drawImage(imgs[f[key]],dx,dy,W,H);
+ image(m==='source'?'src':'dec');
+ if(m==='split'){ctx.save();ctx.beginPath();ctx.rect(0,0,Math.round(c.width*cut),c.height);ctx.clip();image('src');ctx.restore()}
+ by('blade').style.left=cut*100+'%';by('blade').hidden=m!=='split';by('slider').value=Math.round(cut*1000);
+ group('mode',m);group('time',idx);group('zoom',zoom);
+ by('psnr').textContent=(f.Y.psnr_db===null?'∞':fmt(f.Y.psnr_db))+' дБ';
+ by('avg').textContent=f.edges?fmt(f.edges.mae)+' / 255':'—';
+ by('edge').textContent=f.edges?fmt(f.edges.abs_ge_5_pct,1)+'%':'—';
+ by('full').textContent=fmt(f.Y.abs_ge_5_pct,1)+'%';
+ by('extra').textContent='Оба изображения переведены в RGB одинаково ('+data.preview_matrix.toUpperCase()+', ограниченный диапазон). Размер кадра NV12 — '+(w*h*1.5).toLocaleString('ru-RU')+' байт. Размер выбранного кадра H.264 — '+f.access_unit_bytes.toLocaleString('ru-RU')+' байт.'+(f.type==='P'?' Для его декодирования требуются предыдущие кадры.':'');
+}
+function resize(){const box=c.getBoundingClientRect();c.width=Math.round(box.width*devicePixelRatio);c.height=Math.round(box.height*devicePixelRatio);draw()}
+new ResizeObserver(resize).observe(c);window.addEventListener('resize',resize);
+for(const id of ['time','mode','zoom'])by(id).addEventListener('click',e=>{
+ if(e.target.tagName!=='BUTTON')return;
+ if(id==='time')idx=Number(e.target.value);else if(id==='mode')mode=e.target.value;else zoom=Number(e.target.value);draw()
+});
+by('slider').oninput=e=>{mode='split';cut=e.target.value/1000;draw()};
+c.onpointerdown=e=>{const b=c.getBoundingClientRect();drag={split:mode==='split'&&Math.abs(e.clientX-b.left-b.width*cut)<24,x:e.clientX,y:e.clientY,cx:x,cy:y};c.setPointerCapture(e.pointerId)};
+c.onpointermove=e=>{const b=c.getBoundingClientRect();c.style.cursor=mode==='split'&&Math.abs(e.clientX-b.left-b.width*cut)<24?'ew-resize':drag?'grabbing':'grab';if(!drag)return;
+ if(drag.split)cut=clamp((e.clientX-b.left)/b.width,1);else if(zoom){x=drag.cx-(e.clientX-drag.x)*devicePixelRatio/zoom;y=drag.cy-(e.clientY-drag.y)*devicePixelRatio/zoom}draw()};
+c.onpointerup=c.onpointercancel=c.onlostpointercapture=()=>{drag=null};
+c.ondblclick=e=>{const b=c.getBoundingClientRect();x=(zoom?x:w/2)+(e.clientX-b.left-b.width/2)*devicePixelRatio/scale();y=(zoom?y:h/2)+(e.clientY-b.top-b.height/2)*devicePixelRatio/scale();zoom=zoom>=8?1:zoom?zoom*2:2;draw()};
+window.onkeydown=e=>{if(e.code==='Space'&&e.target.tagName!=='BUTTON'){e.preventDefault();space=true;draw()}};
+window.onkeyup=e=>{if(e.code==='Space'){space=false;draw()}};window.onblur=()=>{space=false;draw()};
+Promise.all(imgs.map(i=>i.decode())).then(()=>{ready=true;resize()}).catch(()=>by('guide').textContent='Не удалось декодировать изображение.');
+</script>
+</html>
