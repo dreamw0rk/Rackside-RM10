@@ -29,7 +29,9 @@ def video(hybrid):
     enc = (
         bind("hy_create", V, Int, Int)(w, h)
         if hybrid
-        else bind("ve_create", V, Int, Int, Int, Int, Int)(w, h, 265, 20000, 0)
+        else bind("ve_create", V, Int, Int, Int, Int, Int)(
+            w, h, 265, int(os.environ.get("RM10_KBPS", "20000")), 0
+        )
     )
     if not enc:
         raise RuntimeError("No MPP")
@@ -63,6 +65,12 @@ def video(hybrid):
             (x >> 2) + 90 for x in rng.randbytes(400)
         )
     scene = bytes(panel)
+    if qhd:
+        from pathlib import Path
+
+        scene = Path("qhd.nv12").read_bytes()
+        if len(scene) != 1200 * 780 * 3 // 2:
+            raise ValueError("Bad QHD panel")
     draw = c.CDLL("./draw.so").draw
     draw.argtypes = V, V, Int, Int
     draw.restype = None

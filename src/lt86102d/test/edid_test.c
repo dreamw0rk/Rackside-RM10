@@ -91,6 +91,20 @@ int main(int argc, char **argv)
 			    memcmp(normal, again, 256))
 				{ puts("QHD escaped headless mode"); fails++; }
 		}
+		for (int mac = 0; mac < 2; ++mac) {
+			aspect_mode = mac ? 'M' : 'W';
+			const uint8_t *p = out + 54;
+			if (build_rx_edid(cap, true, NULL, out, NULL) ||
+			    !block_sum_ok(out) || !block_sum_ok(out + 128) ||
+			    dtd_hactive(p) != (mac ? 2304 : 1920) || dtd_vactive(p) != (mac ? 1440 : 1200) ||
+			    dtd_khz(p) != (mac ? 218750 : 154000) || p[3] != 160 || p[6] != (mac ? 41 : 35) ||
+			    p[10] != 0x36 || memcmp(out + 72, cap + 72, 54) ||
+			    build_rx_edid(out, true, NULL, again, NULL) || memcmp(out, again, 256))
+				{ puts("bad 16:10 descriptor"); fails++; }
+			if (build_rx_edid(cap, true, mon, again, NULL) || memcmp(normal, again, 256))
+				{ puts("16:10 overrode a monitor"); fails++; }
+		}
+		aspect_mode = 0;
 		offer_qhd = prefer_qhd = false;
 	}
 	if (build_rx_edid(cap, false, NULL, out, NULL)) { puts("1080p build failed"); fails++; }

@@ -34,9 +34,15 @@ void ve_free(Encoder *v) {
     fprintf(stderr,"MPP failed: %s (%d)\n",#call,err); goto fail; } } while(0)
 #define SET(key, value) TRY(mpp_enc_cfg_set_s32(v->cfg,key,value))
 
+// Only the Moonlight capture variant opts into higher HEVC rates.
+#ifndef VE_HEVC_MAX_KBPS
+#define VE_HEVC_MAX_KBPS 20000
+#endif
+
 Encoder *ve_create(int w, int h, int codec, int kbps, int gop) {
     if (w < 128 || w > 3840 || h < 128 || h > 2160 || w%16 || h%2 ||
-        (codec!=264 && codec!=265) || kbps<25 || kbps>20000 || gop<0 || gop>600) return NULL;
+        (codec!=264 && codec!=265) || kbps<25 ||
+        kbps>(codec==265 ? VE_HEVC_MAX_KBPS : 20000) || gop<0 || gop>600) return NULL;
     Encoder *v = calloc(1,sizeof(*v));
     if (!v) return NULL;
     v->w=w; v->h=h;

@@ -52,6 +52,8 @@ is watching. `-v` logs debug messages; `-l <ms>` sets how long the hot-plug line
 
 The experimental `-q` option adds a 2560×1440 detailed timing to the CTA extension only with no monitor on loop-out and room for the descriptor. It leaves the preferred timing unchanged. The calculation uses [CVT reduced blanking](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/drm_modes.c#L725-L772) at 241.50 MHz, 2720×1481 total, about 59.95 Hz. The normal service omits the flag. The fixture test checks checksums, preferred timing, duplicate prevention and the existing 1080p and monitor policies. The optional -Q flag makes QHD preferred on a headless input, moving the original preferred timing to the free CTA slot and keeping the 1080p fallback. With a loop-out monitor both flags leave the normal monitor policy intact. The [Moonlight RAM deployment](../moonlight/README.md#optional-qhd-input) verified native 2560×1440 NV12 capture at 59.95 Hz on RM10. Starting the daemon on hardware can trigger a hot-plug event.
 
+The headless `-M` and `-W` flags select 16:10 preferred modes with reduced blanking. RM10 measured 2304×1440 at 59.94 Hz (218.75 MHz) and 1920×1200 at 59.95 Hz (154 MHz). The same 1080p fallback and loop-out rules apply. The EDID controls signal timing only. A host or remote desktop may keep a smaller viewport.
+
 ## Not covered yet
 
 - The vendor program could copy monitor-name descriptors from `/etc/kvmd/user/edid.txt` when both

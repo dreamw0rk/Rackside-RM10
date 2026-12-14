@@ -4,10 +4,10 @@ This video, keyboard and mouse prototype pairs one Mac with a RAM-only service o
 
 ## Data path
 
-* The modified uStreamer worker feeds NV12 DMA buffers directly to the existing Rockchip MPP encoder at 1920×1080 or 2560×1440, 60 Hz, HEVC Main 8-bit SDR 4:2:0. The VBR target is 20 Mbit/s, independent of the bitrate selected in the client.
-* A short-lived lease in /run switches the shared worker to continuous HEVC. A separate service holds a stream subscription through the local KVMD Unix socket while the authenticated live session holds its local connection. That service runs in a private network namespace with an empty capability bounding set. On disconnect the lease expires within 750 ms, the next Hybrid frame is an independent NV12 update, and KVMD can stop idle capture. Simultaneous Direct Hybrid viewers also receive HEVC while Moonlight is active.
+* The modified uStreamer worker feeds NV12 DMA buffers directly to the existing Rockchip MPP encoder at 1920×1080, 1920×1200, 2304×1440 or 2560×1440, 60 Hz, HEVC Main 8-bit SDR 4:2:0. The Moonlight client selects the VBR target from 1 to 60 Mbit/s. An unspecified rate falls back to 20 Mbit/s. Hardware rate control determines the actual payload. Direct Hybrid retains its 20 Mbit/s setting outside a Moonlight session.
+* A short-lived lease in /run switches the shared worker to continuous HEVC. The source atomically publishes a little-endian 32-bit target in kbit/s. The capture worker checks the new inode before using it. On authenticated resume, the patched transport reopens the media streams to accept the new RTSP parameters and refresh input geometry. A separate service holds a stream subscription through the local KVMD Unix socket while the authenticated live session holds its local connection. That service runs in a private network namespace with an empty capability bounding set. On disconnect the lease expires within 750 ms, the next Hybrid frame is an independent NV12 update, and KVMD can stop idle capture. Simultaneous Direct Hybrid viewers also receive HEVC while Moonlight is active.
 * The transport runs as kvmd. It accepts already encoded Annex B access units through [Mooncrater 0.1.0](https://docs.rs/mooncrater/0.1.0/mooncrater/) ProtocolServer. No compositor or intermediate RGBA conversion. The frame channel drops stale references and requests IDR recovery under backpressure. An Opus silence track keeps audio negotiation alive. Gamepad and sound forwarding remain unsupported.
-* The transport is bound to the SSH destination. The peer must match the SSH source IP. The pinned build restricts TCP and stream peers, disables network PIN entry and discovery, requests encrypted video and requires HEVC 1080p60 or 1440p60 before starting the source. Pairing is separate from Rackside web authentication. PINs go over the pinned SSH connection. The synthetic comparison listener only runs in bench mode.
+* The transport is bound to the SSH destination. The peer must match the SSH source IP. The pinned build restricts TCP and stream peers, disables network PIN entry and discovery, requests encrypted video and requires HEVC 1080p60, 1200p60 or 1440p60 before starting the source. Pairing is separate from Rackside web authentication. PINs go over the pinned SSH connection. The synthetic comparison listener only runs in bench mode.
 * This is a prototype with no security audit. The trusted computer's IP must remain stable. Use the Mac's local connection to the board, with no SSH proxy or forwarding. Session credentials on the board are ephemeral under /run. The client and benchmark credentials in build/private must stay local.
 
 ## Keyboard and mouse
@@ -57,11 +57,15 @@ run_board live
 run_board status
 ```
 
-In Moonlight add the address manually. Choose HEVC, the current HDMI size (1080p or 1440p), 60 FPS, SDR and enable video encryption. When the Mac shows the four digits, run `run_board pin` and enter them in the terminal. Choose **RM10 HDMI**. The eight-hour service limit is for this RAM test. To restore the original capture and stop the services use `run_board stop`. Reboot also clears the entire RAM overlay, including Direct Hybrid.
+In Moonlight add the address manually. Choose HEVC, the current HDMI size, 60 FPS, SDR and enable video encryption. When the Mac shows the four digits, run `run_board pin` and enter them in the terminal. Choose **RM10 HDMI**. The eight-hour service limit is for this RAM test. To restore the original capture and stop the services use `run_board stop`. Reboot also clears the entire RAM overlay, including Direct Hybrid.
 
 ## Optional QHD input
 
 With loop-out disconnected, run `run_board qhd` to prefer 2560×1440 at 59.95 Hz on the HDMI input. This triggers a brief HDMI hot-plug. It installs a separate runtime override for lt86102d with -Q and retains the original timing as a fallback. An independent rollback timer protects against SSH loss. Three stable 1080p60 or 1440p60 samples are required before cancelling the timer. A computer retaining a prior mode may need its display settings adjusted. Set the client to 1440p60 and check the actual decoder dimensions with `probe_mac live --qhd --seconds 11`. A lower resolution request never upscales the input. The native HDMI size in the HEVC headers determines the delivered resolution.
+
+For 16:10 use `run_board mac` (2304×1440) or `run_board wuxga` (1920×1200). These profiles require three stable timings at the selected size and ~60 Hz. On failure the previous override is restored. Check the decoded geometry with `probe_mac live --mac 2304 --mbps 60 --seconds 9` or substitute 1920. To check the encoder lease after an actual /resume, run `probe_mac live --mac 2304 --resume-from 20 --mbps 60 --seconds 5` on an idle paired host. The client checks the rate over pinned SSH in both legs.
+
+**Check the entire desktop too.** Correct EDID, V4L2 and HEVC dimensions do not guarantee a resized desktop. The tested source produced flat grey padding around a 1920×1080 area even with a valid 2304×1440 signal. A separate uStreamer JPEG preview showed the same issue. Resize the desktop at the HDMI source, reconnect a nested desktop session if applicable, or restore the previous mode. The bridge never crops or stretches the HDMI frame.
 
 Use `run_board edid-default` to restore the stock HDMI policy. This setting is independent of `run_board stop`. A reboot clears both overrides.
 
@@ -74,6 +78,8 @@ Stop the live deployment before bench mode. The fixture generates an artificial 
 ```sh
 test/build-probe.sh
 test/identity.sh
+# Bench upload includes a QHD fixture. Requires NumPy and Pillow.
+python3 -B test/panel.py
 run_board bench
 probe_mac() {
     python3 -B test/run.py "$HOST" --identity "$ID" --known-hosts "$PINNED" "$@"
@@ -89,6 +95,33 @@ python3 -B test/report.py build/dma-*.client --live build/camera-0-live.client b
 ```
 
 The 30-minute benchmark fixture uses a private random bearer token and a certificate trusted by the probe. Request a new test identity after the two-day certificate expires. The live probe stores only numeric timing, frame and size metadata. For synthetic frames only, a short suffix and byte count let the analyzer match access units across RTP padding and WebSocket delivery. It excludes three seconds of startup and 200 ms at the end, rejects ambiguous matches and estimates clock offset from the five lowest round trips out of 36 before and after each run. A midpoint estimate assumes symmetric routes. Clock bias and network jitter affect absolute latency. The endpoints are the start of frame processing and completion of hardware decode. Results do not include drawing the synthetic input, HDMI scan-out or display refresh.
+
+## QHD rate and quality test
+
+Use the bench setup above, including pairing. The default font for `test/panel.py` is Arial on macOS. Pass `--font PATH` on another system and keep the generated panel identical on host and board. The following example uses the synthetic server exclusively. FFmpeg with HEVC decoding and NumPy are required for scoring.
+
+```sh
+i=0
+for rate in 20 40 60 40 60 20 60 20 40; do
+    i=$((i+1))
+    probe_mac ml --qhd --mbps "$rate" --seconds 12 --label "vbr$i-$rate" --synthetic-quality
+done
+python3 -B test/rates.py build/vbr[1-9]-*-0-ml.client
+run_board stop
+run_board live
+```
+
+Use a fresh label prefix on subsequent runs. Check receiver logs for failures and incomplete runs before scoring. The scorer rejects ambiguous mappings. Rerun failed trials with new names and pass only the accepted files. The default samples 48 common indices. To score every shared frame, pass their count as `--count N`. The captured HEVC and exported reference and example panels are synthetic only. Live trials keep numeric data only.
+
+The December 14 RM10 test included three completed trials per rate. Trial 6 (20) had ambiguous matches and trial 7 (60) had decryption errors. Trials 11 and 10 respectively replaced them. We matched 4,117 timing samples and scored 282 common frame numbers per trial. PSNR uses pooled squared luma error on a 744×780 scrolling text region, with peak 255. SSIM uses non-overlapping 8×8 blocks. Timing covers feeding MPP through completion of VideoToolbox decode.
+
+| Target Mbit/s | HEVC payload Mbit/s | FPS | Median ms | p95 ms | Text PSNR-Y dB | Text SSIM |
+|---:|---:|---:|---:|---:|---:|---:|
+| 20 | 19.11 | 57.19 | 27.81 | 70.32 | 34.91 | 0.98214 |
+| 40 | 28.76 | 56.17 | 32.77 | 78.08 | 49.19 | 0.99944 |
+| 60 | 29.31 | 56.07 | 32.61 | 78.23 | 53.61 | 0.99980 |
+
+The tested VBR scene did not sustain 40 or 60 Mbit/s. Payload excludes audio, packet overhead and FEC. Separate live QHD tests verified both higher targets in MPP and native decoded frame sizes.
 
 ## Upstream notices
 

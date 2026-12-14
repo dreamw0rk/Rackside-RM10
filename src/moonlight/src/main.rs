@@ -16,12 +16,14 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
+// Local header mode index, shared with source.py.
+const SIZES: [(u32, u32); 4] = [(1920, 1080), (2560, 1440), (2304, 1440), (1920, 1200)];
 fn now_us() -> u64 {
     let mut ts = libc::timespec {
         tv_sec: 0,
@@ -36,7 +38,7 @@ fn now_us() -> u64 {
 }
 struct Media {
     child: Child,
-    qhd: Arc<AtomicBool>,
+    mode: Arc<AtomicU8>,
     stop: Arc<AtomicBool>,
     video: JoinHandle<()>,
     audio: JoinHandle<()>,
@@ -59,7 +61,7 @@ fn forward(
     tx: Sender<EncodedFrame>,
     commands: Receiver<EncoderControl>,
     stop: Arc<AtomicBool>,
-    qhd: Arc<AtomicBool>,
+    mode: Arc<AtomicU8>,
 ) -> io::Result<()> {
     let mut index = 0;
     let mut wait_key = true;
@@ -88,7 +90,11 @@ fn forward(
             requested = true;
         }
         if !wait_key {
-            qhd.store(h[12] & 2 != 0, Ordering::Relaxed);
+            let geometry = h[12] >> 1;
+            if geometry as usize >= SIZES.len() {
+                return Err(io::Error::other("invalid source geometry"));
+            }
+            mode.store(geometry, Ordering::Relaxed);
             let frame = EncodedFrame {
                 data,
                 is_key_frame: key,
@@ -108,10 +114,36 @@ fn forward(
     }
     Ok(())
 }
-fn spawn_media(server: &ProtocolServer, channels: usize, requested_qhd: bool) -> io::Result<Media> {
+fn target_kbps(bps: usize) -> usize {
+    match bps / 1000 {
+        0 => 20000,
+        kbps => kbps.clamp(1000, 60000),
+    }
+}
+#[cfg(test)]
+#[test]
+fn negotiated_rate() {
+    for (bps, kbps) in [
+        (0, 20000),
+        (500000, 1000),
+        (20000000, 20000),
+        (40000000, 40000),
+        (60000000, 60000),
+        (90000000, 60000),
+    ] {
+        assert_eq!(target_kbps(bps), kbps);
+    }
+}
+fn spawn_media(
+    server: &ProtocolServer,
+    channels: usize,
+    requested_mode: u8,
+    kbps: usize,
+) -> io::Result<Media> {
     let mut child = Command::new("/usr/bin/python3")
         .args(["-I", "-B", "/run/rm10-moonlight/source.py"])
-        .env("RM10_QHD", if requested_qhd { "1" } else { "0" })
+        .env("RM10_KBPS", kbps.to_string())
+        .env("RM10_QHD", if requested_mode == 1 { "1" } else { "0" })
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
@@ -123,8 +155,8 @@ fn spawn_media(server: &ProtocolServer, channels: usize, requested_qhd: bool) ->
         server.video_frame_sender(),
         server.encoder_control_receiver(),
     );
-    let qhd = Arc::new(AtomicBool::new(requested_qhd));
-    let native = qhd.clone();
+    let mode = Arc::new(AtomicU8::new(requested_mode));
+    let native = mode.clone();
     let video = thread::spawn(move || {
         let r = forward(pipe, control, tx, cmd, st.clone(), native);
         if !st.load(Ordering::Acquire) {
@@ -148,7 +180,7 @@ fn spawn_media(server: &ProtocolServer, channels: usize, requested_qhd: bool) ->
         }
     });
     Ok(Media {
-        qhd,
+        mode,
         child,
         stop,
         video,
@@ -185,7 +217,7 @@ fn main() {
     let mut bridge: Option<input::Bridge> = None;
     let live = env::var("RM10_SOURCE").as_deref() == Ok("hdmi");
     let mut pair = None;
-    eprintln!("RM10 listening, HEVC Main 1080p60/1440p60, keyboard + mouse in HDMI mode");
+    eprintln!("RM10 listening, HEVC Main 1080p60/1200p60/1440p60, keyboard + mouse in HDMI mode");
     loop {
         if let Ok(id) = prx.try_recv() {
             pair = Some((id, Instant::now()));
@@ -208,7 +240,7 @@ fn main() {
             drop(media.take());
         }
         if let (Some(hid), Some(m)) = (bridge.as_mut(), media.as_ref()) {
-            hid.poll(m.qhd.load(Ordering::Relaxed));
+            hid.poll(SIZES[m.mode.load(Ordering::Relaxed) as usize]);
         }
         // Wake immediately for input. Give teardown priority over queued motion.
         let next = crossbeam_channel::select_biased! {
@@ -230,25 +262,33 @@ fn main() {
                     v.video_format, v.width, v.height, v.fps, v.encrypt_video
                 );
                 if v.video_format == VideoFormat::Hevc
-                    && matches!(
-                        (v.width, v.height, v.fps),
-                        (1920, 1080, 60) | (2560, 1440, 60)
-                    )
+                    && v.fps == 60
+                    && SIZES.contains(&(v.width, v.height))
                     && v.chroma_sampling_type == VideoChromaSampling::Yuv420
                     && v.dynamic_range == VideoDynamicRange::Sdr
                     && v.encrypt_video
                 {
-                    match spawn_media(&srv, a.audio_config.channels as usize, v.width == 2560) {
+                    let kbps = target_kbps(v.bitrate);
+                    eprintln!("HEVC target {kbps} kbps");
+                    match spawn_media(
+                        &srv,
+                        a.audio_config.channels as usize,
+                        SIZES
+                            .iter()
+                            .position(|size| *size == (v.width, v.height))
+                            .unwrap() as u8,
+                        kbps,
+                    ) {
                         Ok(m) => {
                             media = Some(m);
                             if live {
-                                bridge = Some(input::Bridge::new(v.width == 2560));
+                                bridge = Some(input::Bridge::new((v.width, v.height)));
                             }
                         }
                         Err(e) => eprintln!("Cannot start source: {e}"),
                     }
                 } else {
-                    eprintln!("Choose HEVC SDR 1080p60 or 1440p60 with encryption enabled")
+                    eprintln!("Choose HEVC SDR 1080p60, 1200p60 or 1440p60 with encryption enabled")
                 }
             }
             Ok(SessionEvent::Stopped) => {

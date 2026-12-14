@@ -11,7 +11,7 @@ def desc(xs):
     return [round(st.median(xs), 2), round(s[int(len(s) * 0.95)], 2)]
 
 
-def process(f, pool=None):
+def process(f, pool=None, indices=None):
     C = [r.split() for r in f.read_text().splitlines()]
     D = [r.split() for r in f.with_suffix(".server").read_text().splitlines()]
     before, after = json.loads(f.with_suffix(".clock").read_text())
@@ -35,6 +35,7 @@ def process(f, pool=None):
     window = [r for r in D if left <= int(r[1]) < right]
     frames = [r for r in C if left <= shift(int(r[3])) < right]
     matches = []
+    client_order = {r[0]: i for i, r in enumerate(C)} if indices is not None else {}
     bad = 0
     for j, recv, decode, done, host, n, mark in frames:
         recv, decode, done = map(int, (recv, decode, done))
@@ -47,6 +48,10 @@ def process(f, pool=None):
             bad += 1
             continue
         start, end, seq, length = ok[0]
+        if indices is not None:
+            if seq in indices:
+                raise ValueError("Duplicate sequence")
+            indices[seq] = client_order[j]
         matches.append(
             (
                 (end - start) / 1e3,

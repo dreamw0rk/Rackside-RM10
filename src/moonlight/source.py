@@ -7,7 +7,21 @@ import time
 from pathlib import Path
 
 
+SIZES = ((1920, 1080), (2560, 1440), (2304, 1440), (1920, 1200))
+
+
+def publish_lease(path, kbps):
+    if not 1000 <= kbps <= 60000:
+        raise ValueError("invalid HEVC rate")
+    import tempfile
+
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+        out.write(struct.pack("<I", kbps))
+    os.replace(out.name, path)
+
+
 def frames():
+    publish_lease(Path("hdmi.lease"), int(os.environ.get("RM10_KBPS", "20000")))
     # uStreamer can be restarted independently on a video mode change.
     while True:
         try:
@@ -49,11 +63,7 @@ def read_sink():
             if native != size:
                 size, serial, request = native, None, True
                 print("Native HDMI %dx%d" % size, file=sys.stderr)
-            if (
-                len(data) < 7
-                or data[5] != 72
-                or size not in ((1920, 1080), (2560, 1440))
-            ):
+            if len(data) < 7 or data[5] != 72 or size not in SIZES:
                 request = True
                 continue
             seq, dma = struct.unpack_from("<IB", data)
@@ -69,7 +79,7 @@ def read_sink():
             yield (
                 data[6:],
                 int(f["encode_begin_ts"] * 1e6),
-                int(f["key"]) | (2 if size[0] == 2560 else 0),
+                int(f["key"]) | (SIZES.index(size) << 1),
                 dma,
             )
 
@@ -83,7 +93,7 @@ if __name__ == "__main__":
         source = pattern.video(False)
     else:
         source = frames()
-    # Local header flags: bit 0 IDR, bit 1 native QHD (for pointer scaling).
+    # Local header flags: bit 0 IDR, bits 1-2 native mode (for pointer scaling).
     try:
         for i, (au, stamp, flags, dma) in enumerate(source):
             sys.stdout.buffer.write(struct.pack("<IQB", len(au), stamp, flags))

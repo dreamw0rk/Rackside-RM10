@@ -69,7 +69,7 @@ class Hid:
     def handle(self, kind, x, y, w, h):
         if (
             kind == 0
-            and (x, y) in ((1920, 1080), (2560, 1440))
+            and (x, y) in ((1920, 1080), (2560, 1440), (2304, 1440), (1920, 1200))
             and self.last != (x - 1, y - 1)
         ):
             self.last = (x - 1, y - 1)

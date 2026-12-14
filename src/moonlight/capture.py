@@ -18,7 +18,14 @@ src = d / "device/pipeline.c"
 text = src.read_text().replace(
     "#include <errno.h>", "#include <errno.h>\n#include <sys/stat.h>"
 )
-text = text.replace("int started, moving,", "int moon, started, moving,")
+text = text.replace(
+    '#include "venc.c"',
+    '#define VE_HEVC_MAX_KBPS 60000\n#include <fcntl.h>\n#include <unistd.h>\n#include "venc.c"',
+)
+text = text.replace(
+    "int started, moving,", "ino_t moon_inode; int moon, moon_kbps, started, moving,"
+)
+text = text.replace("265,20000,0", "265,s->moon_kbps ? s->moon_kbps : 20000,0")
 marker = "    *key=!s->started || request || s->seq==UINT32_MAX;"
 assert text.count(marker) == 1
 src.write_text(
@@ -30,12 +37,33 @@ src.write_text(
     // loss of demand, a killed source, or a stalled session.
     struct stat st;
     int active = 0;
-    if (((w==1920 && h==1080) || (w==2560 && h==1440)) && stride==w &&
+    if (((w==1920 && (h==1080 || h==1200)) || ((w==2560 || w==2304) && h==1440)) && stride==w &&
         !stat("/run/rm10-moonlight/state/hdmi.lease", &st)) {
         struct timespec rt;
         clock_gettime(CLOCK_REALTIME,&rt);
         int64_t delta=(rt.tv_sec-st.st_mtim.tv_sec)*1000000000LL+rt.tv_nsec-st.st_mtim.tv_nsec;
         active=delta>=0 && delta<750000000;
+    }
+    if (active && (!s->moon || s->moon_inode!=st.st_ino)) {
+        // The source atomically replaces the lease for every new session.
+        // A heartbeat changes its timestamp only. Never read a FIFO or symlink.
+        uint32_t kbps=0;
+        int lease=open("/run/rm10-moonlight/state/hdmi.lease",
+                       O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+        struct stat info;
+        active=lease>=0 && !fstat(lease,&info) && S_ISREG(info.st_mode)
+            && info.st_ino==st.st_ino && info.st_size==sizeof(kbps)
+            && read(lease,&kbps,sizeof(kbps))==sizeof(kbps) && kbps>=1000 && kbps<=60000;
+        if (lease>=0) close(lease);
+        if (active) {
+            if ((s->moon_kbps ? s->moon_kbps : 20000)!=(int)kbps) {
+                ve_free(s->video);
+                s->video=NULL;
+            }
+            s->moon=0;
+            s->moon_kbps=(int)kbps;
+            s->moon_inode=st.st_ino;
+        }
     }
     if (active) {
         *key = request || !s->moon;
@@ -46,6 +74,11 @@ src.write_text(
         return bytes>0 ? bytes+1 : -1;
     }
     if (s->moon) {
+        if (s->moon_kbps!=20000) {
+            ve_free(s->video);
+            s->video=NULL;
+        }
+        s->moon_kbps=0;
         s->moon=s->started=s->moving=0;
         s->pressure_until=s->last_change=0;
         *key=1;

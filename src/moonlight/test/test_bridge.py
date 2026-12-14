@@ -101,6 +101,20 @@ class Tests(unittest.TestCase):
             self.read([frame(2**32 - 1, True), frame(0)], [255, 0]), [True, False]
         )
 
+    def test_bitrate_lease(self):
+        with tempfile.TemporaryDirectory() as temp:
+            lease = Path(temp) / "hdmi.lease"
+            previous = None
+            for kbps in (20000, 40000, 60000, 20000):
+                source.publish_lease(lease, kbps)
+                self.assertEqual(lease.read_bytes(), struct.pack("<I", kbps))
+                self.assertNotEqual(previous, lease.stat().st_ino)
+                previous = lease.stat().st_ino
+            for kbps in (0, -1, 999, 60001):
+                with self.assertRaises(ValueError):
+                    source.publish_lease(lease, kbps)
+            self.assertEqual(lease.read_bytes(), struct.pack("<I", 20000))
+
     def test_qhd_rollback(self):
         # Run the exact SSH entry point against temporary files and mock services.
         with tempfile.TemporaryDirectory() as tmp:
@@ -161,6 +175,17 @@ class Tests(unittest.TestCase):
             self.assertEqual(cmds[1][0], "systemd-run")
             self.assertIn(("systemctl", "stop", "rm10-qhd-rollback.timer"), cmds)
             self.assertIn(" -Q ", drop.read_text())
+            with self.assertRaisesRegex(RuntimeError, "No stable"):
+                call(
+                    "mac",
+                    "Active width: 2560\nActive height: 1440\nPixelclock: 241497000 Hz (59.95 frames per second)",
+                )
+            self.assertIn(" -Q ", drop.read_text())
+            call(
+                "mac",
+                "Active width: 2304\nActive height: 1440\nPixelclock: 218750000 Hz (59.94 frames per second)",
+            )
+            self.assertIn(" -M ", drop.read_text())
             call("edid-default")
             self.assertFalse(drop.exists())
 
@@ -220,6 +245,15 @@ class MouseTests(unittest.IsolatedAsyncioTestCase):
         m.handle(0, 1920, 1080, 0, 0)
         self.assertIsNone(m.position)
         self.assertEqual(m.last, (1919, 1079))
+
+    def test_mac_geometry(self):
+        m = demand.Hid()
+        for w, h in [(2304, 1440), (1920, 1200), (1920, 1080)]:
+            m.handle(0, w, h, 0, 0)
+            self.assertEqual(m.last, (w - 1, h - 1))
+            self.assertEqual(
+                m.handle(1, w - 1, h - 1, w - 1, h - 1), [bytes.fromhex("037fff7fff")]
+            )
 
     def test_mouse_sensitivity(self):
         m = demand.Hid()

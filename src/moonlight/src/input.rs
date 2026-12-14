@@ -49,7 +49,7 @@ pub struct Bridge {
     next_ping: Instant,
 }
 impl Bridge {
-    pub fn new(qhd: bool) -> Self {
+    pub fn new(size: (u32, u32)) -> Self {
         let now = Instant::now();
         let mut s = Self {
             ping: [0; 9],
@@ -57,7 +57,7 @@ impl Bridge {
             retry: now,
             next_ping: now,
         };
-        s.poll(qhd);
+        s.poll(size);
         s
     }
     pub fn event(&mut self, ev: InputEvent) {
@@ -65,9 +65,12 @@ impl Bridge {
             self.send(&data)
         }
     }
-    pub fn poll(&mut self, qhd: bool) {
-        let (w, h): (i16, i16) = if qhd { (2560, 1440) } else { (1920, 1080) };
-        if self.ping[1..3] != w.to_be_bytes() || Instant::now() >= self.next_ping {
+    pub fn poll(&mut self, size: (u32, u32)) {
+        let (w, h) = (size.0 as i16, size.1 as i16);
+        if self.ping[1..3] != w.to_be_bytes()
+            || self.ping[3..5] != h.to_be_bytes()
+            || Instant::now() >= self.next_ping
+        {
             self.ping[1..3].copy_from_slice(&w.to_be_bytes());
             self.ping[3..5].copy_from_slice(&h.to_be_bytes());
             let ping = self.ping;

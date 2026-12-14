@@ -110,21 +110,38 @@ def remote():
         time.sleep(1.2)
         run("systemctl", "is-active", "--quiet", "kvmd", "kvmd-media")
 
-    if cmd in ("qhd", "edid-default"):
+    if cmd in ("qhd", "mac", "wuxga", "edid-default"):
         # A dedicated volatile override. Never replace another HDMI configuration.
         import re
 
         hdmi = "lt86102d.service"
         drop = Path("/run/systemd/system/lt86102d.service.d/70-rm10-qhd.conf")
-        program = Path("/run/rm10-qhd/lt86102d")
+        root = Path("/run/rm10-qhd")
+        profiles = {
+            "qhd": ("lt86102d", "Q", "2560", "1440"),
+            "mac": ("lt86102d-mac", "M", "2304", "1440"),
+            "wuxga": ("lt86102d-wuxga", "W", "1920", "1200"),
+        }
+        profile = profiles.get(cmd, profiles["qhd"])
+        program = root / profile[0]
         args = " -p /userdata/system/kvmd/privacy -w /run/kvmd/ustreamer.sock"
-        config = f"[Service]\nExecStart=\nExecStart={program} -Q{args}\n"
+
+        def settings(spec):
+            return (
+                f"[Service]\nExecStart=\nExecStart={root / spec[0]} -{spec[1]}{args}\n"
+            )
+
+        config = settings(profile)
+        initial = drop.read_text() if drop.exists() else None
         guard = "rm10-qhd-rollback"
-        if drop.exists() and drop.read_text() != config:
+        if initial and initial not in [settings(p) for p in profiles.values()]:
             raise RuntimeError("Unexpected EDID override")
 
         def restore():
-            drop.unlink(missing_ok=True)
+            if initial and cmd != "edid-default":
+                drop.write_text(initial)
+            else:
+                drop.unlink(missing_ok=True)
             run("systemctl", "daemon-reload")
             run("systemctl", "restart", hdmi)
 
@@ -134,17 +151,22 @@ def remote():
             stop(guard + ".timer")
             print("Stock HDMI policy")
             return
-        if drop.exists():
-            print("QHD policy already installed")
+        if initial == config:
+            print("Selected HDMI policy already installed")
             return
         if (
             Path("/sys/bus/i2c/devices/3-0038/hdmi_out").read_text().strip()
             != "disconnected"
         ):
             raise RuntimeError("Requires disconnected loop-out")
-        if subprocess.check_output(
-            ["systemctl", "show", hdmi, "-p", "DropInPaths", "--value"]
-        ).strip():
+        overrides = (
+            subprocess.check_output(
+                ["systemctl", "show", hdmi, "-p", "DropInPaths", "--value"]
+            )
+            .decode()
+            .split()
+        )
+        if any(override != str(drop) for override in overrides):
             raise RuntimeError("Existing HDMI customisation")
         service_file = Path("/usr/lib/systemd/system/lt86102d.service")
         if (
@@ -157,8 +179,14 @@ def remote():
         if payload[:4] != b"\x7fELF" or len(payload) > 2**20:
             raise ValueError("HDMI executable")
         program.parent.mkdir(mode=0o755, exist_ok=True)
-        program.write_bytes(payload)
-        program.chmod(0o755)
+        pending = root / "lt86102d.new"
+        pending.write_bytes(payload)
+        pending.chmod(0o755)
+        os.replace(pending, program)
+        rollback = root / "previous.conf"
+        if initial:
+            rollback.write_text(initial)
+        undo = f"cp {rollback} {drop}" if initial else f"unlink {drop}"
         drop.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
         # This guard also survives a lost SSH connection or interrupted deployer.
         run(
@@ -170,7 +198,7 @@ def remote():
             "--timer-property=AccuracySec=1s",
             "/bin/sh",
             "-ec",
-            f"test -f {drop} || exit 0; unlink {drop}; systemctl daemon-reload; systemctl restart {hdmi}",
+            f"test -f {drop} || exit 0; {undo}; systemctl daemon-reload; systemctl restart {hdmi}",
         )
         try:
             drop.write_text(config)
@@ -195,7 +223,10 @@ def remote():
                 mode = match.groups() if match else None
                 if (
                     mode
-                    and mode[:2] in (("1920", "1080"), ("2560", "1440"))
+                    and (
+                        mode[:2] == profile[2:]
+                        or (cmd == "qhd" and mode[:2] == ("1920", "1080"))
+                    )
                     and 59 <= float(mode[2]) <= 61
                 ):
                     stable = stable + 1 if mode == previous else 1
@@ -208,7 +239,7 @@ def remote():
                     stable = 0
                 previous = mode
             else:
-                raise RuntimeError("No stable 1080p60 or 1440p60 signal")
+                raise RuntimeError("No stable signal for the selected HDMI profile")
         except BaseException:
             restore()
             raise
@@ -273,6 +304,7 @@ def remote():
     # Code runs as kvmd; source and binary always come from the root-owned directory.
     if cmd == "bench":
         for name in (
+            "qhd.nv12",
             "pattern.py",
             "ws.py",
             "native.py",
@@ -342,7 +374,17 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument(
         "action",
-        choices=["bench", "live", "pin", "stop", "status", "qhd", "edid-default"],
+        choices=[
+            "bench",
+            "live",
+            "pin",
+            "stop",
+            "status",
+            "qhd",
+            "mac",
+            "wuxga",
+            "edid-default",
+        ],
     )
     p.add_argument("host")
     p.add_argument("--known-hosts", required=True)
@@ -363,17 +405,18 @@ def main():
             data.extend(
                 (root / f).read_bytes()
                 for f in (
+                    "build/qhd.nv12",
                     "test/pattern.py",
                     "test/ws.py",
                     "../direct-hybrid/tests/native.py",
-                    "../direct-hybrid/build/native/pipeline.so",
+                    "build/native/pipeline.so",
                     "build/draw.so",
                     "build/private/bench.crt",
                     "build/private/bench.key",
                     "build/private/token",
                 )
             )
-    if args.action == "qhd":
+    if args.action in ("qhd", "mac", "wuxga"):
         data = [(root / "build/lt86102d").read_bytes()]
     if args.action == "pin":
         data = [

@@ -100,7 +100,7 @@ patch(
     + "".join(
         f"<DisplayMode><Width>{w}</Width><Height>{h}</Height>"
         "<RefreshRate>60</RefreshRate></DisplayMode>"
-        for w, h in ((1920, 1080), (2560, 1440))
+        for w, h in ((1920, 1080), (2560, 1440), (2304, 1440), (1920, 1200))
     )
     + "</SupportedDisplayMode>",
 )
@@ -122,4 +122,30 @@ patch(
     "Key::NonUsBackslash => Some(86),",
     "Key::NonUsBackslash => Some(86),\nKey::SysRq | Key::Print => Some(99),\n"
     + "".join(f"Key::F{i} => Some({i + 170}),\n" for i in range(13, 25)),
+)
+
+# On /resume upstream only swaps keys and ignores subsequent ANNOUNCE settings.
+# HDMI is independent of the GameStream session. Reopen the transport so the
+# encoder and input bridge receive the new client's actual stream parameters.
+patch(
+    "session/manager.rs",
+    """\t\tlet guard = self.inner.lock().await;
+
+\t\tif guard.session.is_none() {
+\t\t\ttracing::warn!("No active session to update keys for.");
+\t\t\treturn Err(());
+\t\t}
+
+\t\tif let Some(keys_tx) = &guard.keys_tx {
+\t\t\tkeys_tx.send_replace(keys);
+\t\t} else {
+\t\t\ttracing::warn!("No active session to update keys for.");
+\t\t}
+
+\t\tOk(())""",
+    """        let mut context = self.get_session_context().await?.ok_or(())?;
+        context.keys = SessionKeys::Keys(keys);
+        self.stop_session().await?;
+        self.initialize_session(context).await?;
+        self.launch_session().await""",
 )

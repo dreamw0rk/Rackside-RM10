@@ -63,6 +63,7 @@
 #define CYCLE_MS      500          /* status poll period */
 
 static int verbose;
+static int aspect_mode;            /* -M prefers 2304x1440, -W prefers 1920x1200 */
 static bool prefer_qhd;            /* -Q: make the headless timing preferred */
 static bool offer_qhd;             /* -q: optional extra timing without a loop-out monitor */
 static unsigned hpd_low_ms = 4000;  /* shorter pulses make macOS re-read the EDID but keep its mode */
@@ -670,10 +671,21 @@ static int cea_size(const struct cea *c)
  * Never assume 4K30 support on a loop-out display implies QHD support. */
 static void add_qhd_timing(struct cea *c, uint8_t *base)
 {
-	static const uint8_t timing[18] = {
+	static const uint8_t qhd[18] = {
 		0x56, 0x5e, 0x00, 0xa0, 0xa0, 0xa0, 0x29, 0x50, 0x30, 0x20, 0x35, 0x00,
 		0x00, 0x00, 0x00, 0x00, 0x00, 0x1a,
 	};
+	/* CVT-RB 16:10 timings with +H/-V and 48/32/80 horizontal blanking.
+	 * 218.75 MHz, 2464 x 1481 total. 154 MHz, 2080 x 1235 total. */
+	static const uint8_t mac[18] = {
+		0x73, 0x55, 0x00, 0xa0, 0x90, 0xa0, 0x29, 0x50, 0x30, 0x20, 0x36, 0x00,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x1a,
+	};
+	static const uint8_t wuxga[18] = {
+		0x28, 0x3c, 0x80, 0xa0, 0x70, 0xb0, 0x23, 0x40, 0x30, 0x20, 0x36, 0x00,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x1a,
+	};
+	const uint8_t *timing = aspect_mode == 'M' ? mac : aspect_mode == 'W' ? wuxga : qhd;
 	if (c->ndtd >= 6 || cea_size(c) + 18 > 127)
 		return;
 	for (int i = 54; i <= 108; i += 18)
@@ -808,8 +820,8 @@ static int build_rx_edid(const uint8_t cap[256], bool allow_4k, const uint8_t *m
 	bool with_hdr = mon && add_hdr(&c, mon);
 	if (offer_qhd && allow_4k && !mon) {
 		add_qhd_timing(&c, out);
-		if (prefer_qhd && dtd_khz(out + 54) == 241500)
-			logmsg(LOG_INFO, "headless EDID prefers 2560x1440");
+		if (prefer_qhd)
+			logmsg(LOG_INFO, "headless EDID prefers %ux%u", dtd_hactive(out + 54), dtd_vactive(out + 54));
 	}
 	if (hdr)
 		*hdr = with_hdr;
@@ -1241,21 +1253,21 @@ static int run(void)
 int main(int argc, char **argv)
 {
 	int opt;
-	while ((opt = getopt(argc, argv, "vqQl:p:w:")) != -1) {
+	while ((opt = getopt(argc, argv, "vqQMWl:p:w:")) != -1) {
 		if (opt == 'v')
 			verbose = 1;
-		else if (opt == 'q' || opt == 'Q') {
+		else if (opt == 'q' || opt == 'Q' || opt == 'M' || opt == 'W') {
 			offer_qhd = true;
-			prefer_qhd = opt == 'Q';
-		}
-		else if (opt == 'l')
+			prefer_qhd = opt != 'q';
+			aspect_mode = opt;
+		} else if (opt == 'l')
 			hpd_low_ms = (unsigned)atoi(optarg);
 		else if (opt == 'p')
 			privacy_file = optarg;
 		else if (opt == 'w')
 			watch_path = optarg;
 		else {
-			fprintf(stderr, "usage: %s [-v] [-q|-Q] [-l hpd_low_ms] [-p privacy_file] [-w watch_path]\n", argv[0]);
+			fprintf(stderr, "usage: %s [-v] [-q|-Q|-M|-W] [-l hpd_low_ms] [-p privacy_file] [-w watch_path]\n", argv[0]);
 			return 2;
 		}
 	}

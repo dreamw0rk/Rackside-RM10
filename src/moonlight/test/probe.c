@@ -14,6 +14,24 @@ static VTDecompressionSessionRef vt;
 static CMVideoFormatDescriptionRef fmt;
 static FILE *stats;
 static int synth;
+// Optional recording only for the authenticated, synthetic benchmark fixture.
+// Keep AUs in RAM until the timing window ends. Drop on overflow or error.
+static uint8_t *fixture;
+static size_t used;
+enum { LIMIT = 192 << 20 };
+int start_fixture(void) {
+  if (!synth || fixture) return -1;
+  used = 0;
+  fixture = malloc(LIMIT);
+  return fixture ? 0 : -1;
+}
+int finish_fixture(const char *name) {
+  if (!synth || !fixture || !used || used > LIMIT) return -1;
+  FILE *out = fopen(name, "wb");
+  if (!out) return -1;
+  int failed = fwrite(fixture,1,used,out) != used;
+  return fclose(out) || failed;
+}
 static atomic_int count, errors, ended, pixels_w, pixels_h;
 int decoded_width(void) { return pixels_w; }
 int decoded_height(void) { return pixels_h; }
@@ -41,7 +59,7 @@ static void detect_motion(CVImageBufferRef image, uint64_t at) {
   size_t w = CVPixelBufferGetWidth(image), h = CVPixelBufferGetHeight(image);
   if ((type != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange &&
        type != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) ||
-      !((w == 1920 && h == 1080) || (w == 2560 && h == 1440)))
+      !((w == 1920 && (h == 1080 || h == 1200)) || ((w == 2560 || w == 2304) && h == 1440)))
     return;
   if (CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly))
     return;
@@ -81,6 +99,9 @@ static void output(void *ref, void *ctx, OSStatus s, VTDecodeInfoFlags flags,
   }
 }
 void reset_decoder(void) {
+  free(fixture);
+  fixture = NULL;
+  used = 0;
   if (vt) {
     VTDecompressionSessionInvalidate(vt);
     CFRelease(vt);
@@ -238,6 +259,11 @@ static int submit(PDECODE_UNIT d) {
     n += l->length;
   }
   int r = process(data, n, d->frameNumber, t, d->frameHostProcessingLatency);
+  if (synth && fixture && r == DR_OK) {
+    if (used + n <= LIMIT)
+      memcpy(fixture + used, data, n);
+    used += n;
+  }
   free(data);
   return r;
 }
@@ -257,7 +283,7 @@ static void logger(const char *fmt, ...) {
   va_end(ap);
 }
 int connect_ml(const char *ip, const char *app, const char *gfe,
-               const char *url, int modes, const char *key, uint32_t id, int qhd) {
+               const char *url, int modes, const char *key, uint32_t id, int width, int height, int kbps) {
   SERVER_INFORMATION si;
   STREAM_CONFIGURATION sc;
   CONNECTION_LISTENER_CALLBACKS cb;
@@ -274,10 +300,10 @@ int connect_ml(const char *ip, const char *app, const char *gfe,
   si.serverInfoGfeVersion = gfe;
   si.rtspSessionUrl = url;
   si.serverCodecModeSupport = modes;
-  sc.width = qhd ? 2560 : 1920;
-  sc.height = qhd ? 1440 : 1080;
+  sc.width = width;
+  sc.height = height;
   sc.fps = 60;
-  sc.bitrate = 20000;
+  sc.bitrate = kbps;
   sc.packetSize = 1200;
   sc.supportedVideoFormats = VIDEO_FORMAT_H265;
   sc.streamingRemotely = STREAM_CFG_LOCAL;

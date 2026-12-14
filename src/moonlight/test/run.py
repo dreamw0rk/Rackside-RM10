@@ -1,6 +1,7 @@
 """Headless Mac test, real Moonlight handshake, VideoToolbox and TLS WebSocket control."""
 
 import argparse
+import contextlib
 import ctypes as c
 import http.client as http
 import json
@@ -37,7 +38,36 @@ p.add_argument(
     action="store_true",
     help="Request 2560x1440 and check actual VideoToolbox output",
 )
+p.add_argument("--mbps", type=int, default=20, choices=range(1, 61), metavar="1..60")
+p.add_argument(
+    "--synthetic-quality",
+    action="store_true",
+    help="Keep HEVC from authenticated QHD pattern tests for offline analysis",
+)
+p.add_argument("--mac", choices=(2304, 1920), type=int, help="16:10 live HDMI width")
+p.add_argument(
+    "--resume-from",
+    type=int,
+    choices=range(1, 61),
+    metavar="1..60",
+    help="Start live at this Mbps then reconnect via /resume at --mbps",
+)
 args = p.parse_args()
+if args.resume_from and (
+    args.modes != ["live"] or args.pointer_check or args.pointer_timing
+):
+    p.error("--resume-from requires one live run with no input")
+if args.mac and (args.modes != ["live"] or args.qhd):
+    p.error("--mac requires a live HDMI test without --qhd")
+resolution = (
+    (args.mac, args.mac * 10 // 16)
+    if args.mac
+    else ((2560, 1440) if args.qhd else (1920, 1080))
+)
+if args.synthetic_quality and (args.modes != ["ml"] or not args.qhd):
+    p.error("Quality capture requires ml --qhd with the synthetic fixture")
+if args.mbps != 20 and "hy" in args.modes:
+    p.error("Hybrid reference is fixed at 20 Mbps")
 if args.qhd and "hy" in args.modes:
     p.error("--qhd supports Moonlight video probes only")
 if args.pointer_timing and (args.pointer_check or args.modes != ["live"]):
@@ -199,7 +229,7 @@ def pair():
 
 def surface():
     size = L.decoded_width(), L.decoded_height()
-    expected = (2560, 1440) if args.qhd else (1920, 1080)
+    expected = resolution
     if size != expected:
         raise RuntimeError(
             "Pointer test requires matching HDMI and client", size, expected
@@ -210,7 +240,7 @@ def surface():
 def measure_pointer():
     w, h = surface()
     x, y = w // 2, h // 2
-    step = 48 if w == 2560 else 64
+    step = round(64 * 1920 / w)
     short = c.c_short
     absolute = sig("LiSendMousePositionEvent", Int, short, short, short, short)
     delta = sig("LiSendMouseMoveEvent", Int, short, short)
@@ -262,13 +292,49 @@ def moon(seconds):
     app = apps.findtext(".//App/ID")
     if not app:
         raise ValueError("app list")
+    with contextlib.ExitStack() as session:
+        stream(
+            session, info, app, pem, seconds, args.resume_from or args.mbps, "launch"
+        )
+        if args.resume_from:
+            check_target(args.resume_from)
+            sig("recording", None, S, Int)(
+                str(base.with_suffix(".resumed")).encode(), 0
+            )
+            stream(session, info, app, pem, seconds, args.mbps, "resume")
+            check_target(args.mbps)
+
+
+def check_target(mbps):
+    data = subprocess.check_output(
+        [
+            "ssh",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "StrictHostKeyChecking=yes",
+            "-o",
+            "UserKnownHostsFile=" + args.known_hosts,
+            "-i",
+            args.identity,
+            "root@" + host,
+            "od -An -tu4 /run/rm10-moonlight/state/hdmi.lease",
+        ],
+        timeout=8,
+    )
+    if int(data) != mbps * 1000:
+        raise RuntimeError("Stale HDMI encoder target", mbps)
+    print("Verified encoder lease", mbps, "Mbps", flush=True)
+
+
+def stream(session, info, app, pem, seconds, mbps, endpoint):
     key = os.urandom(16)
     kid = secrets.randbits(30)
     game = request(
-        "launch",
+        endpoint,
         pem,
         appid=app,
-        mode="2560x1440x60" if args.qhd else "1920x1080x60",
+        mode="%dx%dx60" % resolution,
         additionalStates=1,
         sops=0,
         rikey=key.hex(),
@@ -277,6 +343,8 @@ def moon(seconds):
         surroundAudioInfo=196610,
         corever=1,
     )
+    if endpoint == "launch":
+        session.callback(request, "cancel", pem)
     active = False
     try:
         params = (
@@ -287,9 +355,10 @@ def moon(seconds):
             int(info.findtext("ServerCodecModeSupport")),
             key,
             kid,
-            int(args.qhd),
+            *resolution,
+            mbps * 1000,
         )
-        err = sig("connect_ml", Int, S, S, S, S, Int, S, U, Int)(*params)
+        err = sig("connect_ml", Int, S, S, S, S, Int, S, U, Int, Int, Int)(*params)
         if err:
             raise RuntimeError("LiStartConnection", err)
         active = True
@@ -321,11 +390,10 @@ def moon(seconds):
     finally:
         if active:
             n = L.stop_ml()
-        request("cancel", pem)
     pixels = L.decoded_width(), L.decoded_height()
     print("Native decoded pixels %dx%d" % pixels, flush=True)
-    if args.qhd and pixels != (2560, 1440):
-        raise RuntimeError("QHD requested, actual HDMI/decoder size differs", pixels)
+    if pixels != resolution:
+        raise RuntimeError("Requested and actual HDMI/decoder sizes differ", pixels)
     if n < 5:
         raise RuntimeError("Not enough decoded HEVC frames")
 
@@ -406,17 +474,25 @@ for num, mode in enumerate(args.modes):
         str(base.with_suffix(".client")).encode(), mode != "live"
     )
     try:
+        if args.synthetic_quality and L.start_fixture():
+            raise RuntimeError("Cannot allocate synthetic buffer")
         if mode == "hy":
             hybrid(args.seconds)
         else:
             moon(args.seconds)
+        if mode != "live":
+            second = sample()
+            con = bench_con()
+            server = bench_req(con, mode)
+            con.close()
+            base.with_suffix(".server").write_bytes(server)
+            base.with_suffix(".clock").write_text(json.dumps([first, second]))
+            if args.synthetic_quality:
+                if not server or sig("finish_fixture", Int, S)(
+                    str(base.with_suffix(".hevc")).encode()
+                ):
+                    raise RuntimeError("Synthetic recording failed")
     finally:
         L.reset_decoder()
-    if mode != "live":
-        second = sample()
-        con = bench_con()
-        base.with_suffix(".server").write_bytes(bench_req(con, mode))
-        con.close()
-        base.with_suffix(".clock").write_text(json.dumps([first, second]))
     print(mode, "complete", flush=True)
     time.sleep(0.45)
