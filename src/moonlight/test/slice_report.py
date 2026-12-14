@@ -55,6 +55,14 @@ def read_run(path):
             early_before_eoi=bool(earlier and socket_end < end - start),
             first_block=bool(earlier),
         )
+    slowest = result["source_slowest_index"]
+    _, start, first, end, _, _, _ = parts[slowest]
+    if not start <= first <= end or (end - start) / 1000 != result["source_slowest_ms"]:
+        raise ValueError("Inconsistent slowest source event")
+    result.update(
+        source_slowest_first_ms=(first - start) / 1000,
+        source_slowest_matched=slowest in rows,
+    )
     result.update(compare_paths.hardware(path, result["seconds"], positions))
     return result, rows
 

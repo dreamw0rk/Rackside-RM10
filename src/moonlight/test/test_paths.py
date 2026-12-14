@@ -51,6 +51,21 @@ class FrameMatching(unittest.TestCase):
             self.assertEqual(stats["total_ms"], [488, 502])
             self.assertEqual(stats["gap_max_ms"], 515)
 
+    def test_unreceived_stall_survives_matching(self):
+        source = self.base.with_suffix(".server")
+        source.write_text(
+            source.read_text().replace(
+                "360 6000000", "183 3050000 5290000 H 10 ee\n360 6000000"
+            )
+        )
+        ids = {}
+        result = report.process(self.base, indices=ids)
+        self.assertNotIn(183, ids)
+        self.assertEqual(result["source_slowest_index"], 183)
+        self.assertEqual(result["source_slowest_ms"], 2240)
+        self.assertEqual(result["decoded_max_gap_ms"], 515)
+        self.assertEqual(result["total_ms"], [488, 502])
+
     def test_both_encrypted_variants(self):
         paths = []
         for number, backend in enumerate(("portable", "armv8"), 1):

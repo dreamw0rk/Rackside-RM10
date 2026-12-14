@@ -89,6 +89,9 @@ def process(f, pool=None, indices=None, trace=None):
             )
         )
     elapsed = [(int(b[3]) - int(a[3])) / 1e3 for a, b in zip(frames, frames[1:])]
+    # A stalled frame may never reach the decoder. Track the worst source
+    # call independently of matched-frame latency and decoder cadence.
+    slowest = max(window, key=lambda r: int(r[2]) - int(r[1]))
     if trace is not None:
         # Two independent time series on the same host clock. No frame bytes.
         trace["encoded_ms"] = [round((int(r[2]) - left) / 1000, 3) for r in window]
@@ -116,6 +119,9 @@ def process(f, pool=None, indices=None, trace=None):
         source_max_gap_ms=round(
             max(int(b[2]) - int(a[2]) for a, b in zip(window, window[1:])) / 1e3, 2
         ),
+        source_slowest_index=int(slowest[0]),
+        source_slowest_ms=(int(slowest[2]) - int(slowest[1])) / 1000,
+        decoded_max_gap_ms=max(elapsed, default=None),
         interval_ms=desc(elapsed),
         gaps_over_25ms=sum(t > 25 for t in elapsed),
         **{

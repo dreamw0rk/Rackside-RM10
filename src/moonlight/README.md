@@ -267,6 +267,11 @@ python3 -B test/slice_report.py whole=build/sl1whole-60-0-ml.client \
     join=build/sl2join-60-0-ml.client early=build/sl3early-60-0-ml.client
 ```
 
+The per-run `source_slowest_ms` includes source frames that never got a
+decoder match. Compare `source_slowest_first_ms` with that full call duration,
+check `source_slowest_matched`, and inspect `decoded_max_gap_ms` for pauses
+on the Mac. A single long stall can be invisible in both p50 and p95.
+
 ### Local receiver on RM10
 
 The synthetic test has three pipe modes on the 6.12 trial kernel. Use an
