@@ -1,0 +1,78 @@
+"""Prepare a private copy of the pinned upstream transport with a one-Mac allowlist."""
+
+import hashlib
+import re
+import sys
+import tarfile
+from pathlib import Path
+
+src = Path(sys.argv[1])
+if (
+    hashlib.sha256(src.read_bytes()).hexdigest()
+    != "a0dbd4e50ae3ef6121c91234b298bae81d60746772d0a7a144b3fa38844e1043"
+):
+    raise RuntimeError("Unexpected Mooncrater package checksum")
+with tarfile.open(src) as f:
+    f.extractall("build", filter="data")
+root = Path("build/mooncrater-0.1.0/src/transport/moonlight")
+
+
+def patch(name, before, after, n=1):
+    path = root / name
+    text = path.read_text()
+    if text.count(before) != n:
+        raise RuntimeError(name + " changed")
+    path.write_text(text.replace(before, after))
+
+
+for path, count in [("webserver/mod.rs", 2), ("rtsp.rs", 1)]:
+    text = (root / path).read_text()
+    # Require a single configured peer before handling TCP, including pairing.
+
+    changed, n = re.subn(
+        r"(let \(connection, address\) = listener\s+\.accept\(\)\s+\.await\s+\.map_err\([^;]+;)",
+        r"\1\n                                if !super::rm10_allowed(address) { continue; }",
+        text,
+    )
+    if n != count:
+        raise RuntimeError("Unexpected listener implementation")
+    (root / path).write_text(changed)
+for kind in ["audio", "video"]:
+    patch(
+        "session/stream/" + kind + "/mod.rs",
+        'if &buf[..len] == b"PING" {',
+        'if !crate::transport::moonlight::rm10_allowed(address) { continue; }\n                    if &buf[..len] == b"PING" {',
+    )
+# A URL must never be able to approve its own pairing. Only the local PIN file can.
+patch("webserver/mod.rs", "self.pin(params)", "not_found()")
+patch("webserver/mod.rs", "self.submit_pin(request).await", "not_found()")
+patch(
+    "server.rs",
+    "let mdns = MdnsDiscovery::spawn(&config.address, config.webserver.port, &config.name);",
+    "",
+)
+patch("server.rs", "mdns: Some(mdns),", "mdns: None,")
+with (root / "mod.rs").open("a") as f:
+    f.write("""
+fn rm10_allowed(addr: std::net::SocketAddr) -> bool {
+    std::env::var("RM10_PEER").ok().and_then(|s|s.parse().ok()) == Some(addr.ip())
+}
+""")
+control = "session/stream/control/mod.rs"
+patch(
+    control,
+    "connected_peer = Some(peer_id);",
+    "if host.peer(peer_id).is_some_and(|p| crate::transport::moonlight::rm10_allowed(p.address())) { connected_peer = Some(peer_id); }",
+)
+patch(
+    control,
+    "Ok(Some(Event::Receive { ref packet, .. })) => {",
+    "Ok(Some(Event::Receive { peer_id, ref packet, .. })) => { if connected_peer != Some(peer_id) { continue; }",
+)
+# Also request video encryption from clients that normally disable it for LAN.
+patch(
+    "rtsp.rs",
+    "// Codec advertisement must match",
+    r"""result.push_str("a=x-ss-general.encryptionRequested:2\n");
+        // Codec advertisement must match""",
+)

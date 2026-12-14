@@ -1,0 +1,67 @@
+# Moonlight on Rackside RM10
+
+This view-only prototype pairs one Mac with a RAM-only service on a board already running the Direct Hybrid 2.1.2 overlay. It leaves the firmware and boot partition untouched. Use it on a trusted LAN.
+
+## Data path
+
+* The modified uStreamer worker feeds NV12 DMA buffers directly to the existing Rockchip MPP encoder at 1920×1080, 60 Hz, HEVC Main 8-bit SDR 4:2:0. The VBR target is 20 Mbit/s, independent of the bitrate selected in the client.
+* A short-lived lease in /run switches the shared worker to continuous HEVC. A separate service holds a stream subscription through the local KVMD Unix socket only while the lease is fresh. That service runs in a private network namespace with an empty capability bounding set. It discards events. On disconnect the lease expires within 750 ms, the next Hybrid frame is an independent NV12 update, and KVMD can stop idle capture. Simultaneous Direct Hybrid viewers also receive HEVC while Moonlight is active.
+* The transport runs as kvmd. It accepts already encoded Annex B access units through [Mooncrater 0.1.0](https://docs.rs/mooncrater/0.1.0/mooncrater/) ProtocolServer. No compositor or intermediate RGBA conversion. The frame channel drops stale references and requests IDR recovery under backpressure. An Opus silence track keeps audio negotiation alive. Keyboard, mouse, gamepad and sound forwarding are outside this video benchmark.
+* The transport is bound to the SSH destination. The peer must match the SSH source IP. The pinned build restricts TCP and stream peers, disables network PIN entry and discovery, requests encrypted video and requires HEVC 1080p60 before starting the source. Pairing is separate from Rackside web authentication. PINs go over the pinned SSH connection. The synthetic comparison listener only runs in bench mode.
+* This is a prototype with no security audit. The trusted computer's IP must remain stable. Use the Mac's local connection to the board, with no SSH proxy or forwarding. Session credentials on the board are ephemeral under /run. The client and benchmark credentials in build/private must stay local.
+
+## Build on Apple Silicon
+
+Prepare and build [Direct Hybrid](../direct-hybrid/README.md) first. Reuse its absolute environment paths for ZIG, ZSTD_SRC, USTREAMER_SRC, RM10_LIB and MPP_SRC. Use an unpatched uStreamer source tree. Add the board's AArch64 libopus.so to RM10_LIB. The test build used Zig 0.14.1, Homebrew rustc 1.100.1 with matching rust-src, Python 3.15 and system openssl. The pinned crate is downloaded and verified by SHA-256. MOONCRATER_CRATE can point to an existing .crate file.
+
+From src/moonlight run the following.
+
+```sh
+BUILD_STD=1 ./build.sh
+python3 -B test/test_bridge.py
+```
+
+For rustup with the aarch64-unknown-linux-gnu target installed, omit BUILD_STD. The legacy macOS cross-build path uses Cargo build-std with RUSTC_BOOTSTRAP scoped to the build invocation. The project keeps its artifacts under ignored build/ and target/ directories.
+
+## Run on the board
+
+Set HOST to the RM10 IP, PINNED to an existing verified SSH known-hosts file and ID to the key path. The live installer checks the hash of the original capture binary and saves it in /run. The preflight is intentionally specific to this tested RAM bundle. Install and rollback restart KVMD briefly.
+
+```sh
+run_board() {
+    python3 -B deploy.py "$1" "$HOST" --identity "$ID" --known-hosts "$PINNED"
+}
+run_board live
+run_board status
+```
+
+In Moonlight add the address manually. Choose HEVC, 1080p, 60 FPS, SDR and enable video encryption. When the Mac shows the four digits, run `run_board pin` and enter them in the terminal. Choose **RM10 HDMI**. The eight-hour service limit is for this RAM test. To restore the original capture and stop the services use `run_board stop`. Reboot also clears the entire RAM overlay, including Direct Hybrid.
+
+## Reproduce the comparison
+
+The probe uses [moonlight-common-c](https://github.com/moonlight-stream/moonlight-common-c/tree/268247a0165e806bfd842b4adb2442b269213e04) at 268247a0165e806bfd842b4adb2442b269213e04 with its pinned enet and nanors submodules. Set ML_CLIENT to the checkout. Install Python websockets with its synchronous client (tested with 17.4), CMake, Xcode command line tools and OpenSSL 3. The probe uses the official pairing state machine, mTLS, RTSP, ENet, encrypted UDP and FEC. On both paths it requires hardware VideoToolbox decoding. It never renders a window.
+
+Stop the live deployment before bench mode. The fixture generates an artificial moving panel on the board. Both paths use the same drawing function, DMA heap and VBR target. Direct uses the unmodified Hybrid 2.1.2 pipeline library including its motion classifier, and DHY2 timing v2 frames over a dedicated TLS WebSocket. It bypasses the production reverse proxy, shared-memory bridge and browser. The comparison measures sustained HEVC motion. The script fails if NV12 remains in its measurement window. This isolates the encoder and transport with a common decoder. It does not measure browser presentation, input-to-display latency, or lossless stills.
+
+```sh
+test/build-probe.sh
+test/identity.sh
+run_board bench
+probe_mac() {
+    python3 -B test/run.py "$HOST" --identity "$ID" --known-hosts "$PINNED" "$@"
+}
+probe_mac pair
+probe_mac hy ml ml hy --seconds 13 --label dma
+python3 -B test/report.py build/dma-*.client
+run_board stop
+run_board live
+probe_mac live --seconds 10 --label camera
+probe_mac live --seconds 7 --label reconnect
+python3 -B test/report.py build/dma-*.client --live build/camera-0-live.client build/reconnect-0-live.client
+```
+
+The 30-minute benchmark fixture uses a private random bearer token and a certificate trusted by the probe. Request a new test identity after the two-day certificate expires. The live probe stores only numeric timing, frame and size metadata. For synthetic frames only, a short suffix and byte count let the analyzer match access units across RTP padding and WebSocket delivery. It excludes three seconds of startup and 200 ms at the end, rejects ambiguous matches and estimates clock offset from the five lowest round trips out of 36 before and after each run. A midpoint estimate assumes symmetric routes. Clock bias and network jitter affect absolute latency. The endpoints are the start of frame processing and completion of hardware decode. Results do not include drawing the synthetic input, HDMI scan-out or display refresh.
+
+## Upstream notices
+
+Mooncrater 0.1.0 includes code adapted from moonshine by Hans Gaiser. See its LICENSE-MIT, LICENSE-APACHE, src/transport/moonlight/LICENSE, PROVENANCE.md and THIRD_PARTY_LICENSES.md inside the pinned crate. Keep those notices with any redistribution. The test client links moonlight-common-c and its dependencies under their upstream terms. The capture build uses this repository's existing patched uStreamer and Zstandard. No third-party source trees or built executables are committed.

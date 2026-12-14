@@ -1,0 +1,7 @@
+#!/bin/bash
+args=()
+for a; do
+case "$a" in --target=aarch64-unknown-linux-gnu|-Wl,--fix-cortex-a53-843419|-lgcc|-Wl,-z,noexecstack) continue;; esac
+args+=("$a")
+done
+exec "$ZIG" cc -target aarch64-linux-gnu.2.31 "${args[@]}"

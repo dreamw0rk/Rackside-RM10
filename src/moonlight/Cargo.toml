@@ -1,0 +1,19 @@
+[package]
+name = "rm10-moonlight"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+mooncrater = {version = "=0.1.0", default-features = false, features = ["moonlight", "ring"]}
+crossbeam-channel = "0.5"
+libc = "0.2"
+audiopus_sys = { version = "0.2", features = ["dynamic"] }
+tracing-subscriber = "0.3"
+
+[profile.release]
+opt-level = 2
+strip = true
+
+[patch.crates-io]
+mooncrater = {path="build/mooncrater-0.1.0"}
