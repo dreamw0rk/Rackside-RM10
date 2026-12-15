@@ -118,6 +118,14 @@ static int isp_live(const char *length,const char *dest,int refresh) {
             else if(!got || (errno!=EINTR && errno!=EAGAIN)) ended=1;
             if(ended) wire=-1;
         }
+#ifdef VE_NPU_ROI
+        if(extra && !refresh) {
+            unsigned boxes=text_install(enc,extra->regions,&extra->text,ns(),-6);
+            extra->boxes+=boxes;
+            extra->frames++;
+            extra->used+=!!boxes;
+        }
+#endif
         unsigned selected=live_mode(variant,previous_sof);
         if(selected!=active_mode) {
             CHECK(!ioctl(gate,RM10_VARIANT,&selected));
@@ -180,10 +188,10 @@ static int isp_live(const char *length,const char *dest,int refresh) {
         isp_watch=0;
         CHECK(!pthread_join(watcher,NULL));
     }
+    ve_free(enc);
 #ifdef VE_ADAPTIVE
     side_finish(extra);
 #endif
-    ve_free(enc);
     close(dma);
     stop_wrap(fd);
     free(out);

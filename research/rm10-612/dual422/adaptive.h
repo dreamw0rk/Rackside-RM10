@@ -10,6 +10,9 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <stddef.h>
+#ifdef VE_NPU_ROI
+#include "../npu-roi/client.h"
+#endif
 
 struct tuning {
     unsigned enabled,cap,qp,detail,settle,repeat,wait;
@@ -29,6 +32,9 @@ static struct tuning get_tuning(void) {
 
 struct decision {
     int64_t sof;
+#ifdef VE_NPU_ROI
+    struct text_map text;
+#endif
     uint32_t generation;
     uint32_t bytes;
     uint8_t data[DETAIL_LIMIT];
@@ -45,6 +51,12 @@ static void side_worker(int sock,struct tuning t) {
     if(recv(sock,&go,1,0)!=1 || go!='G') return;
     struct side_cam cam;
     if(side_open(&cam)) return;
+#ifdef VE_NPU_ROI
+    struct text_client client;
+    client=(struct text_client){.fd=-1};
+    int64_t first_sof=0;
+    int started=0;
+#endif
     Encoder *enc=ve_create_parts(W,AH,265,(int)t.detail*1000,1,0);
     uint8_t *mapped=enc?mpp_buffer_get_ptr(enc->buffer):NULL;
     struct decision *note=calloc(1,sizeof(*note));
@@ -62,6 +74,15 @@ static void side_worker(int sock,struct tuning t) {
         if(!status) continue;
         int64_t sof=(int64_t)b.timestamp.tv_sec*1000000000+(int64_t)b.timestamp.tv_usec*1000;
         const uint8_t *pic=cam.ptr[b.index];
+#ifdef VE_NPU_ROI
+        if(!first_sof) first_sof=sof;
+        if(!started && sof-first_sof>=1000000000LL) {
+            started=1;
+            text_start(&client);
+        }
+        text_tick(&client,sof,pic);
+        note->text=client.map;
+#endif
         int same=since && same_scene(pic,prior);
         if(!same) {
             since=sof;
@@ -91,12 +112,20 @@ static void side_worker(int sock,struct tuning t) {
         valid=++generation;
     }
 done:
+#ifdef VE_NPU_ROI
+    text_stop(&client);
+#endif
     side_close(&cam);
     ve_free(enc);
     free(note); free(out); free(prior);
 }
 
 struct enhancement {
+#ifdef VE_NPU_ROI
+    struct text_map text;
+    MppEncROIRegion regions[MAX_BOX];
+    uint64_t updates,used,frames,boxes,infer_us;
+#endif
     pid_t pid;
     int sock,waiting;
     unsigned deadline_us,cache_id,published;
@@ -133,6 +162,11 @@ static struct enhancement *side_start(struct tuning t) {
 }
 static void side_finish(struct enhancement *s) {
     if(!s) return;
+#ifdef VE_NPU_ROI
+    fprintf(stderr,"ROI frames=%" PRIu64 " used=%" PRIu64 " boxes=%" PRIu64
+            " updates=%" PRIu64 " infer_us=%" PRIu64 "\n",
+            s->frames,s->used,s->boxes,s->updates,s->infer_us);
+#endif
     if(s->sock>=0) close(s->sock);
     for(int i=0;i<50;i++) {
         pid_t n=waitpid(s->pid,NULL,WNOHANG);
@@ -167,8 +201,18 @@ static int augment(struct enhancement *s,int64_t sof,int64_t end,uint8_t *out,in
         }
         if(got<(ssize_t)DECISION || d->bytes>DETAIL_LIMIT ||
             (size_t)got!=DECISION+d->bytes) {
+#ifdef VE_NPU_ROI
+            s->text=(struct text_map){0};
+#endif
             close(s->sock);s->sock=-1;break;
         }
+#ifdef VE_NPU_ROI
+        if(d->text.sof>s->text.sof && text_valid(&d->text,ns())) {
+            s->text=d->text;
+            s->updates+=!!d->text.infer_us;
+            s->infer_us+=d->text.infer_us;
+        }
+#endif
         s->waiting=d->generation!=0;
         if(d->bytes && d->generation) {
             s->len=detail_sei(s->encoded,sizeof(s->encoded),d->generation | (!s->deadline_us ? 0x80000000u : 0),d->data,d->bytes);
