@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 // Lab only. A single encrypted Moonlight video track via the server's
-// private input pipe. Never write video to the numeric trace.
+// session socket or private input pipe. Never write video to the numeric trace.
 #define VE_HEVC_MAX_KBPS 60000
 #define LAB_RATE 60000
 #define VE_LAB_INTER 1
@@ -9,12 +9,16 @@
 #include "line-common.h"
 #include "inter-pair.h"
 #include "rm10-gate.h"
+#include "line-native.h"
 #include <sys/stat.h>
 #include <signal.h>
 #include <semaphore.h>
 
 enum { TOP=448, LINE=576, EDGE=160, NORMAL=0, IDR=1, LATE=2, EARLY=3, FAST=4, FAST_LATE=5, STAGED=6, CACHE=7, QUIET=8, UPPER=9, OVERLAP=10, MEMO=11, INTER=12, SERIAL_P=13 };
-static int wire,gate=-1;
+enum { HW_PART=14, GATED_JOIN=15, GATED_SEND=16, GATED_NEON=17, LATE_NEON=18,
+       NATIVE_WHOLE=19, GATED_COPY=20 };
+static _Atomic int wire;
+static int gate=-1,profile;
 static void permit(unsigned op,int fence,unsigned slot,unsigned height) {
     struct rm10_band req={.fence_fd=fence,.index=slot,.height=height};
     CHECK(!ioctl(gate,op,&req));
@@ -23,12 +27,18 @@ static void protect_edge(Encoder *v,unsigned y) {
     v->region=(MppEncROIRegion){.x=0,.y=y,.w=W,.h=EDGE,.intra=1};
     v->roi=(MppEncROICfg){.number=1,.regions=&v->region};
 }
+// Reproducible extra intra work on a quiet source. No HDMI pixels or HID
+// events are modified. The same contiguous 704 rows cover both seam guards.
+static void refresh_roi(Encoder *v,unsigned height) {
+    v->region=(MppEncROIRegion){.w=W,.h=height,.intra=1,.quality=18,.abs_qp_en=1};
+    v->roi=(MppEncROICfg){.number=1,.regions=&v->region};
+}
 // Keep both MPP results intact. writev can return a short write even on a pipe.
 static void send_vec(struct iovec *v,int count) {
     while (count) {
         ssize_t n=writev(wire,v,count);
         if (n<0 && errno==EINTR) continue;
-        if (n<0 && errno==EPIPE) { wire=-1; return; }
+        if (n<0 && (errno==EPIPE || errno==ECONNRESET || errno==EAGAIN)) { wire=-1; return; }
         CHECK(n>0);
         while (count && (size_t)n>=v->iov_len) {
             n-=v->iov_len; v++; count--;
@@ -40,15 +50,38 @@ static void send_vec(struct iovec *v,int count) {
         }
     }
 }
+// One prefix and one suffix at most. Rust applies the RTP boundary and
+// emits an IDR on a whole-frame path. The owner serializes both writes.
+struct prefix_state {int64_t sof; size_t n;};
+static void prefix_send(void *opaque,const void *data,size_t n) {
+    struct prefix_state *p=opaque;
+    const uint8_t *bytes=data;
+    if(wire<0 || n<4096 || n>163840 || memcmp(bytes,sc,4) || bytes[4]!=2)return;
+    uint8_t hdr[13];
+    uint32_t size=(uint32_t)n;
+    int64_t us=p->sof/1000;
+    memcpy(hdr,&size,4); memcpy(hdr+4,&us,8); hdr[12]=0x84;
+    struct iovec v[2]={{hdr,sizeof(hdr)},{(void *)data,n}};
+    send_vec(v,2);
+    p->n=n;
+}
 // Same little-endian header as source.py. Pass SOF through to live.socket.
-static void publish(unsigned seq,int64_t sof,int64_t end,const uint8_t *p,int n,int key,struct idr_parts *parts) {
+static void publish(unsigned seq,int64_t sof,int64_t end,const uint8_t *p,int n,int key,struct idr_parts *parts,size_t prefix) {
+    if(wire<0)return;
     CHECK(n>0 && n<=FULL && sof>0 && sof<end);
     uint8_t hdr[13];
     int64_t us=sof/1000;
-    memcpy(hdr,&n,4); memcpy(hdr+4,&us,8); hdr[12]=4|key;
+    CHECK(prefix<(size_t)n && !(key && prefix));
+    uint32_t size=(uint32_t)(n-prefix);
+    memcpy(hdr,&size,4); memcpy(hdr+4,&us,8); hdr[12]=prefix ? 0x44 : 4|key;
     int64_t packed=ns();
     struct iovec v[5]={{hdr,sizeof(hdr)},{(void *)p,(size_t)n}};
     if (parts) memcpy(v+1,parts->vec,sizeof(parts->vec));
+    if(prefix) {
+        CHECK(prefix<=v[1].iov_len);
+        v[1].iov_base=(uint8_t *)v[1].iov_base+prefix;
+        v[1].iov_len-=prefix;
+    }
     send_vec(v,parts?5:2);
     if (wire>=0) printf("u %u %" PRId64 " %" PRId64 " %" PRId64 " %d %d\n",
                         seq,end,packed,ns(),n,key);
@@ -59,7 +92,8 @@ struct pair_job {
     sem_t verified;
     int overlap;
     int active,slot,fd,n,lower_n,reuse,skip;
-    int inter,fence,poc;
+    int inter,fence,poc,force;
+    struct prefix_state prefix;
     uint8_t *upper,*lower,*joined;
     unsigned seq;
     int64_t sof;
@@ -69,7 +103,7 @@ static void *encode_lower(void *arg) {
     int imported=0;
     if (j->fence>=0) permit(RM10_ARM,j->fence,j->slot,H-TOP);
     int n=j->reuse ? j->lower_n :
-        ve_frame_dma(j->lo,NULL,FULL,j->lower,FULL,!j->inter,j->fd,&imported);
+        ve_frame_dma(j->lo,NULL,FULL,j->lower,FULL,!j->inter || j->force,j->fd,&imported);
     int64_t end=ns();
     CHECK((j->reuse || imported) && n>0);
     if (j->fence>=0) {
@@ -84,14 +118,14 @@ static void *encode_lower(void *arg) {
         struct inter_parts pair;
         size_t len=inter_pair(&pair,FULL,j->upper,j->n,j->lower,n,j->poc);
         CHECK(len && len<=FULL);
-        publish(j->seq,j->sof,end,NULL,(int)len,!j->poc,&pair.idr);
+        publish(j->seq,j->sof,end,NULL,(int)len,!j->poc,&pair.idr,j->prefix.n);
         return NULL;
     }
     struct idr_parts parts;
     size_t len=j->joined ? idr_pair(j->joined,FULL,j->upper,j->n,j->lower,n)
                          : idr_parts(&parts,FULL,j->upper,j->n,j->lower,n);
     CHECK(len && len<=FULL);
-    publish(j->seq,j->sof,end,j->joined,(int)len,1,j->joined?NULL:&parts);
+    publish(j->seq,j->sof,end,j->joined,(int)len,1,j->joined?NULL:&parts,0);
     return NULL;
 }
 static void requeue(int fd,int slot,uint8_t **map,int stamp) {
@@ -111,8 +145,17 @@ int main(int argc,char **argv) {
     struct rlimit limit={0,0};
     CHECK(!setrlimit(RLIMIT_CORE,&limit) && getuid()!=0);
     if (argc==2 && !strcmp(argv[1],"crop")) { verify_crop(TOP); return 0; }
-    CHECK(argc==4);
-    int mode=number(argv[1]),frames=number(argv[2]),early=(mode==EARLY || mode==FAST || (mode>=STAGED && mode!=SERIAL_P));
+    int refresh=argc==5 && !strcmp(argv[4],"refresh");
+    CHECK(argc==4 || refresh);
+    profile=number(argv[1]);
+    CHECK(profile<=GATED_COPY);
+    int native=profile>=HW_PART;
+    CHECK(!refresh || native);
+    int stream=profile==GATED_SEND || profile==GATED_NEON || profile==LATE_NEON || profile==GATED_COPY;
+    int neon=profile==GATED_NEON || profile==LATE_NEON;
+    int mode=!native ? profile : profile==LATE_NEON ? SERIAL_P :
+        (profile==HW_PART || profile==NATIVE_WHOLE) ? NORMAL : INTER;
+    int frames=number(argv[2]),early=(mode==EARLY || mode==FAST || (mode>=STAGED && mode!=SERIAL_P));
     int split=mode>=LATE;
     int overlap=mode>=OVERLAP,cache=(mode>=CACHE && mode<=UPPER) || mode==MEMO;
     int inter=mode==INTER || mode==SERIAL_P;
@@ -123,8 +166,13 @@ int main(int argc,char **argv) {
     }
     CHECK(mode<=SERIAL_P && frames>0 && frames<=2000);
     struct stat st;
-    wire=number(argv[3]);
-    CHECK(wire>2 && !fstat(wire,&st) && S_ISFIFO(st.st_mode));
+    if(native) {
+        CHECK(!strcmp(argv[3],"direct"));
+        wire=native_connect();
+    } else {
+        wire=number(argv[3]);
+        CHECK(wire>2 && !fstat(wire,&st) && S_ISFIFO(st.st_mode));
+    }
     CHECK(signal(SIGPIPE,SIG_IGN)!=SIG_ERR);
     struct utsname u;
     CHECK(!uname(&u) && !strcmp(u.release,"6.12.69-rm10-slice1"));
@@ -148,7 +196,8 @@ int main(int argc,char **argv) {
     unsigned char *map[BUFS], *tmp=NULL, *out=malloc(FULL);
     size_t sizes[BUFS];
     CHECK(out); memset(out,0,FULL);
-    Encoder *hi=ve_create(W,split?TOP:H,265,split?TOP*LAB_RATE/H:LAB_RATE,(mode && !inter)?1:60);
+    Encoder *hi=ve_create_parts(W,split?TOP:H,265,split?TOP*LAB_RATE/H:LAB_RATE,
+                                (mode && !inter)?1:60,profile==HW_PART?23:0);
     CHECK(hi);
     struct pair_job job={.overlap=overlap,.inter=inter,.fence=-1};
     if (overlap) CHECK(!sem_init(&job.verified,0,0));
@@ -179,6 +228,12 @@ int main(int argc,char **argv) {
         } else tmp=malloc(size);
         CHECK(tmp && job.upper && job.lower && (fast || overlap || job.joined));
     }
+    if(refresh) {
+        _Static_assert(704 >= TOP+EDGE && TOP >= EDGE, "refresh covers seam");
+        refresh_roi(hi,split?TOP:704);
+        if(split)refresh_roi(job.lo,704-TOP);
+        puts("refresh 704 18");
+    }
     int dma[BUFS];
     for (int i=0;i<BUFS;i++) {
         buf.index=i;
@@ -192,7 +247,7 @@ int main(int argc,char **argv) {
         requeue(fd,i,map,split);
     }
     CHECK(!ioctl(fd,VIDIOC_STREAMON,&type));
-    unsigned prev=0;
+    unsigned prev=0, key_index=0;
     int64_t sent=0;
     for (int i=0;i<frames;i++) {
         wait_readable(fd);
@@ -204,7 +259,24 @@ int main(int argc,char **argv) {
         CHECK(!i || seq>prev);
         prev=seq;
         int64_t start=0,top_done=0,fe=0;
+        int force=0;
+        if(native) {
+            uint8_t cmd[64];
+            ssize_t got=recv(wire,cmd,sizeof(cmd),MSG_DONTWAIT);
+            if(got>0)force=1;
+            else if(!got || (errno!=EINTR && errno!=EAGAIN)) {
+                if(early) {
+                    int stop_fence;
+                    memcpy(&stop_fence,buf.timecode.userbits,sizeof(stop_fence));
+                    wait_readable(stop_fence);
+                    fence_time(stop_fence,1);
+                    close(stop_fence);
+                }
+                break;
+            }
+        }
         if (split) {
+            int64_t copied=0,copy_start=0;
             int fence=-1;
             if (early) {
                 memcpy(&fence,buf.timecode.userbits,sizeof(fence));
@@ -221,7 +293,10 @@ int main(int argc,char **argv) {
             }
             if (!use_top) {
                 if (fast) CHECK(!mpp_buffer_sync_begin(staging));
-                snapshot(tmp,map[slot],0,TOP);
+                copy_start=ns();
+                if(neon || profile==GATED_COPY)vector_snapshot(tmp,map[slot],TOP);
+                else snapshot(tmp,map[slot],0,TOP);
+                copied=ns();
                 if (fast) CHECK(!mpp_buffer_sync_end(staging));
                 if (mode==INTER) {
                     if (!i) {
@@ -234,7 +309,7 @@ int main(int argc,char **argv) {
                 int imported=0;
                 n=(fast && !staged)?
                     ve_frame_dma(hi,NULL,size,out,FULL,1,mpp_buffer_get_fd(staging),&imported)
-                    :ve_frame(hi,tmp,size,out,FULL,!inter);
+                    :ve_frame(hi,tmp,size,out,FULL,!inter || force);
                 CHECK(!fast || staged || imported);
                 top_done=ns();
                 if (mode==INTER) permit(RM10_DONE,fence,slot,TOP);
@@ -263,7 +338,10 @@ int main(int argc,char **argv) {
                 if (mode==INTER) close(fence);
                 break;
             }
-            job.poc=i%60;
+            if(force)key_index=i;
+            job.poc=(i-key_index)%60;
+            job.force=force;
+            job.prefix=(struct prefix_state){.sof=sof};
             job.fence=mode==INTER?fence:-1;
             if (!use_top) {
                 uint8_t *swap=job.upper; job.upper=out; out=swap;
@@ -279,21 +357,32 @@ int main(int argc,char **argv) {
             if (overlap) {
                 // The lower DMA read and CPU validation can run concurrently
                 // after FE. The sender is blocked until validation succeeds.
+                int64_t v0=ns();
                 if (fast) CHECK(!mpp_buffer_sync_ro_begin(staging));
-                CHECK(!marked(tmp,TOP) && same(tmp,map[slot],TOP));
+                CHECK(neon ? vector_equal(tmp,map[slot],TOP) :
+                      !marked(tmp,TOP) && same(tmp,map[slot],TOP));
                 if (fast) CHECK(!mpp_buffer_sync_ro_end(staging));
+                int64_t checked=ns();
+                if(stream && job.poc) {
+                    CHECK(inter_header(job.upper,job.n,job.poc));
+                    prefix_send(&job.prefix,job.upper,job.n);
+                }
+                if(native)printf("v %u %" PRId64 " %" PRId64 " %" PRId64 " %zu\n",
+                    seq,copied-copy_start,checked-v0,checked,job.prefix.n);
                 CHECK(!sem_post(&job.verified));
             }
         } else {
             int imported=0;
             start=ns();
-            int n=ve_frame_dma(hi,NULL,FULL,out,FULL,mode==IDR,dma[slot],&imported);
+            struct prefix_state pre={.sof=sof};
+            int n=ve_frame_parts(hi,NULL,FULL,out,FULL,mode==IDR || force,dma[slot],&imported,
+                                 profile==HW_PART ? prefix_send : NULL,&pre);
             int64_t end=ns();
             CHECK(imported && n>6);
             int key=!memcmp(out,sc,4) && out[4]==64;
             CHECK((mode==NORMAL && i) || key);
             requeue(fd,slot,map,0);
-            publish(seq,sof,end,out,n,key,NULL);
+            publish(seq,sof,end,out,n,key,NULL,pre.n);
             if (wire<0) break;
         }
         printf("t %u %" PRId64 " %" PRId64 " %" PRId64 " %" PRId64 " %" PRId64 "\n",

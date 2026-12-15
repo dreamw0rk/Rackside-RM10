@@ -1,6 +1,6 @@
 """One bounded capture in a dedicated, temporary 6.12 Moonlight test boot."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 import errno
 import os
 from pathlib import Path
@@ -33,13 +33,16 @@ def reader():
     raise TimeoutError("No reader")
 
 
-def run(mode, count):
-    check(mode in range(14) and 60 <= count <= 2000, "Test configuration")
+def run(mode, count, refresh=False):
+    check(mode in range(21) and 60 <= count <= 2000, "Test configuration")
     check(os.geteuid() == 0, "Need root for the capture controls")
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     idle()
-    for p in (ROOT, PROBE, PIPE):
+    native = mode >= 14
+    check(not refresh or native, "Refresh requires native mode")
+    gated = mode in (12, 15, 16, 17, 20)
+    for p in ((ROOT, PROBE) if native else (ROOT, PROBE, PIPE)):
         st = p.lstat()
         check(st.st_uid == 0 and not st.st_mode & 0o022, "Unsafe lab path")
         if p == PIPE:
@@ -62,31 +65,39 @@ def run(mode, count):
         check=True,
         timeout=8 + count / 35,
     )
-    if mode >= 2:
+    if mode >= 2 and mode not in (14, 19):
         sp.run([PROBE, "crop"], **child, env={})
-    with os.fdopen(reader(), "wb", buffering=0) as wire:
+    with (nullcontext(None) if native else os.fdopen(reader(), "wb", buffering=0)) as wire:
         try:
             with (
-                setup(576 if mode in (3, 4, 6, 7, 8, 9, 10, 11, 12) else 0),
+                setup(576 if gated or mode in (3, 4, 6, 7, 8, 9, 10, 11) else 0),
                 WAIT.open() as wf,
                 LOW.open() as lf,
                 SINK.open() as df,
                 ExitStack() as gate,
             ):
-                descriptors = (wf.fileno(), lf.fileno(), df.fileno(), wire.fileno())
+                descriptors = (wf.fileno(), lf.fileno(), df.fileno())
+                if wire is not None:
+                    descriptors += (wire.fileno(),)
                 env = dict(
                     RM10_WAIT_FD=str(wf.fileno()),
                     RM10_LOW_FD=str(lf.fileno()),
                     RM10_DUMMY_FD=str(df.fileno()),
                 )
-                if mode == 12:
+                if gated:
                     node = Path("/dev/rm10-dvbm")
                     check(stat.S_ISCHR(node.lstat().st_mode), "DVBM gate missing")
                     g = gate.enter_context(node.open("rb", buffering=0))
                     env["RM10_GATE_FD"] = str(g.fileno())
                     descriptors += (g.fileno(),)
+                if native:
+                    print("armed", file=sys.stderr, flush=True)
+                target = "direct" if native else str(wire.fileno())
+                args = [PROBE, str(mode), str(count), target]
+                if refresh:
+                    args.append("refresh")
                 sp.run(
-                    [PROBE, str(mode), str(count), str(wire.fileno())],
+                    args,
                     env=env,
                     pass_fds=descriptors,
                     **child,
@@ -96,4 +107,5 @@ def run(mode, count):
 
 
 if __name__ == "__main__":
-    run(int(sys.argv[1]), int(sys.argv[2]))
+    check(sys.argv[3:] in ([], ["refresh"]), "Unknown option")
+    run(int(sys.argv[1]), int(sys.argv[2]), len(sys.argv) == 4)

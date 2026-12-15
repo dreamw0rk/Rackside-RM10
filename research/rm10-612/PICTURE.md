@@ -206,3 +206,72 @@ Mode 12 completed the top before frame end on 784 of 840 measured frames.
 Pooled medians were 25.859 ms to encoder output and 34.096 ms to VideoToolbox,
 versus 28.419 and 34.220 ms for mode 0. At 11.801 versus 0.615 Mbps on the
 low-motion input, the measured tradeoff favors the existing full-frame path.
+
+## Native Moonlight trials on 6.12
+
+The native modes use the same geometry and restricted GOP as the paired
+experiment. Use the one-shot image with dvbm.patch and the patched VEPU511
+driver. The tested image digest is
+`6f7e7d2c7e84d26215314eed47c0849a5510063a7a6ead14604e3bdbcece6565`.
+The gate checks each actual submission against the RKCIF slot, fence and
+line state. This is software coordination of two hardware jobs. There is
+no autonomous line handshake between CIF and VEPU. The upper 448 rows
+plus 224 chroma rows still need a 1,548,288-byte private snapshot.
+
+| Mode | Encoder input | Output |
+| --- | --- | --- |
+| 14 | Full capture, MPP partition at CTU row 23 | Allow prefix |
+| 15 | Early top, libc snapshot and comparison | Send joined picture |
+| 16 | Same as 15 | Allow prefix |
+| 17 | Early top, NEON snapshot and exact comparison | Allow prefix |
+| 18 | Same band geometry and NEON as 17, both after DQ of the full frame | Allow prefix |
+| 19 | Full capture, one MPP job, no partition | Send whole picture |
+| 20 | Early top, NEON snapshot, libc comparison | Allow prefix |
+
+Build with `RM10_PROBE=picture-probe ./build-line-probe.sh picture`.
+Use the isolated, paired test server described above, with native direct
+video and segmented UDP. Stop its demand worker and both kvmd services
+in the lab. Keep the HDMI bridge and server active. Install line_lab.py,
+picture_lab.py and the executable as root-owned files in /run/rm10-line.
+In the server state directory enable the live-timing flag and ensure the
+three timing files are absent before each client connects. No FIFO is needed.
+Run `python3 -B picture_lab.py 17 840` and wait for the armed message
+before starting the authenticated 11-second Mac probe. Use a 2304×1440
+60 FPS client and 60 Mbps VBR. The optional final argument `refresh`
+requests intra at QP 18 across the first 704 lines to exercise the transport
+on quiet HDMI. It changes encoding decisions without changing the pixels.
+
+The launcher checks ownership, trial boot, idle state, temperature and
+mode. It restores capture controls when the child exits. Capture runs as
+kvmd. C connects to the session-specific socket using the lease inode.
+For early modes, wait_line 576 is required. A P prefix can leave only
+after the frame fence, complete byte comparison, sentinel check and slice
+header validation. The lower job reads the completed DMA buffer in parallel
+with these checks. The upper bytes are omitted from the continuation.
+IDR and small frames stay whole. The Rust packetizer chooses a legal RTP
+boundary. Gaps, mismatches and unsupported headers abort the experiment.
+The previous seam safety and restricted prediction limitations still apply.
+
+### Replay
+
+Store stdout as LABEL.rows, live.socket as LABEL.socket, and live.tail
+as LABEL.tail (empty for no splits). Store Mac times under
+build/LABEL-0-live.client. Use one chronological clock.txt for the boot.
+Archive only numeric timings and the kernel gate reports in journal.log.
+Use labels like a14 and c17 with the mode as the suffix. Pass all labels
+in capture order to `python3 native_stats.py LAB a14 c17`. For each
+session, the window runs from 2 s inclusive to 10 s exclusive relative
+to the first SOF. Triples are median, p95 and maximum in milliseconds.
+The udp field uses the last matching batch, including the continuation.
+The mac field ends at VideoToolbox completion. Only this last stage needs
+cross-device clock calibration. Do not combine refresh results from
+different input scenes for an equal-load comparison.
+
+Use `python3 -B -m unittest discover` here. Build test-line-neon.c for
+AArch64 with assertions enabled. Test both the vector and scalar-tail
+implementations of the existing Moonlight packet_cost example in separate
+build directories. For the scalar reference, remove only the unsafe
+16-byte loop in transport/rm10.rs, starting the fallback at zero. Keep
+AES and PMULL enabled for both. With identical synthetic sizes, collect
+scalar.cost and vector.cost in matching order for checksum and cost
+comparison. Code inspection cannot measure SIMD pipeline utilization.

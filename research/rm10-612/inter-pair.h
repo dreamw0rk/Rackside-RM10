@@ -8,41 +8,44 @@ struct inter_parts {
     struct idr_parts idr;
     uint8_t head[14];
 };
+// The top can be sent separately only after it passes this same header check.
+static inline unsigned inter_header(const uint8_t *p, size_t n, unsigned poc) {
+    if (!poc || poc >= 60) return 0;
+    if (n < 15 || memcmp(p, sc, 4) || p[4] != 2 || p[5] != 1 ||
+        idr_start(p + 4, n - 4) != n - 4)
+        return 0;
+    p += 6;
+    // TRAIL_R, first slice, PPS 0, P, 16-bit POC, exactly one negative
+    // reference (-1), SAO, one L0 entry, CABAC init, 3 merge candidates.
+    uint64_t header = 0;
+    for (int j = 0; j < 35; j++)
+        header = (header << 1) | idr_bit(p, j);
+    if (header != ((26ULL << 30) | (poc << 14) | 0xbeb))
+        return 0;
+    unsigned z = 0;
+    while (z < 6 && !idr_bit(p, 35 + z))
+        z++;
+    if (z == 6)
+        return 0;
+    unsigned end = 36 + 2 * z;
+    if (n <= 6 + (end + 8) / 8 || !idr_bit(p, end))
+        return 0;
+    for (unsigned j = end + 1; j % 8; j++)
+        if (idr_bit(p, j))
+            return 0;
+    return end;
+}
+
 static inline size_t inter_pair(struct inter_parts *parts, size_t cap, const uint8_t *a, size_t na,
                                 const uint8_t *b, size_t nb, unsigned poc) {
     if (!poc)
         return idr_parts(&parts->idr, cap, a, na, b, nb);
     if (poc >= 60 || na > cap || nb > cap - na)
         return 0;
-    unsigned stop = 0, skip = 0;
-    for (int i = 0; i < 2; i++) {
-        const uint8_t *p = i ? b : a;
-        size_t n = i ? nb : na;
-        if (n < 15 || memcmp(p, sc, 4) || p[4] != 2 || p[5] != 1 ||
-            idr_start(p + 4, n - 4) != n - 4)
-            return 0;
-        p += 6;
-        // TRAIL_R, first slice, PPS 0, P, 16-bit POC, exactly one negative
-        // reference (-1), SAO, one L0 entry, CABAC init, 3 merge candidates.
-        uint64_t header = 0;
-        for (int j = 0; j < 35; j++)
-            header = (header << 1) | idr_bit(p, j);
-        if (header != ((26ULL << 30) | (poc << 14) | 0xbeb))
-            return 0;
-        unsigned z = 0;
-        while (z < 6 && !idr_bit(p, 35 + z))
-            z++;
-        if (z == 6)
-            return 0;
-        unsigned end = 36 + 2 * z;
-        if (n <= 6 + (end + 8) / 8 || !idr_bit(p, end))
-            return 0;
-        for (unsigned j = end + 1; j % 8; j++)
-            if (idr_bit(p, j))
-                return 0;
-        stop = end + 12;
-        skip = 6 + (end + 8) / 8;
-    }
+    unsigned end = inter_header(b, nb, poc);
+    if (!end || !inter_header(a, na, poc)) return 0;
+    unsigned stop = end + 12;
+    unsigned skip = 6 + (end + 8) / 8;
     // No IRAP flag on P slices. Insert 12 bits immediately after PPS ID.
     size_t nh = 6 + (stop + 8) / 8;
     if (nh > sizeof(parts->head) || cap - na - nb < nh - skip)
