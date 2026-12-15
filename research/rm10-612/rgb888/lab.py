@@ -367,13 +367,8 @@ def capture(rgb):
     score = chart.check(log.stdout, rgb)
     event("chart", **score)
     if rgb:
-        d = snapshot("after-rgb")
-        require(
-            verified(d, (1920, 1080))
-            and d["tx"] == RGB
-            and hardware("after-frame") == TARGET,
-            "format changed",
-        )
+        # A later autonomous PLL reset is a stability failure, separate from
+        # the identity of the already acquired and fully validated chart.
         with P("test.rgb").open("xb") as f:
             f.write(log.stdout)
         event(
@@ -381,6 +376,14 @@ def capture(rgb):
             bytes=len(log.stdout),
             sha256=hashlib.sha256(log.stdout).hexdigest(),
         )
+        d = snapshot("after-rgb")
+        stable = (
+            verified(d, (1920, 1080))
+            and d["tx"] == RGB
+            and hardware("after-frame") == TARGET
+        )
+        event("post-frame-stability", stable=stable)
+        require(stable, "format changed after chart capture")
 
 
 def load(active):

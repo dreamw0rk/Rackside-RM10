@@ -50,6 +50,43 @@ class Test(unittest.TestCase):
         damaged = raw[: -len(bottom)] + bytes(len(bottom))
         self.assertRaises(ValueError, chart.check, damaged, True)
 
+    def test_recognized_capture_survives_clock_revert(self):
+        with (
+            patch.object(lab, "ready", return_value=True),
+            patch.object(
+                lab.sp,
+                "run",
+                return_value=lab.sp.CompletedProcess([], 0, stdout=b"fixture"),
+            ),
+            patch.object(chart, "check", return_value={"cells": 24}),
+            patch.object(
+                lab,
+                "snapshot",
+                return_value={"wh": (1920, 1080), "lock": 85, "tx": lab.RGB},
+            ),
+            patch.object(
+                lab, "hardware", return_value=lab.ORIGINAL[:1] + lab.TARGET[1:]
+            ),
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError, "format changed after chart capture"
+            ):
+                lab.capture(True)
+            self.assertEqual(P("test.rgb").read_bytes(), b"fixture")
+
+    def test_unknown_capture_is_discarded(self):
+        with (
+            patch.object(lab, "ready", return_value=True),
+            patch.object(
+                lab.sp,
+                "run",
+                return_value=lab.sp.CompletedProcess([], 0, stdout=b"fixture"),
+            ),
+        ):
+            with self.assertRaisesRegex(ValueError, "wrong byte count"):
+                lab.capture(True)
+            self.assertFalse(P("test.rgb").exists())
+
     def test_no_viewer_or_timer(self):
         with (
             patch.object(lab, "ready", return_value=False),
