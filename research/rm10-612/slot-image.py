@@ -125,6 +125,11 @@ def image(args):
             require(base.digest(files[dest][2]) == digest, "Unknown system page " + dest)
             put(dest, (extras / source).read_bytes(), files[dest][1][1], replace=True)
             changes_allowed.add(dest)
+        import video_ui
+        for page in video_ui.BASE:
+            dest = "usr/share/kvmd/web/" + page
+            put(dest, video_ui.render(page, files[dest][2]), files[dest][1][1], replace=True)
+            changes_allowed.add(dest)
         os_id = "usr/lib/os-release"
         release = files[os_id][2].replace(b"local Direct Hybrid 2.1.2", b"local 6.12 HEVC RC2.2")
         release = release.replace(b"hybrid212", b"hevc612rc22")

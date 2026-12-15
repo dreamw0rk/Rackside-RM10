@@ -547,11 +547,19 @@ function moonlightPanel() {
 		adaptive.disabled = !dvbm;
 		$("ml-tuning").hidden = !dvbm;
 		$("ml-extra").hidden = !dvbm || adaptive.value === "0";
-		$("ml-summary").textContent = (s.signal ? s.signal.replace("x", " × ") : "No signal") +
-			(s.video.adaptive && s.ready === "dvbm" ? " · Adaptive requested" : " · 4:2:0");
-		const warning = !dvbm ? "Full-frame capture uses 4:2:0. Select DVBM and 2304 × 1440 for adaptive color." :
-			adaptive.value === "1" ? "Experimental. The enhanced Mac client restores color on still frames. Stock Moonlight shows 4:2:0. Detail traffic adds to the main bitrate." :
-			"Standard HEVC works with stock Moonlight. Color tuning applies to DVBM at 2304 × 1440.";
+		// Show saved server preferences separately from the editable draft.
+		// A requested color layer does not prove a client has applied it.
+		const ready = s.ready === "dvbm" && s.signal === "2304x1440";
+		const configured = s.video.adaptive === 1;
+		const color = !configured ? "4:2:0" : ready ? "Adaptive 4:2:2 selected" : "4:2:0 · adaptive unavailable";
+		$("ml-summary").textContent = (s.signal ? s.signal.replace("x", " × ") : "No signal") + " · " + color;
+		$("ml-main-rate").textContent = ready && s.video.cap ?
+			"Limit " + s.video.cap + " Mbps" : "Client · up to 60 Mbps";
+		$("ml-color-rate").textContent = !configured ? "Off" : !ready ? "Unavailable" :
+			s.video.aux + " Mbps target · on demand";
+		const warning = !dvbm ? "Adaptive color needs DVBM and 2304 × 1440. Full frame uses 4:2:0." :
+			adaptive.value === "1" ? "In Moonlight RM10, press F9 to toggle extra color on still areas. Standard clients show the 4:2:0 base." :
+			"Standard Moonlight uses H.265 at 4:2:0. Choose Adaptive for finer color on still text in Moonlight RM10.";
 		$("ml-warning").textContent = warning + (res === s.video.resolution ? "" :
 			" Changing resolution interrupts HDMI. Your remote desktop may need to reconnect.");
 		$("ml-save").disabled = $("ml-revert").disabled = locked || !dirty;
@@ -588,9 +596,9 @@ function moonlightPanel() {
 		$("ml-state").textContent = label;
 		$("ml-state").className = "sy-badge" + (waiting || fallback || (!s.running && s.enabled) ? " warn" : s.running ? " ok" : "");
 		const colors = {srgb: "sRGB", bt709: "BT.709", bt601: "BT.601", bt2020: "BT.2020"};
-		$("ml-color").textContent = "HDMI input · " + (colors[s.hdmi] || "Unknown color space") + "  ·  Base stream · HEVC 8-bit 4:2:0";
+		$("ml-color").textContent = "HDMI input · " + (colors[s.hdmi] || "Unknown color space") + " · Base video · 8-bit 4:2:0";
 		const path = s.ready === "dvbm" ? "DVBM" : "Full frame";
-		const mode = s.running ? "H.265 · " + path + (fallback ? " (fallback)" : "") + " · " : "";
+		const mode = s.running ? path + (fallback ? " (fallback)" : "") + " · " : "";
 		$("ml-detail").textContent = updating ? "Applying settings…" : mode + (s.enabled ? "Starts at boot" : "Autostart off");
 		$("ml-power").textContent = s.running ? "Turn off" : s.enabled ? "Restart" : "Turn on";
 		$("ml-power").disabled = locked || (!s.configured && !s.running);
@@ -623,10 +631,15 @@ function moonlightPanel() {
 				dirty = false;
 				$("ml-saved").textContent = "Applied until reboot";
 			}
+			const followLink = !supported && location.hash === "#moonlight";
 			supported = true;
 			$("moonlight").hidden = false;
 			updating = false;
 			render(result);
+			if (followLink) {
+				$("ml-options").open = true;
+				$("moonlight").scrollIntoView({block: "start"});
+			}
 			if ($("ml-error").dataset.offline) $("ml-error").hidden = true;
 		} catch (ex) {
 			if (token !== generation || !supported) return;

@@ -10,9 +10,9 @@
 	<link rel="stylesheet" href="../share/css/start.css">
 	<link rel="stylesheet" href="../network/network.css">
 	<link rel="stylesheet" href="../privacy/privacy.css">
-	<link rel="stylesheet" href="system.css?v=adapt1">
+	<link rel="stylesheet" href="system.css?v=video3">
 	<link rel="stylesheet" href="../share/css/user.css">
-	<script type="module" src="main.js?v=adapt1"></script>
+	<script type="module" src="main.js?v=video3"></script>
 </head>
 <body>
 	<div class="start-box">
@@ -23,7 +23,7 @@
 			<div class="net-error" id="error" role="alert" hidden></div>
 
 			<section id="moonlight" hidden aria-labelledby="ml-title">
-				<h2 id="ml-title">Moonlight</h2>
+				<h2 id="ml-title">Moonlight <span>H.265 · HEVC</span></h2>
 				<div class="net-card sy-up">
 					<div class="sy-row">
 						<div>
@@ -34,7 +34,7 @@
 					</div>
 					<div class="sy-row ml-route">
 						<div class="sy-grow">
-							<div class="net-strong">Preferred capture</div>
+							<div class="net-strong">Capture method</div>
 							<div class="net-small">DVBM starts encoding during capture at 2304 × 1440, 60 Hz.</div>
 						</div>
 						<div class="sy-buttons" role="group" aria-label="Preferred capture">
@@ -48,8 +48,12 @@
 					</div>
 					<div class="net-small" id="ml-lock" hidden>Disconnect Moonlight to change settings.</div>
 					<div class="net-small" id="ml-color"></div>
+					<div class="ml-rates">
+						<div><span>Main video · H.265</span><strong id="ml-main-rate"></strong></div>
+						<div><span>Adaptive color · 4:2:2</span><strong id="ml-color-rate"></strong></div>
+					</div>
 					<details id="ml-options" hidden>
-						<summary>Video settings <span id="ml-summary"></span></summary>
+						<summary>Moonlight video <span id="ml-summary"></span></summary>
 						<fieldset id="ml-fields">
 							<div class="ml-grid">
 								<label>Preferred HDMI resolution
@@ -70,15 +74,15 @@
 							<p id="ml-warning" class="net-small"></p>
 							<div id="ml-tuning">
 								<div class="ml-grid">
-									<label>Main bitrate limit
+									<label>Main H.265 bitrate limit
 										<select id="ml-cap">
-											<option value="0">Client setting · up to 60 Mbps</option>
+											<option value="0">Client · max 60 Mbps</option>
 											<option value="10">10 Mbps</option><option value="20">20 Mbps</option>
 											<option value="30">30 Mbps</option><option value="40">40 Mbps</option>
 											<option value="50">50 Mbps</option><option value="60">60 Mbps</option>
 										</select>
 									</label>
-									<label>Text color · chroma QP
+									<label>Text color · chroma QP offset
 										<select id="ml-boost">
 											<option value="0">0 · Default</option><option value="3">−3</option>
 											<option value="6">−6</option><option value="9">−9 · Tuned</option>
@@ -86,20 +90,29 @@
 										</select>
 									</label>
 								</div>
-								<div class="ml-grid" id="ml-extra" hidden>
-									<label>Detail bitrate
-										<select id="ml-aux">
-											<option value="5">5 Mbps</option><option value="10">10 Mbps</option>
-											<option value="15">15 Mbps</option><option value="20">20 Mbps</option>
-											<option value="25">25 Mbps</option><option value="30">30 Mbps</option>
-										</select>
-									</label>
-									<label>Stillness before detail (ms)<input type="number" id="ml-idle" min="150" max="2000" required></label>
-									<label>Resend detail every (ms)<input type="number" id="ml-repeat" min="500" max="10000" required></label>
-									<label>Maximum wait per still frame (µs)<input type="number" id="ml-wait" min="0" max="3500" required></label>
+								<div id="ml-extra" hidden>
+									<h3>Adaptive color layer</h3>
+									<div class="ml-grid">
+										<label>Color layer bitrate target
+											<select id="ml-aux">
+												<option value="5">5 Mbps</option><option value="10">10 Mbps</option>
+												<option value="15">15 Mbps</option><option value="20">20 Mbps</option>
+												<option value="25">25 Mbps</option><option value="30">30 Mbps</option>
+											</select>
+										</label>
+										<p class="net-small ml-hint">Up to 30 Mbps for color detail only. Updates are intermittent. The main H.265 stream keeps its own limit.</p>
+									</div>
+									<details class="ml-advanced">
+										<summary>Advanced timing</summary>
+										<div class="ml-grid">
+											<label>Stillness before detail (ms)<input type="number" id="ml-idle" min="150" max="2000" required></label>
+											<label>Resend detail every (ms)<input type="number" id="ml-repeat" min="500" max="10000" required></label>
+											<label>Maximum wait per still frame (µs)<input type="number" id="ml-wait" min="0" max="3500" required></label>
+										</div>
+									</details>
 								</div>
 							</div>
-							<p class="net-small">Settings last until reboot. Match the resolution in Moonlight. An attached loop-out monitor can override the HDMI preference.</p>
+							<p class="net-small">Video settings reset on reboot. Match the HDMI resolution in the app. A loop-out monitor can override the preferred resolution.</p>
 							<div class="sy-row">
 								<span class="net-small" id="ml-saved" role="status"></span>
 								<div class="sy-buttons">

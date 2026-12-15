@@ -1,0 +1,50 @@
+/* The same link appears before the browser modes and on the device index. */
+a.rm-video-link {
+  display: flex; align-items: center; gap: 12px; box-sizing: border-box;
+  color: #eaf5ff; background: #223346; border: 1px solid #496685;
+  border-radius: 7px; padding: 12px 14px; margin: 12px 4px 16px;
+  text-align: left; text-decoration: none; line-height: 1.4; font-size: 15px;
+}
+a.rm-video-link:hover, a.rm-video-link:focus-visible { border-color: #91cbff; background: #2a4159; }
+.rm-video-link svg, .rm-video-action { color: #aad6ff; flex: none; }
+.rm-video-action { font-size: .9em; margin-left: auto; font-weight: 600; }
+.rm-codec { color: #b8dcff; margin-left: .35em; font-variant-numeric: tabular-nums; }
+.rm-video-caption { display: block; color: #bdccdb; font-size: .87em; }
+#system-menu .rm-video-link { margin: 0 0 4px; font-size: 13px; padding: 8px 10px; gap: 8px; }
+#system-menu .rm-video-link svg { width: 20px; }
+#system-menu .rm-video-link .rm-video-caption { font-size: 12px; }
+#stream-mode .rm-hybrid-info {
+  margin-top: 6px; max-width: 244px; font-size: 12px; color: #b7cce0;
+  line-height: 1.4; white-space: normal;
+}
+#stream-mode:not(:has(#stream-mode-radio-hybrid:checked)) .rm-hybrid-info,
+#system-menu:has(#stream-mode-radio-hybrid:checked, #stream-mode-radio-mjpeg:checked) :is(#stream-h264-bitrate, #stream-h264-gop),
+#system-menu:has(#stream-mode-radio-janus:checked, #stream-mode-radio-media:checked, #stream-mode-radio-hybrid:checked) #stream-quality {
+  display: none;
+}
+#hybrid-controls td:last-child { display: flex; flex-wrap: wrap; gap: 5px; }
+#hybrid-controls td:last-child > * { margin: 0 !important; }
+#hybrid-controls #hybrid-pointer { width: 114px; }
+#hybrid-controls #hybrid-pacing { width: 78px; }
+
+@media (max-width: 470px) {
+  #navbar div#system-menu.menu { min-width: 0; width: min(424px, 100vw - 12px); max-width: calc(100vw - 12px); box-sizing: border-box; overflow-x: auto; }
+  #system-menu table.kv { margin-inline: 3px; }
+  #system-menu table.kv td.tip { white-space: normal; }
+  #system-menu #hybrid-controls td:first-child { white-space: normal; }
+  #system-menu #hybrid-controls td:last-child { max-width: 232px; }
+  #system-menu #stream-mode .radio-box label { padding-inline: 5px; }
+  #system-menu .rm-video-link { white-space: normal; }
+  #system-menu .rm-video-link svg { display: none; }
+}
+@media (max-width: 440px) {
+  #system-menu > .buttons button { padding-inline: 4px; font-size: 13px; }
+  #system-menu > table.kv td.value { white-space: normal; }
+  #system-menu table.kv:has(#stream-mode) td:first-child { white-space: normal; }
+  #system-menu .rm-hybrid-info { width: min(217px, 60vw); }
+}
+@media (max-width: 370px) {
+  #system-menu #stream-mode .radio-box { display: grid; grid-template-columns: 1fr 1fr; }
+  #system-menu #stream-mode .radio-box label { justify-content: center; }
+  #system-menu #hybrid-controls td:last-child { max-width: 178px; }
+}
