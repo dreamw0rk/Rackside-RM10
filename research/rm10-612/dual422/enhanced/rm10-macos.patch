@@ -230,3 +230,29 @@ index ee95bbe..7f5547d 100644
 @@ -1045 +1043 @@
 -			package = B10000032F00000000E39078 /* XCRemoteSwiftPackageReference "Sparkle" */;
 +			package = B10000032F00000000E39078 /* XCLocalSwiftPackageReference "Sparkle" */;
+diff --git a/Limelight/Network/PairManager.m b/Limelight/Network/PairManager.m
+index dc7cbc0..cc2ef8d 100644
+--- a/Limelight/Network/PairManager.m
++++ b/Limelight/Network/PairManager.m
+@@ -114,2 +114,5 @@ - (void) initiatePairWithPin:(NSString*)PIN forServerMajorVersion:(int)serverMaj
+-    NSData* salt = [self saltPIN:PIN];
+-    Log(LOG_I, @"PIN: %@, saltedPIN: %@", PIN, salt);
++    // The host receives the random salt only. Keep the four PIN bytes
++    // exclusively in the local key-derivation buffer.
++    NSData* salt = [Utils randomBytes:16];
++    NSMutableData* saltedPIN = [salt mutableCopy];
++    [saltedPIN appendBytes:[PIN UTF8String] length:4];
+@@ -140 +143 @@ - (void) initiatePairWithPin:(NSString*)PIN forServerMajorVersion:(int)serverMaj
+-        aesKey = [cryptoMan createAESKeyFromSaltSHA256:salt];
++        aesKey = [cryptoMan createAESKeyFromSaltSHA256:saltedPIN];
+@@ -144 +147 @@ - (void) initiatePairWithPin:(NSString*)PIN forServerMajorVersion:(int)serverMaj
+-        aesKey = [cryptoMan createAESKeyFromSaltSHA1:salt];
++        aesKey = [cryptoMan createAESKeyFromSaltSHA1:saltedPIN];
+@@ -250,7 +252,0 @@ - (NSString*) generatePIN {
+-- (NSData*) saltPIN:(NSString*)PIN {
+-    NSMutableData* saltedPIN = [[NSMutableData alloc] initWithCapacity:20];
+-    [saltedPIN appendData:[Utils randomBytes:16]];
+-    [saltedPIN appendBytes:[PIN UTF8String] length:4];
+-    return saltedPIN;
+-}
+-

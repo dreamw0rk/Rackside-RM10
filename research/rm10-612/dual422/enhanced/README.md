@@ -87,3 +87,12 @@ The area metric weights each GPU frame equally and counts only applied
 tiles. Switch segments include warmup. Standard metrics exclude 2 seconds
 of warmup and use a fixed 20-second source interval. Effective FPS counts
 unique completed frames associated with that interval.
+
+## First-time pairing on RC2.4
+
+The network request must contain exactly 16 random salt bytes. PairManager
+keeps the additional four PIN bytes only in the local input to the key
+derivation function. Both SHA-1 and SHA-256 paths use that full local input.
+The app does not log either value. Earlier RM10 builds sent a 20-byte value
+and the server rejected it before requesting approval. Update the client
+before pairing. Confirm the new code only on the intended host.
