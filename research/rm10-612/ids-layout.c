@@ -6,6 +6,7 @@
 CHECK_LAYOUT(Vepu511ControlCfg, enc_clr, VEPU511_CTL_OFFSET, 0x14);
 CHECK_LAYOUT(Vepu511ControlCfg, int_clr, VEPU511_CTL_OFFSET, 0x28);
 CHECK_LAYOUT(Vepu511ControlCfg, dvbm_cfg, VEPU511_CTL_OFFSET, 0x60);
+CHECK_LAYOUT(Vepu511Status, st_enc, VEPU511_STATUS_OFFSET, 0x4020);
 CHECK_LAYOUT(Vepu511ControlCfg, vs_ldly, VEPU511_CTL_OFFSET, 0x18);
 CHECK_LAYOUT(Vepu511FrmCommon, enc_id, VEPU511_FRAME_OFFSET, 0x308);
 CHECK_LAYOUT(Vepu511Dbg, dbg_dvbm_isp1, VEPU511_DBG_OFFSET, 0x516c);
@@ -26,6 +27,10 @@ static uint32_t word(const void *ptr)
 
 int main(void)
 {
+    Vepu511Status status = {0};
+    status.st_enc.dvbm_fcnt_late = 1;
+    if (word(&status.st_enc) != (1u << 20)) return 5;
+    printf("ST_ENC 0x4020 dvbm_fcnt_late=%08x\n", word(&status.st_enc));
     Vepu511ControlCfg clear = {0};
     clear.enc_clr.dvbm_clr = 1;
     clear.int_clr.dvbm_err_clr = 1;

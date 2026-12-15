@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0
 // One ISP write, one imported DMA-BUF, one VEPU511 HEVC job per picture.
 #pragma once
+#include "isp-phase.h"
 #ifdef VE_ADAPTIVE
 #include "dual422/adaptive.h"
 #endif
+struct live_parts {
+    struct prefix_state prefix;
+    unsigned previous;
+};
+
 static void live_prefix(void *opaque,const void *data,size_t n) {
     if(wire<0) return;
     struct rm10_live x;
@@ -13,9 +19,21 @@ static void live_prefix(void *opaque,const void *data,size_t n) {
     unsigned src=x.mid_src & 0x3fff, read=(x.mid_src>>16) & 0x3fff;
     CHECK(x.slice && (x.mid_isp & (1u<<27)) && ((x.mid_isp>>16)&255)==x.frame);
     CHECK(read && read<=src && src<=H);
-    struct prefix_state *pre=opaque;
-    pre->sof=(int64_t)x.sof;
-    prefix_send(pre,data,n);
+    // A post-gap job can report dvbm_fcnt_late only at completion.
+    // Keep its complete bitstream local until RM10_END validates it.
+    struct live_parts *parts=opaque;
+    if(!isp_prefix_allowed(parts->previous,x.seq)) return;
+    parts->prefix.sof=(int64_t)x.sof;
+    prefix_send(&parts->prefix,data,n);
+}
+
+static unsigned live_mode(unsigned requested,uint64_t previous_sof) {
+    if(requested!=69 || !previous_sof) return requested;
+    int delay=isp_rearm_delay(((uint64_t)ns()-previous_sof)/1000);
+    if(!delay) return requested;
+    if(delay<0 || usleep((unsigned)delay)) return 70;
+    // An interrupted or late wakeup must not start another wait loop.
+    return isp_rearm_delay(((uint64_t)ns()-previous_sof)/1000) ? 70 : requested;
 }
 
 static _Atomic int isp_watch;
@@ -87,6 +105,8 @@ static int isp_live(const char *length,const char *dest,int refresh) {
         CHECK(!pthread_create(&watcher,NULL,report_live,NULL));
     }
     unsigned prev=0;
+    uint64_t previous_sof=0;
+    unsigned active_mode=variant;
     uint64_t total=0, gaps=0, early=0;
     int ended=0;
     for(uint64_t i=0;session || i<(uint64_t)frames;i++) {
@@ -98,10 +118,15 @@ static int isp_live(const char *length,const char *dest,int refresh) {
             else if(!got || (errno!=EINTR && errno!=EAGAIN)) ended=1;
             if(ended) wire=-1;
         }
+        unsigned selected=live_mode(variant,previous_sof);
+        if(selected!=active_mode) {
+            CHECK(!ioctl(gate,RM10_VARIANT,&selected));
+            active_mode=selected;
+        }
         bind_input(RM10_OBSERVE,dma,-1,ended || (!session && i+1==(uint64_t)frames));
         int imported=0;
-        struct prefix_state pre={0};
-        int n=ve_frame_parts(enc,NULL,FULL,out,FULL,force,dma,&imported,live_prefix,&pre);
+        struct live_parts parts={.previous=prev};
+        int n=ve_frame_parts(enc,NULL,FULL,out,FULL,force,dma,&imported,live_prefix,&parts);
         int64_t end=ns();
         struct rm10_live x;
         struct rm10_meter r;
@@ -125,14 +150,15 @@ static int isp_live(const char *length,const char *dest,int refresh) {
             exit(1);
         }
         CHECK(x.sof<=r.start && r.start<x.fe && r.finish>r.start && r.finish<=(uint64_t)end);
-        CHECK(!pre.n || (uint64_t)pre.sof==x.sof);
+        CHECK(!parts.prefix.n || (uint64_t)parts.prefix.sof==x.sof);
         if(prev) gaps+=x.seq-prev-1;
         prev=x.seq;
+        previous_sof=x.sof;
         if(ended) break;
         int key=!memcmp(out,sc,4) && out[4]==64;
         CHECK(i || key);
         total++;
-        early+=!!pre.n;
+        early+=!!parts.prefix.n;
         if(trace_video) {
             printf("w %u %llu 0 %llu 0 %u 0 1\n",x.seq,
                    (unsigned long long)r.start,(unsigned long long)r.finish,r.irq);
@@ -146,7 +172,7 @@ static int isp_live(const char *length,const char *dest,int refresh) {
 #ifdef VE_ADAPTIVE
             n=augment(extra,x.sof,end,out,n,key);
 #endif
-            publish(x.seq,x.sof,end,out,n,key,NULL,pre.n);
+            publish(x.seq,x.sof,end,out,n,key,NULL,parts.prefix.n);
             if(wire<0) ended=1;
         }
     }

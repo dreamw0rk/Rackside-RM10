@@ -230,6 +230,55 @@ MPP reset did not clear it. The final build uses the dedicated disconnected
 DVBM clear above and retains status checks. The final test did not inject
 a new fault to validate recovery from arbitrary errors.
 
+### Late DVBM counter on live HDMI after RC2.4
+
+The [Rockchip register layout](https://github.com/rockchip-linux/mpp/blob/9b56348cc61393c84662e6d6dd78feae67773a36/mpp/hal/rkenc/common/vepu511_common.h#L1157-L1182)
+calls ST_ENC at 0x4020 bit 20 dvbm_fcnt_late. A success IRQ by itself
+does not qualify a frame. Keep the final error mask and the existing
+session fallback. The flag alone does not identify which event arrived
+late or whether an output picture would be visibly damaged.
+
+On one RC2.4 board, with 2304x1440p at about 59.94 Hz, delaying submission
+until 32.481 ms after the previous accepted SOF reproduced the isolated
+flag on job 11. ISP sequence advanced from 3307 to 3309. The encoder
+launched on line 22 in slot 3, with CTRL 0x133 at selection, one hardware
+start and IRQ 0x09. The masked final error was 0x00100000. Two other
+trials near a frame boundary hit source rejection and an MPP timeout.
+Count these separately. Neither timeout proves a final ST_ENC value.
+
+The new profile 23 code guards the *age at submission* using CLOCK_MONOTONIC.
+Use only the qualified 59.90–60.00 Hz timing. Rebase on every accepted
+SOF. Below 21.5 ms the normal path submits immediately. For late jobs
+up to 250 ms, aim for 8.5–13 ms into a scan. This leaves room beyond
+line 512 and before blanking for mode 69 to disconnect, clear and wait
+for a fresh frame. Use mode 70 for one job if outside the prediction
+horizon, interrupted or still outside the target on wakeup. The driver
+retains all source, slot and launch checks. Scheduling delays between
+this check and the hardware launch remain possible.
+
+Hold the first picture and each post-gap picture through RM10_END.
+Successful pictures then use the existing whole-frame path. Consecutive
+pictures remain eligible for early HEVC prefixes. No change to DMA
+buffer ownership, bitstream encoding, client or recovery policy.
+
+The instrumented local verification used real HDMI, pinned DMA, a local
+bitstream sink and counters only. No viewer, network or adaptive side
+stream was involved. Across 13 runs the guarded build completed 4740
+jobs with 216 injected pauses, no hardware errors, no timeouts and zero
+early prefixes on 222 post-gap pictures. The two unpaused runs delivered
+1500 consecutive frames at 59.945 fps. When targeting 32.4 ms in 30
+repetitions the median SOF interval was 50.03 ms. This spends a further
+source period to resynchronize. These results do not establish a field
+failure rate or measure end-to-end latency. The installed RC2.4 image
+does not contain the guard.
+
+Run the portable timing and prefix tests from this directory.
+
+~~~sh
+cc -std=c11 -Wall -Wextra -Werror test-isp-phase.c -o /tmp/test-isp-phase
+/tmp/test-isp-phase
+~~~
+
 ### Offline layout check
 
 The original archive contains isolated snapshots without ENC_ID readback
@@ -244,5 +293,5 @@ gcc -O2 -Wall -Wextra -std=gnu11 "${dirs[@]}" "$lab/ids-layout.c" -o /tmp/ids-la
 /tmp/ids-layout
 ~~~
 
-The layout check covers 256 frame IDs, two source IDs and 64 configurations.
+The layout check covers ST_ENC bit 20, 256 frame IDs, two source IDs and 64 configurations.
 It does not establish how the silicon uses them.
