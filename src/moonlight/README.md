@@ -350,3 +350,36 @@ encode marker. Count a lead only if sent before the final encoder packet.
 Mac completion includes VideoToolbox decoding. Interpolated clocks can
 still be biased by asymmetric network delay. Neither HDMI acquisition nor
 presentation is included. Interface traffic includes telemetry.
+
+### Packet timing on a Mac
+
+For a separate diagnostic client use a private scratch directory, a build
+subdirectory and the existing paired measurement identity in build/private.
+Keep ML_CLIENT at 268247a0165e806bfd842b4adb2442b269213e04 and set TEST
+to the absolute path of this test directory. The opt-in build uses a temporary
+client copy. It refuses to replace an existing build/probe.dylib.
+
+```sh
+umask 077
+sh "$TEST/build-net-probe.sh"
+RM10_VIDEO_TIMES="$PWD/trial.dat" python3 -B "$TEST/run.py" "$HOST" live \
+    --identity "$KEY" --known-hosts "$PINNED" --label trial --seconds 30 \
+    --mac 2304 --mbps 60
+python3 -B "$TEST/net_report.py" . trial
+```
+
+Use a fresh label and a new timing file per connection. This instrumented
+client requires macOS, an idle paired host and encrypted video. It records
+frame numbers and monotonic receive timestamps for decrypted video packets.
+No packet contents are written. The kernel timestamp is converted from Mach
+ticks to the probe clock on each read. Packet records are buffered until the
+video thread exits. Missing timestamps, truncated messages or more than 131072
+packet entries invalidate the sample. Test only one connection per invocation.
+No wireless interface settings are changed by this client.
+
+The matched interval uses frames submitted from 8 to 22 seconds after the
+first frame. The longer window excludes 1.5 seconds of initialisation and the
+last half second. Each pause above 40 ms is counted between hardware decoder
+callbacks. The report counts coincident gaps in the first received packets
+of those frames. These intervals measure pacing, not one-way network delay
+or display latency. Sequence gaps can combine several source intervals.
