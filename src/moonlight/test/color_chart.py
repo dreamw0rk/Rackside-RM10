@@ -38,21 +38,26 @@ def identify(samples):
                 white=samples[3], rms=round(rms, 2), peak=peak)
 
 
-def html():
+def html(*, plain=False):
     cells = "".join('<div style="background:rgb(%d,%d,%d)"></div>' % rgb for rgb in PATCHES)
-    return """<!doctype html><html lang="ru"><meta charset="utf-8">
+    page = """<!doctype html><html lang="ru"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" href="data:,"><title>RM10 · Проверка цвета SDR</title>
 <style>
 html,body{margin:0;width:100%;height:100%;background:#111;color:#fff;font:16px system-ui}
 main{width:100%;height:100%;display:grid;grid-template-columns:repeat(6,1fr);grid-template-rows:repeat(4,1fr)}
+</style>
+<main>""" + cells + """</main>"""
+    if plain:
+        return page + "</html>"
+    return page + """
+<style>
 aside{position:fixed;inset:0;display:grid;place-items:center;background:#10121c99}
 section{max-width:31em;margin:20px;padding:28px;border-radius:18px;background:#20232d;line-height:1.5}
 h1{font-size:1.4em;margin:0}p{color:#e2e4ed}
 button{font:inherit;cursor:pointer;border:0;border-radius:8px;background:#b6e4fb;color:#121b28;padding:.6em 1em}
 [hidden]{display:none}
 </style>
-<main>""" + cells + """</main>
 <aside><section><h1>RM10 · Проверка цвета SDR</h1>
 <p>Откройте таблицу на компьютере, который подаёт HDMI. Отключите ночной режим и HDR.
 Для проверки только RM10 откройте её вне VDI. Внутри VDI замер включает обработку удалённого рабочего стола.</p>
@@ -71,4 +76,7 @@ document.onkeydown = e => {if (e.key === "Escape") panel.hidden = false;};
 
 
 if __name__ == "__main__":
-    print(html())
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--plain", action="store_true", help="Show all 24 fields without JavaScript or a button")
+    print(html(plain=parser.parse_args().plain))

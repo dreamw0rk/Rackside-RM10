@@ -14,6 +14,13 @@ class TestColorChart(unittest.TestCase):
                 self.assertEqual(result["matrix"], standard)
                 self.assertEqual(result["range"], "full" if full else "limited")
 
+    def test_static_chart(self):
+        page = chart.html(plain=True)
+        self.assertEqual(page.count('style="background:rgb('), 24)
+        self.assertIn(page.split('<main>')[1].split('</main>')[0], chart.html())
+        for tag in ('<script', '<aside', '<button'):
+            self.assertNotIn(tag, page)
+
     def test_unknown_pattern_or_ambiguous_levels(self):
         a, b = [chart.expected("BT.709", f) for f in (True, False)]
         for sample in (b"", bytes(72), bytes(reversed(a)), [(x+y)//2 for x,y in zip(a,b)]):

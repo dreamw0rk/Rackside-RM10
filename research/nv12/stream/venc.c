@@ -138,6 +138,11 @@ Encoder *ve_create_parts(int w, int h, int codec, int kbps, int gop, int rows) {
     SET("prep:width", w); SET("prep:height", h);
     SET("prep:hor_stride", w); SET("prep:ver_stride", h);
     SET("prep:format", MPP_FMT_YUV420SP);
+#ifdef VE_HEVC_FULL_RANGE
+    // HEVC video_full_range_flag describes existing NV12 levels. It does
+    // not expand studio-range samples. Leave off until input is measured.
+    if (codec == 265) SET("prep:range", MPP_FRAME_RANGE_JPEG);
+#endif
     SET("rc:mode", MPP_ENC_RC_MODE_VBR);
     SET("rc:bps_target", rate); SET("rc:bps_max", rate/16*17); SET("rc:bps_min", rate/16);
     SET("rc:fps_in_flex", 0); SET("rc:fps_in_num", fps); SET("rc:fps_in_denom", 1);
