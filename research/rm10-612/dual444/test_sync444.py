@@ -1,9 +1,9 @@
 """Test supervisor fail-closed behavior without board access."""
 
 import os
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import sync444 as sync
@@ -72,9 +72,11 @@ class Supervisor(unittest.TestCase):
             session.assert_called_once()
 
     def test_probe_rejects_geometry_only(self):
-        with patch.object(sync.sp, "run", return_value=Mock(returncode=42)):
-            with self.assertRaisesRegex(RuntimeError, "qualification"):
-                sync.verify(self.lab)
+        with (
+            patch.object(sync.sp, "run", return_value=Mock(returncode=42)),
+            self.assertRaisesRegex(RuntimeError, "qualification"),
+        ):
+            sync.verify(self.lab)
 
     def test_rollback_on_launch_failure(self):
         def fail(cmd, *args):
@@ -103,5 +105,41 @@ class Supervisor(unittest.TestCase):
         self.lab.ready.return_value = False
         with self.assertRaisesRegex(RuntimeError, "exclusive"):
             sync.session(self.lab, {})
+        self.lab.call.assert_not_called()
+        self.assertFalse(sync.ARMED.exists())
+
+    def test_dma_profile(self):
+        child = {"env": {}}
+        self.assertEqual(sync.select_sender(self.lab, child, False), "moonlight")
+        self.assertEqual(sync.select_sender(self.lab, child, True), "desktop")
+        Path("rgb-mode").write_text("dma\n")
+        with self.assertRaisesRegex(RuntimeError, "live session"):
+            sync.verify(self.lab)
+        self.live()
+        self.assertEqual(sync.select_sender(self.lab, child, False), "dma")
+        self.assertEqual(child["env"], {})
+        Path("rgb-mode").write_text("dma444\n")
+        Path("rgb-swap").touch()
+        self.assertEqual(sync.select_sender(self.lab, child, False), "dma444")
+        self.assertEqual(child["env"], {"RM10_BGR": "1"})
+        with self.assertRaisesRegex(RuntimeError, "profile 22"):
+            sync.select_sender(self.lab, child, True)
+        self.lab.TARGET = (35,)
+        with self.assertRaisesRegex(RuntimeError, "profile 22"):
+            sync.select_sender(self.lab, child, False)
+
+    def test_dma_rejects_bad_markers_before_launch(self):
+        self.live()
+        for name in ("", "desktop", "dma-bars", "dma444 --extra"):
+            Path("rgb-mode").write_text(name)
+            with self.assertRaisesRegex(RuntimeError, "invalid DMA mode"):
+                sync.session(self.lab, {"env": {}})
+        Path("rgb-mode").unlink()
+        Path("rgb-swap").touch()
+        with self.assertRaisesRegex(RuntimeError, "missing DMA mode"):
+            sync.session(self.lab, {"env": {}})
+        Path("rgb-mode").symlink_to("missing")
+        with self.assertRaisesRegex(RuntimeError, "unsafe RGB"):
+            sync.session(self.lab, {"env": {}})
         self.lab.call.assert_not_called()
         self.assertFalse(sync.ARMED.exists())

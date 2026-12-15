@@ -54,5 +54,23 @@ int main(void){
     assert(join4(main4+FP4,FW4,side4,FW4,side4+FP4,FW4,out,FW4*2,mask)==NT4-1);
     for(int y=1056;y<1080;y++)for(int x=1856;x<1920;x++)for(int c=0;c<2;c++)
         assert(out[2*(y*FW4+x)+c]==main4[FP4+y/2*FW4+(x&~1)+c]);
+    // DMA mode has no base destination. A second pass over the same
+    // input must match all residuals, including the final, short tile.
+    memset(dirty,0,sizeof(dirty));
+    stripe4(frame,NULL,second,NULL,NULL,0,FH4);
+    stripe4(frame,NULL,NULL,second,dirty,0,FH4);
+    for(int i=0;i<NT4;i++)assert(!dirty[i]);
+    for(int x=0;x<FW4;x+=2){
+        int u[2];
+        for(int j=0;j<2;j++){
+            const uint8_t *s=frame+3*(x+j);
+            u[j]=128+((128-26*s[0]-87*s[1]+112*s[2])>>8);
+        }
+        assert(second[x/2]==128+((u[0]-u[1])>>1));
+    }
+    frame[3*(FP4-1)]^=128;
+    stripe4(frame,NULL,NULL,second,dirty,0,FH4);
+    assert(dirty[NT4-1]);
+    for(int i=0;i<NT4-1;i++)assert(!dirty[i]);
     printf("SEI v1/v2/v3 separation, max payload, bounds, random RGB, 1020 tiles, partial edge OK. Before HEVC: chroma RMSE %.3f -> %.3f, max %d\n",sqrt(ref/(FP4*2)),sqrt(se/(FP4*2)),max);
 }

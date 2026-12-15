@@ -21,6 +21,7 @@ typedef struct {
 static Detail4 a,b,*cache=&a,*next=&b;
 static uint8_t raw[3*FP4], au[2*FP4+SEI_LIMIT];
 static Encoder *main_enc,*detail_enc;
+#include "rgb-input.h"
 static int busy,disabled;
 static atomic_int done;
 static pthread_t thread;
@@ -73,26 +74,15 @@ static pthread_t encoder4;
 static pthread_barrier_t start4,end4;
 static MppBuffer slots4[2];
 static unsigned announced;
-static void submit4(void){
+static uint64_t encode_begin4,encode_end4;
+static int rgb_key4,rgb_size4;
+static void output4(int n,uint64_t p,uint64_t m){
     uint64_t stamp=job.stamp;
     int native=job.native,export_test=job.export_test;
     unsigned good=job.good;
     const uint8_t *mask=job.mask;
-    uint8_t *dst=mpp_buffer_get_ptr(job.buffer);
-    int key=!job.index;
-    if(native){
-        struct stat st;
-        if(!au_recent(&st) || st.st_ino!=session4){au_close(&link4);return;}
-        au_begin(&link4,st.st_ino,&key,stamp,FW4,FH4);
-        if(link4.fd<0)return;
-    }
-    uint64_t p=au_clock();
-    main_enc->buffer=job.buffer;
-    int n=ve_frame(main_enc,dst,FN4,au,2*FP4,key);
-    CHECK4(n>=6 && n<=2*FP4);
-    key=is_idr4(au,n);
+    int key=is_idr4(au,n);
     if(native)link4.flags=key;
-    uint64_t m=au_clock();
     size_t extra=0;
     if(good){
         // Reannounce on IDRs or once per second. An unsent generation must
@@ -115,30 +105,53 @@ static void submit4(void){
     if(job.index%30==0)fprintf(stderr,"i=%u good=%u pack=%llu enc=%llu match=%llu age=%llu bytes=%d extra=%zu\n",
         job.index,good,(unsigned long long)(job.pack),(unsigned long long)(m-p),(unsigned long long)(e-m),
         (unsigned long long)(e-stamp),n,extra);
- }
+}
+
+static void submit4(void){
+    uint64_t stamp=job.stamp;
+    int native=job.native;
+    uint8_t *dst=mpp_buffer_get_ptr(job.buffer);
+    int key=!job.index;
+    if(native){
+        struct stat st;
+        if(!au_recent(&st) || st.st_ino!=session4){au_close(&link4);return;}
+        au_begin(&link4,st.st_ino,&key,stamp,FW4,FH4);
+        if(link4.fd<0)return;
+    }
+    uint64_t p=au_clock();
+    main_enc->buffer=job.buffer;
+    int n=ve_frame(main_enc,dst,FN4,au,2*FP4,key);
+    CHECK4(n>=6 && n<=2*FP4);
+    output4(n,p,au_clock());
+}
 static void *encode_loop4(void *opaque){
     (void)opaque;
     for(;;){
         pthread_barrier_wait(&start4);
         if(!job.buffer)return NULL;
-        submit4();
+        if(direct4){
+            encode_begin4=au_clock();
+            rgb_size4=rgb_encode4(job.buffer,rgb_key4);
+            encode_end4=au_clock();
+        }else submit4();
         pthread_barrier_wait(&end4);
     }
 }
 static void pipe_init4(void){
-    slots4[0]=main_enc->buffer;
-    CHECK4(!mpp_buffer_get(main_enc->group,&slots4[1],mpp_buffer_get_size(slots4[0])));
+    if(!direct4){
+        slots4[0]=main_enc->buffer;
+        CHECK4(!mpp_buffer_get(main_enc->group,&slots4[1],mpp_buffer_get_size(slots4[0])));
+    }
     CHECK4(!pthread_barrier_init(&start4,NULL,2));
     CHECK4(!pthread_barrier_init(&end4,NULL,2));
     CHECK4(!pthread_create(&encoder4,NULL,encode_loop4,NULL));
 }
 static void pipe_stop4(void){
-    if(frames)pthread_barrier_wait(&end4);
+    if(frames && !direct4)pthread_barrier_wait(&end4);
     job.buffer=NULL;
     pthread_barrier_wait(&start4);
     CHECK4(!pthread_join(encoder4,NULL));
-    main_enc->buffer=slots4[0];
-    mpp_buffer_put(slots4[1]);
+    if(!direct4){main_enc->buffer=slots4[0];mpp_buffer_put(slots4[1]);}
     pthread_barrier_destroy(&start4);
     pthread_barrier_destroy(&end4);
 }
@@ -171,17 +184,54 @@ static void process4(const uint8_t *rgb,uint64_t stamp,int native,int export_tes
     }
     frames++;
 }
+// Submit the completed CIF slot immediately. The CPU may read RGB concurrently
+// for detail, but the slot remains held by the consumer until both readers end.
+static void process_rgb4(const uint8_t *rgb,uint64_t stamp,MppBuffer input){
+    struct stat st;
+    int key=!frames;
+    if(!au_recent(&st) || st.st_ino!=session4)return;
+    au_begin(&link4,st.st_ino,&key,stamp,FW4,FH4);
+    if(link4.fd<0)return;
+    if(finish4()){
+        gen=(gen+1)&0x3fffffffu;
+        if(!gen)gen=1;
+        updates++;
+    }
+    job=(Job4){.stamp=stamp,.index=frames,.native=1,.buffer=input,.ref=cache,.generation=gen};
+    rgb_key4=key;
+    pthread_barrier_wait(&start4);
+    uint64_t t=au_clock();
+    int snapshot=!disabled && !busy && frames>=8 && t-last_job>=500000;
+    if(snapshot || cache->bytes){
+        job.good=convert4(rgb,NULL,snapshot?next->data:NULL,cache->bytes?cache->data:NULL,job.mask);
+        job.pack=au_clock()-t;
+    }
+    pthread_barrier_wait(&end4);
+    output4(rgb_size4,encode_begin4,encode_end4);
+    job.buffer=NULL;
+    if(snapshot && job.good<NT4){
+        last_job=au_clock();
+        if(!launch4())disabled=1;
+        else requested++;
+    }
+    frames++;
+}
 #include "capture.h"
 int main(int argc,char **argv){
     const struct rlimit no_core={0,0};
     CHECK4(argc==2 && getuid()!=0 && !setrlimit(RLIMIT_CORE,&no_core));
+    int fixture=!strcmp(argv[1],"dma-bars") || !strcmp(argv[1],"dma-bars-bgr");
+    direct4=fixture || !strcmp(argv[1],"dma") || !strcmp(argv[1],"dma444");
+    if(!strcmp(argv[1],"dma-bars-bgr") || (direct4 && !fixture && getenv("RM10_BGR") &&
+       !strcmp(getenv("RM10_BGR"),"1")))rgb_fmt4=MPP_FMT_BGR888;
     int desktop=!strcmp(argv[1],"desktop");
     int replay=!strcmp(argv[1],"replay"), chart=!strcmp(argv[1],"chart"),
-        moon=desktop || !strcmp(argv[1],"moonlight"),plain=!strcmp(argv[1],"baseline");
+        moon=(direct4 && !fixture) || desktop || !strcmp(argv[1],"moonlight"),
+        plain=!strcmp(argv[1],"baseline") || !strcmp(argv[1],"dma") || fixture;
     CHECK4(replay || chart || moon || plain);
     alarm(45);
     CHECK4(getrandom(&gen,sizeof(gen),0)==sizeof(gen));
-    if(replay || plain){
+    if(replay || !strcmp(argv[1],"baseline")){
         CHECK4(!isatty(1) && fread(raw,1,sizeof(raw),stdin)==sizeof(raw));
     }
     if(moon){
@@ -193,11 +243,12 @@ int main(int argc,char **argv){
     if(!plain)detail_enc=ve_create(FW4,FH4,265,20000,1);
     disabled=!detail_enc;
     CHECK4(main_enc && (plain || detail_enc));
-    init4();
+    if(fixture){rgb_fixture4();ve_free(main_enc);return 0;}
+    if(!direct4 || !plain)init4();
     pipe_init4();
     int success=1;
     uint64_t start=au_clock();
-    if(replay || plain){
+    if(replay || (plain && !direct4)){
         for(unsigned i=0;i<180;i++){
             uint64_t due=start+i*1000000ull/60,now=au_clock();
             if(now<due) usleep(due-now);
@@ -210,7 +261,7 @@ int main(int argc,char **argv){
     }else success=camera4(moon,desktop);
     pipe_stop4();
     double elapsed=(au_clock()-start)/1e6;
-    stop4();
+    if(!direct4 || !plain)stop4();
     if(busy)CHECK4(!pthread_join(thread,NULL));
     au_close(&link4);
     if(detail_enc)ve_free(detail_enc);

@@ -11,7 +11,7 @@ _Static_assert(FW4%TW4==0 && TW4%32==0 && FH4%2==0 && TH4%2==0,"tile geometry");
 static inline int rows4(int top){return top+TH4>FH4?FH4-top:TH4;}
 // Unsigned inputs. Q8 BT.709, nominal video range. Use a 16-bit bias for
 // chroma before subtracting to keep all intermediate results unsigned.
-static inline uint8x8_t mat4(uint8x8_t r,uint8x8_t g,uint8x8_t b,int yuv){
+static inline uint8x8_t matrix4(uint8x8_t r,uint8x8_t g,uint8x8_t b,int yuv,int direct){
     uint16x8_t s;
     if(!yuv){
         s=vmlal_u8(vmull_u8(r,vdup_n_u8(47)),g,vdup_n_u8(157));
@@ -19,10 +19,10 @@ static inline uint8x8_t mat4(uint8x8_t r,uint8x8_t g,uint8x8_t b,int yuv){
     }
     s=vmlal_u8(vdupq_n_u16(32768),yuv==1?b:r,vdup_n_u8(112));
     s=vmlsl_u8(s,g,vdup_n_u8(yuv==1?87:102));
-    return vrshrn_n_u16(vmlsl_u8(s,yuv==1?r:b,vdup_n_u8(yuv==1?25:10)),8);
+    return vrshrn_n_u16(vmlsl_u8(s,yuv==1?r:b,vdup_n_u8(yuv==1?(direct?26:25):10)),8);
 }
-static inline uint8x16_t color4(uint8x16x3_t p,int mode){
-#define HALF4(f) mat4(f(p.val[0]),f(p.val[1]),f(p.val[2]),mode)
+static inline uint8x16_t color4(uint8x16x3_t p,int mode,int direct){
+#define HALF4(f) matrix4(f(p.val[0]),f(p.val[1]),f(p.val[2]),mode,direct)
     return vcombine_u8(HALF4(vget_low_u8),HALF4(vget_high_u8));
 #undef HALF4
 }
@@ -38,13 +38,13 @@ static inline void stripe4(const uint8_t *restrict rgb,uint8_t *restrict base,
         for(int i=0;i<2;i++)for(int j=0;j<2;j++){
             int off=(y+i)*FW4+x+16*j;
             p[i][j]=vld3q_u8(rgb+3*off);
-            vst1q_u8(base+off,color4(p[i][j],0));
+            if(base)vst1q_u8(base+off,color4(p[i][j],0,0));
         }
         uint8x16x2_t mean,v;
         for(int c=0;c<2;c++){
             uint8x16_t row[2];
             for(int i=0;i<2;i++){
-                uint8x16_t l=color4(p[i][0],c+1),r=color4(p[i][1],c+1);
+                uint8x16_t l=color4(p[i][0],c+1,!base),r=color4(p[i][1],c+1,!base);
                 uint8x16_t even=vuzp1q_u8(l,r),odd=vuzp2q_u8(l,r);
                 row[i]=vrhaddq_u8(even,odd);
                 int off=(y+i)*FW4+c*FW4/2+x/2;
@@ -55,7 +55,7 @@ static inline void stripe4(const uint8_t *restrict rgb,uint8_t *restrict base,
             mean.val[c]=vrhaddq_u8(row[0],row[1]);
             v.val[c]=diff4(row[0],row[1]);
         }
-        vst2q_u8(base+FP4+y/2*FW4+x,mean);
+        if(base)vst2q_u8(base+FP4+y/2*FW4+x,mean);
         int off=FP4+y/2*FW4+x;
         if(side)vst2q_u8(side+off,v);
         if(ref){

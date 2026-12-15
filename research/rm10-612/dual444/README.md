@@ -8,11 +8,28 @@ The fullscreen [chart](chart-sync.html) has a unique row number and a seven-bit 
 
 The 1080p bridge test uses the measured 0x22 variant at B041 with one controlled TX relock per attempt. The register readback is 22 00 03 26 24. The former 152-byte displacement is never subtracted from live input. A 5760-byte RGB3 row fits the RKCIF pitch exactly. The change of TX profile and the capture scheduling changes were tested together. Their separate effects still need repeated controlled trials.
 
-A single V4L2 open covers validation and streaming. A dedicated thread recycles six DMA slots and offers only the latest complete frame to the encoder. Four NEON workers pack 8-bit BT.709 video-range samples into two NV12 layouts. The base uses the mean chroma per 2×2. The second layout carries horizontal differences in Y and vertical differences in UV. Double buffering overlaps preparation and the main MPP encode. RKCIF bypasses the ISP and DVBM. This path still uses CPU conversion.
+In the original stream mode a single V4L2 open covers validation and streaming. A dedicated thread recycles six DMA slots and offers only the latest complete frame to the encoder. Four NEON workers pack 8-bit BT.709 video-range samples into two NV12 layouts. The base uses the mean chroma per 2×2. The second layout carries horizontal differences in Y and vertical differences in UV. Double buffering overlaps preparation and the main MPP encode. RKCIF bypasses the ISP and DVBM. This path still uses CPU conversion.
 
 The main VEPU511 context encodes HEVC Main at 30 Mbit/s VBR. The second uses independent HEVC IDRs at a nominal 20 Mbit/s VBR and at most two new submissions per second. The extra layer is lossy. A 64×32 block receives detail only while its packed residual matches the cached generation byte for byte. Changed tiles use ordinary 4:2:0 until a new detail frame is ready. The 30×34 grid has a 24-row tail. The v3 suffix SEI carries a generation, 128 mask bytes padded to 203 and optionally a detail access unit up to 114688 bytes. Existing v1 and v2 parsers ignore v3. New generations and periodic repeats carry independent detail. A missing generation or decoder failure leaves the base usable.
 
 Moonlight receives one ordinary HEVC track over the paired connection. A second VideoToolbox decoder runs asynchronously. The client binds reconstructed full-size RG8 chroma to the correct base frame via a per-frame token and a generation check. The Metal renderer keeps its texture until GPU completion. The menu item **RM10 → Adaptive 4:4:4** or **⌥⌘9** changes local application of the layer. It does not alter server bandwidth. The lab app shares the RM10 bundle identifier and preferences. Quit the other RM10 app before manual use. The regular RC2.4 server does not send v3.
+
+## Direct RGB DMA-BUF trials
+
+The original `stream` command prepares both layouts on the CPU. For the same chart, authenticated client, rollback timer and fresh tmpfs staging described below, run one of the following instead.
+
+| Board command | Main input | Optional color data |
+|---|---|---|
+| `sh run-on-board.sh dma` | Packed RGB888 | None |
+| `sh run-on-board.sh dma444` | Same | Adaptive v3 with a second HEVC context |
+
+Both require the 0x22 profile and a strict chart. The companion waits for eight seconds of stable timings after the module check. LT6911C can still revert during relock. A wrong readback aborts the run. Recheck service state, bridge, DVBM and USB after each trial. The desktop command does not enable direct RGB DMA.
+
+For the standalone channel check, reserve VEPU511 and run `./sender dma-bars` as the non-root video user. Pipe its binary output to `python3 bars.py rgb` on the analysis machine with FFmpeg installed. Repeat with `dma-bars-bgr` and `bars.py bgr`. These two commands use generated data only. RC2.4 passed with normal RGB order. The explicit `RM10_MPP_ORDER=bgr` override on the board wrapper is for an encoder that passes the opposite mapping with the same RGB memory. Do not swap the source pixels.
+
+Capture exports plane zero once per slot. MPP imports the same DMA-BUF and the sender checks the device, inode and bounds. Only tightly packed 5760-byte lines are accepted. The slot stays out of the V4L2 queue through CPU read synchronization, validation and a complete HEVC output with matching PTS. A failed check stops the trial. There is no NV12 staging of the main input. The diagnostic reads and optional NEON residual pass still access RGB. The second context uses a separate buffer. Compressed packets are copied for SEI insertion. Both hardware outputs are 4:2:0. DMA begins encoding after DQBUF so it cannot provide the mid-frame start used by ISP/DVBM.
+
+Replay numeric traces from Python 3.11+ with `python3 dma_report.py RECORDS refa23=dvbm direct23=dma color23=dma444 refb23=dvbm`. Supply clock.txt, matching .ingress, .socket, .tail and build/*-0-live.metal files, plus .rows for DVBM and the rgb-dma, seen and frames summary lines in .metrics for RGB. Optional cpu.txt contains PID, board monotonic microseconds, ticks per second and user and system ticks of the sender. The report selects capture timestamps in [2,12) seconds from the first sent frame. Timestamps use the existing monotonic clock calibration and first GPU completion per frame. Arrays are median, p95 and maximum in milliseconds. The app receives assembled access units. Its byte counts exclude network overhead.
 
 ## Local checks and build
 

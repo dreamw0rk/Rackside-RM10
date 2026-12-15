@@ -17,5 +17,5 @@ for t in check check_sei test-grid;do
     clang -O3 -Wall -Wextra -Werror -fsanitize=address,undefined "$base/$t.c" -o "$t"
     "./$t"
 done
-(cd "$lab"; python3 -B -m unittest -q test_sync444)
+(cd "$lab"; python3 -B -m unittest -q test_sync444 test_dma)
 (cd "$lab/../rgb888"; python3 -B -m unittest -q test_rgb)

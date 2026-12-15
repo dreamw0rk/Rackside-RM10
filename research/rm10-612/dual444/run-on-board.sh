@@ -8,13 +8,13 @@ test "$(stat -c %u:%a .)" = 0:711
 test "$(id -u)" = 0
 case "${1-}" in
   probe) mode=markers ;;
-  stream) mode=markers ;;
+  stream|dma|dma444) mode=markers ;;
   desktop) mode=desktop ;;
-  *) echo "Select probe, stream or desktop" >&2;exit 2;;
+  *) echo "Select probe, stream, dma, dma444 or desktop" >&2;exit 2;;
 esac
 for f in /run/rm10-moonlight/state/hdmi.lease /run/rm10-moonlight/isp-owner \
          /sys/module/rm10_rgb bench-home lab-server lt-dirty needs-lock moon-stopped module-in-use \
-         rail-profile single-open measure-moonlight;do
+         rail-profile single-open measure-moonlight rgb-mode rgb-swap;do
     test ! -e "$f" && test ! -L "$f" || exit 1
 done
 for f in manifest grab probe sender rm10_rgb.ko lab.py chart.py lt_read.py sync444.py;do
@@ -26,6 +26,15 @@ for f in manifest grab probe sender rm10_rgb.ko lab.py chart.py lt_read.py sync4
     fi
 done
 sha256sum -c manifest
+case "$1" in
+  dma|dma444)
+    case "${RM10_MPP_ORDER:-rgb}" in
+      rgb) ;;
+      bgr) touch rgb-swap ;;
+      *) echo "Unknown MPP color order" >&2;exit 2 ;;
+    esac
+    printf '%s\n' "$1" >rgb-mode ;;
+esac
 printf '22\n' >rail-profile
 if test "$1" != probe;then touch single-open measure-moonlight;fi
 systemd-run --quiet --collect --unit rm10-rgb-recover --on-active=115s \

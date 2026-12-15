@@ -1,25 +1,29 @@
 """Strict qualification and optional short, authenticated Moonlight lab session."""
 
-from pathlib import Path
 import subprocess as sp
 import time
+from pathlib import Path
 
 UNIT = "rm10-rgb444-stream.service"
 ARMED = Path("lab-server")
-CHILD = dict(
-    user="kvmd",
-    group="kvmd",
-    extra_groups=["video"],
-    stdin=sp.DEVNULL,
-    stdout=sp.DEVNULL,
-)
+CHILD = {
+    "user": "kvmd",
+    "group": "kvmd",
+    "extra_groups": ["video"],
+    "stdin": sp.DEVNULL,
+    "stdout": sp.DEVNULL,
+}
 
 
 def stop(lab):
     if not ARMED.exists():
         return
     sp.run(
-        ["systemctl", "stop", UNIT], stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=10
+        ["systemctl", "stop", UNIT],
+        stdout=sp.DEVNULL,
+        stderr=sp.DEVNULL,
+        check=False,
+        timeout=10,
     )
     lab.require(
         lab.ctl("show", UNIT, "-p", "ActiveState", "--value").strip()
@@ -35,6 +39,27 @@ def stop(lab):
     ARMED.unlink()
 
 
+def select_sender(lab, child, desktop):
+    mode, swap = Path("rgb-mode"), Path("rgb-swap")
+    lab.require(not mode.is_symlink() and not swap.is_symlink(), "unsafe RGB markers")
+    if not mode.exists():
+        lab.require(not swap.exists(), "missing DMA mode")
+        return "desktop" if desktop else "moonlight"
+    lab.require(
+        mode.is_file()
+        and not desktop
+        and lab.TARGET[0] == 0x22
+        and all(Path(x).is_file() for x in ("single-open", "measure-moonlight")),
+        "DMA requires inline chart and profile 22",
+    )
+    command = mode.read_text().strip()
+    lab.require(command in ("dma", "dma444"), "invalid DMA mode")
+    if swap.exists():
+        lab.require(swap.is_file(), "invalid swap marker")
+        child["env"]["RM10_BGR"] = "1"
+    return command
+
+
 def session(lab, child, desktop=False):
     """Use the same paired Moonlight binary. Do not run ISP, input or web capture."""
     lab.require(
@@ -43,6 +68,7 @@ def session(lab, child, desktop=False):
         == "inactive",
         "capture not exclusive",
     )
+    command = select_sender(lab, child, desktop)
     ARMED.touch(exist_ok=False)
     try:
         lab.call("cp", "-a", "/userdata/system/rm10-hevc/home", "bench-home")
@@ -78,7 +104,6 @@ def session(lab, child, desktop=False):
         while time.monotonic() < until and not lease.exists():
             time.sleep(0.025)
         lab.require(lease.exists(), "no paired measurement client")
-        command = "desktop" if desktop else "moonlight"
         with sp.Popen([str(lab.HERE / "sender"), command], **child) as worker:
             try:
                 until = time.monotonic() + 21
@@ -108,6 +133,11 @@ def verify(lab, desktop=False):
     lab.require(
         lab.ready() and lab.hardware("before-markers") == lab.TARGET, "profile drift"
     )
+    if not live:
+        lab.require(
+            not Path("rgb-mode").exists() and not Path("rgb-swap").exists(),
+            "DMA requires live session",
+        )
     if live:
         lab.event("live-inline-markers")
         session(lab, child, desktop=desktop)
@@ -116,7 +146,7 @@ def verify(lab, desktop=False):
         )
         return
     started = time.monotonic()
-    probe = sp.run([str(lab.HERE / "probe"), "rgb"], timeout=14, **child)
+    probe = sp.run([str(lab.HERE / "probe"), "rgb"], timeout=14, check=False, **child)
     lab.event(
         "marker-result",
         result=probe.returncode,

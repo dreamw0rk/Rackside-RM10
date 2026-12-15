@@ -61,6 +61,8 @@ static int camera4(int native,int desktop){
     CHECK4(!ioctl(fd,VIDIOC_S_FMT,&f) && p->width==FW4 && p->height==FH4 &&
         p->num_planes==1 && p->pixelformat==V4L2_PIX_FMT_RGB24 &&
         p->plane_fmt[0].bytesperline==3*FW4 && p->plane_fmt[0].sizeimage>=3*FP4);
+    if(direct4)rgb_config4(p->plane_fmt[0].bytesperline);
+    RgbSlot4 imported[SLOTS4]={0};
     struct v4l2_requestbuffers req={.type=type,.memory=V4L2_MEMORY_MMAP,.count=SLOTS4};
     CHECK4(!ioctl(fd,VIDIOC_REQBUFS,&req) && req.count>=5 && req.count<=SLOTS4);
     uint8_t *buf[SLOTS4];
@@ -70,6 +72,7 @@ static int camera4(int native,int desktop){
         struct v4l2_buffer b={.type=type,.memory=req.memory,.index=i,.length=1,.m.planes=&pl};
         CHECK4(!ioctl(fd,VIDIOC_QUERYBUF,&b) && pl.length>=3*FP4);
         feed.size[i]=pl.length;
+        if(direct4)imported[i]=rgb_export4(fd,i,pl.length);
         buf[i]=mmap(NULL,pl.length,PROT_READ|PROT_WRITE,MAP_SHARED,fd,pl.m.mem_offset);
         CHECK4(buf[i]!=MAP_FAILED && !ioctl(fd,VIDIOC_QBUF,&b));
     }
@@ -86,6 +89,7 @@ static int camera4(int native,int desktop){
             if(!au_recent(&st) || st.st_ino!=session4 || !au_demand())break;
         }
         if(!take4(&feed.q,&slot)){success=0;break;}
+        if(direct4)rgb_sync4(&imported[slot.index],0);
         if(desktop && armed4(&proof)){
             // Pixel phase is no longer observable on arbitrary content.
             // Check buffer sizes, sequence, cadence and session ownership.
@@ -94,7 +98,7 @@ static int camera4(int native,int desktop){
         }else if(slot.sequence>=4){
             uint64_t t=au_clock();
             Marker mark=markers(buf[slot.index]);
-            int valid=mark.ok || (!desktop && native && geometry4(mark));
+            int valid=mark.ok || (!direct4 && !desktop && native && geometry4(mark));
             if(desktop && observe4(&proof,mark.ok,mark.counter,slot.stamp))
                 fputs("desktop-qualified\n",stderr);
             if(!verified || verified%90==0 || !valid)
@@ -104,7 +108,10 @@ static int camera4(int native,int desktop){
             if(valid){
                 verified++;
                 obscured+=!mark.ok;
-                if(!desktop && ++streak>4)process4(buf[slot.index],slot.stamp,native,0);
+                if(!desktop && ++streak>4){
+                    if(direct4)process_rgb4(buf[slot.index],slot.stamp,imported[slot.index].mpp);
+                    else process4(buf[slot.index],slot.stamp,native,0);
+                }
             }else{
                 // Never transmit a failed buffer. A single corrupted frame
                 // resets the qualification window. Persistent failure stops.
@@ -112,12 +119,18 @@ static int camera4(int native,int desktop){
                 if(++corrupt>=3)success=0;
             }
         }
+        if(direct4)rgb_sync4(&imported[slot.index],1);
         release4(&feed.q,slot.index);
         if(!success)break;
     }
     atomic_store(&feed.stop,1);
     CHECK4(!pthread_join(pump,NULL));
     CHECK4(!ioctl(fd,VIDIOC_STREAMOFF,&type));
+    if(direct4){
+        CHECK4(rgb_imports4==req.count && rgb_completions4==frames);
+        fprintf(stderr,"rgb-dma slots=%u completed=%u\n",rgb_imports4,rgb_completions4);
+        for(unsigned i=0;i<req.count;i++)rgb_release4(&imported[i]);
+    }
     for(unsigned i=0;i<req.count;i++)munmap(buf[i],feed.size[i]);
     close(fd);
     fprintf(stderr,"seen=%u sequence_gaps=%u dropped=%u verified=%u obscured=%u rejected=%u\n",

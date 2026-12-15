@@ -542,7 +542,12 @@ def run(edid, restart_tx=False, marker_test=False, desktop=False):
             display()
         quiet((1920, 1080), 4, 23)
         load(False)
-        quiet((1920, 1080), 3, 12)
+        # Give the source time to finish renegotiating after the EDID change.
+        # Readback and strict per-frame checks are still required.
+        if marker_test and P("rgb-mode").is_file():
+            quiet((1920, 1080), 8, 17)
+        else:
+            quiet((1920, 1080), 3, 12)
         switch_on_chart(restart_tx)
         load(True)
         require("RGB888_1X24" in fmt(), "mbus did not switch")
