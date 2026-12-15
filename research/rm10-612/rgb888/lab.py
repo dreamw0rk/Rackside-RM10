@@ -1,0 +1,542 @@
+#!/usr/bin/python3
+"""Short-lived RC2.4 RGB888 test. All markers live on tmpfs.
+Use only on the exact verified build with rollback timer already active.
+"""
+
+import fcntl
+import hashlib
+import json
+import os
+import re
+import resource
+import subprocess as sp
+import sys
+import time
+from pathlib import Path as P
+
+HERE = P(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import chart
+import lt_read as lt
+
+RUN = P("/run/rm10-moonlight")
+DISPLAY = P("/run/systemd/system/lt86102d.service.d/99-rm10-rgbtest.conf")
+SETTINGS = "[Service]\nExecStart=\nExecStart=/usr/sbin/lt86102d -H -p /userdata/system/kvmd/privacy -w /run/kvmd/ustreamer.sock\n"
+MOD = P("/sys/module/rm10_rgb")
+MOON = "rm10-moonlight.service"
+BRIDGE = "/dev/v4l-subdev2"
+TOOL = "/usr/bin/i2ctransfer"
+ACTIVE = P("moon-stopped")
+DIRTY = P("lt-dirty")
+RESET = P("needs-lock")
+LOADED = P("module-in-use")
+PROFILE = "1 0 9 30 150 5000 0 2304x1440"
+ORIG = (1, 1)
+NORMAL = (0x1E, 0x24)
+RGB = (0x24, 0x26)
+
+
+def event(tag, **d):
+    print(json.dumps(dict(t=round(time.monotonic(), 3), stage=tag, **d)), flush=True)
+
+
+def require(ok, msg):
+    if not ok:
+        raise RuntimeError(msg)
+
+
+def call(*args, timeout=8):
+    return sp.run(
+        args, stdin=sp.DEVNULL, stdout=sp.PIPE, timeout=timeout, check=True, text=True
+    ).stdout
+
+
+def ctl(*args):
+    return call("systemctl", *args, timeout=35)
+
+
+def ready():
+    return (
+        not (RUN / "state/hdmi.lease").exists()
+        and not (RUN / "isp-owner").exists()
+        and sp.run(
+            ["fuser", "/dev/video0", "/dev/video11", "/dev/video12"],
+            capture_output=True,
+            timeout=3,
+        ).returncode
+        == 1
+    )
+
+
+def status():
+    data = call("v4l2-ctl", "-d", BRIDGE, "--query-dv-timings")
+    require(
+        "progressive" in data and re.search(r"\((59\.9\d|60\.00) frames", data),
+        "not 60p",
+    )
+    return tuple(
+        int(re.search("Active " + x + r":\s+(\d+)", data)[1])
+        for x in ["width", "height"]
+    )
+
+
+def fmt():
+    return call("v4l2-ctl", "-d", BRIDGE, "--get-subdev-fmt", "pad=0")
+
+
+def snapshot(label=""):
+    # Avoid reading timing scratch space during lock. No DPHY / PLL writes.
+    fields = lt.CONTROL + (
+        (0x022E, 1),
+        (0x0237, 1),
+        (0xC071, 4),
+        (0xA050, 1),
+        (0xA055, 1),
+    )
+    v = lt.transfer(TOOL, fields)
+    require(
+        v[0] == bytes.fromhex("1605") and v[1][:5] == lt.VERSION, "wrong silicon/fw"
+    )
+    nums = [int.from_bytes(a, "big") for a in v]
+    d = {
+        "lock": v[1][-1],
+        "wh": tuple(nums[2:4]),
+        "tx": tuple(nums[4:6]),
+        "mode": tuple(nums[6:8]),
+        "avi": v[8].hex(),
+        "csc": nums[9:],
+    }
+    if label:
+        event(label, **d)
+    return d
+
+
+def verified(d, wh):
+    return d["lock"] == 85 and d["wh"] == wh
+
+
+def quiet(wh, seconds, limit=23):
+    since = None
+    until = time.monotonic() + limit
+    while time.monotonic() < until:
+        time.sleep(0.3)
+        try:
+            ok = status() == wh
+        except (ValueError, OSError, RuntimeError, sp.SubprocessError):
+            ok = False
+        if not ok:
+            since = None
+        elif since is None:
+            since = time.monotonic()
+        elif time.monotonic() - since >= seconds:
+            return
+    raise RuntimeError("no stable HDMI timing")
+
+
+def wait(wh, label, secs=15):
+    quiet(wh, 3.8 if label in ("before", "restored", "locked") else 0.55, secs + 7)
+    d = snapshot(label)
+    if (
+        label in ("restored", "known-chart")
+        and verified(d, wh)
+        and d["tx"] == NORMAL
+        and d["mode"] != ORIG
+    ):
+        quiet(wh, 1.2, 4)
+        d = snapshot(label + "-settled")
+    require(verified(d, wh), "unstable signal " + label)
+    return d
+
+
+# Vendor v3.bin run with PB1=12, PB3=04 and 148497 kHz. No writable
+# XDATA, firmware, flash or EDID programming. Optional TX relock is separate.
+REGS = (0xB041, 0xA055, 0xA057, 0xC217, 0xC212)
+ORIGINAL = (0x18, 0xEC, 0, 0x24, 0x1E)
+TARGET = (0x23, 0, 3, 0x26, 0x24)
+
+
+def hardware(label):
+    fields = (
+        (0xB03A, 2),
+        (0xB03E, 4),
+        (0xA050, 1),
+        (0xA055, 1),
+        (0xA057, 1),
+        (0xC217, 1),
+        (0xC212, 1),
+    )
+    data = lt.transfer(TOOL, fields)
+    mode = tuple(block[-1] for block in [data[1], *data[3:]])
+    event(
+        label, prefix=(data[0] + data[1][:3] + data[2]).hex(), profile=bytes(mode).hex()
+    )
+    require(
+        data[0] + data[1][:3] + data[2] == bytes.fromhex("380110101000"),
+        "clock/CSC do not match",
+    )
+    return mode
+
+
+# One bounded restart of the bridge TX clock, from the v3 routine immediately
+# following B041 (0x0f70..0x0ffe). Never enter its frequency-meter routine.
+def clock_state(label):
+    items = lt.transfer(TOOL, ((0x900F, 1), (0xB044, 1), (0xB81E, 1), (0xB8B0, 1)))
+    values = tuple(v[0] for v in items)
+    event(label, clock=bytes(values).hex())
+    ctrl, cfg, cal, state = values
+    require(
+        ctrl == 0xFF and cfg & 0x40 and cal == 3 and state & 0x10,
+        "unexpected clock state",
+    )
+    return cfg
+
+
+def transfer_pairs(pairs):
+    args = lt.gate(True)
+    last = None
+    for reg, val in pairs:
+        if reg >> 8 != last:
+            last = reg >> 8
+            args += lt.write_pair(0xFF, last)
+        args += lt.write_pair(reg & 255, val)
+    try:
+        call(TOOL, "-f", "-y", "1", *args, *lt.gate(False), timeout=3)
+    except BaseException:
+        call(TOOL, "-f", "-y", "1", *lt.gate(False), timeout=3)
+        raise
+
+
+def relock(cfg):
+    require(
+        ACTIVE.exists()
+        and DIRTY.exists()
+        and RESET.exists()
+        and not MOD.exists()
+        and cfg & 0x40
+        and ready(),
+        "TX relock not armed",
+    )
+    # Never leave the two controls deliberately asserted on an I/O failure.
+    try:
+        transfer_pairs([(0x900F, 0xDF), (0xB044, cfg & 0xBF)])
+        time.sleep(0.001)
+    finally:
+        transfer_pairs([(0x900F, 0xFF), (0xB044, cfg)])
+    time.sleep(0.1)
+    try:
+        for v in (0, 1):
+            transfer_pairs([(0xB81E, v)])
+            time.sleep(0.01)
+    finally:
+        transfer_pairs([(0xB81E, 3)])
+    time.sleep(0.1)
+    require(clock_state("clock-after") == cfg, "clock control changed")
+
+
+def program(revert=False, restart_tx=False):
+    require(
+        RESET.exists() and ACTIVE.exists() and not MOD.exists() and ready(), "not armed"
+    )
+    require(DIRTY.exists() == revert, "invalid rollback state")
+    if not revert:
+        require(
+            hardware("physical-original") == ORIGINAL, "unexpected physical settings"
+        )
+        if restart_tx:
+            cfg = clock_state("clock-before")
+        DIRTY.touch(exist_ok=False)
+    pairs = list(zip(REGS, ORIGINAL if revert else TARGET))
+    if revert:
+        transfer_pairs(reversed(pairs))
+    elif restart_tx:
+        transfer_pairs(pairs[:1])
+        require(
+            hardware("divider-readback") == TARGET[:1] + ORIGINAL[1:],
+            "divider did not latch",
+        )
+        relock(cfg)
+        transfer_pairs(pairs[1:])
+    else:
+        transfer_pairs(pairs)
+    time.sleep(0.08)
+    require(
+        hardware("physical-revert" if revert else "physical-readback")
+        == (ORIGINAL if revert else TARGET),
+        "physical readback mismatch",
+    )
+
+
+def display():
+    require(
+        not DISPLAY.exists()
+        and not ctl("show", "lt86102d", "-p", "DropInPaths", "--value").strip(),
+        "display override present",
+    )
+    DISPLAY.parent.mkdir(exist_ok=True)
+    with DISPLAY.open("x") as f:
+        f.write(SETTINGS)
+    ctl("daemon-reload")
+    ctl("restart", "lt86102d")
+
+
+def delayed_restore():
+    if LOADED.exists():
+        if MOD.exists():
+            call("rmmod", "rm10_rgb")
+        require(not MOD.exists() and "UYVY8_2X8" in fmt(), "module restore")
+        LOADED.unlink()
+    if DIRTY.exists():
+        try:
+            program(True)
+        except (RuntimeError, OSError, ValueError, sp.SubprocessError) as e:
+            event("reset-needed", reason=str(e)[:84])
+        DIRTY.unlink()
+    if DISPLAY.exists():
+        require(DISPLAY.read_text() == SETTINGS, "changed display settings")
+        RESET.touch()
+        DISPLAY.unlink()
+        ctl("daemon-reload")
+    if RESET.exists():
+        # Reset just the LT after a mode change to clear all volatile state.
+        require(not MOD.exists() and ready(), "bridge in use during reset")
+        LOADED.touch(exist_ok=False)
+        call("insmod", str(HERE / "rm10_rgb.ko"), "reset_bridge=1")
+        call("rmmod", "rm10_rgb")
+        LOADED.unlink()
+        event("reset-bridge")
+        ctl("restart", "lt86102d")
+        RESET.unlink()
+    if ACTIVE.exists():
+        wh = tuple(json.loads(P("wh.json").read_text()))
+        try:
+            d = wait(wh, "restored", 20)
+            require(
+                d["mode"] == ORIG and d["tx"] == NORMAL and "UYVY8_2X8" in fmt(),
+                "restore check",
+            )
+            quiet(wh, 3, 12)
+            call(
+                "v4l2-ctl",
+                "-d",
+                "/dev/video0",
+                "--set-fmt-video=width=%d,height=%d,pixelformat=UYVY" % wh,
+            )
+        finally:
+            ctl("start", MOON)
+        require((RUN / "video").read_text().strip() == PROFILE, "profile changed")
+        ctl("is-active", "--quiet", MOON)
+        ACTIVE.unlink()
+        event("services-restored", early=(RUN / "early").exists())
+
+
+def capture(rgb):
+    require(ready(), "CIF busy")
+    for attempt in range(2):
+        log = sp.run(
+            [str(HERE / "grab"), "rgb" if rgb else "yuv"],
+            user="kvmd",
+            group="kvmd",
+            extra_groups=["video"],
+            stdin=sp.DEVNULL,
+            stdout=sp.PIPE,
+            timeout=8,
+        )
+        if not log.returncode:
+            break
+        if attempt:
+            raise RuntimeError("no valid DMA frames")
+        quiet((1920, 1080), 3.0, 10)
+    if rgb:
+        for y in (41, 130, 131, 400, 675, 950, 1041):
+            line = log.stdout[y * 5760 : (y + 1) * 5760]
+            from collections import Counter
+
+            counts = Counter(line[i : i + 3] for i in range(0, 5760, 3))
+            runs = [
+                i // 3 for i in range(3, 5760, 3) if line[i - 3 : i] != line[i : i + 3]
+            ]
+            event(
+                "packing",
+                row=y,
+                levels=len(counts),
+                lengths=[n for _, n in counts.most_common(8)],
+                edges=len(runs),
+                first=runs[:12],
+                last=runs[-3:],
+            )
+    score = chart.check(log.stdout, rgb)
+    event("chart", **score)
+    if rgb:
+        d = snapshot("after-rgb")
+        require(
+            verified(d, (1920, 1080))
+            and d["tx"] == RGB
+            and hardware("after-frame") == TARGET,
+            "format changed",
+        )
+        with P("test.rgb").open("xb") as f:
+            f.write(log.stdout)
+        event(
+            "saved",
+            bytes=len(log.stdout),
+            sha256=hashlib.sha256(log.stdout).hexdigest(),
+        )
+
+
+def load(active):
+    require(not MOD.exists() and ready(), "module or capture busy")
+    LOADED.touch()
+    call("insmod", str(HERE / "rm10_rgb.ko"), "active=" + str(int(active)))
+    require(MOD.exists(), "insmod failed")
+    if not active:
+        call("rmmod", "rm10_rgb")
+        LOADED.unlink()
+        event("module-dry-ok")
+
+
+def switch_on_chart(restart_tx):
+    started = time.monotonic()
+    for attempt in range(3):
+        for i in range(3):
+            try:
+                capture(False)
+                break
+            except ValueError as err:
+                event("no-chart", reason=str(err))
+                if i == 2:
+                    raise
+                time.sleep(0.8)
+        d = wait((1920, 1080), "known-chart")
+        require(
+            d["tx"] == NORMAL
+            and d["mode"] == ORIG
+            and int(d["avi"][:2], 16) & 0x60 == 0
+            and ready(),
+            "unstable",
+        )
+        require(
+            d["avi"] == "12280410" and d["csc"] == [0, 236], "unmodelled colorimetry"
+        )
+        require(hardware("physical-check") == ORIGINAL, "unmodelled register state")
+        RESET.touch()
+        if restart_tx:
+            program(restart_tx=True)
+        else:
+            program()
+        d = wait((1920, 1080), "programmed")
+        if d["tx"] == RGB and d["avi"] == "12280410" and d["csc"] == [0, 0]:
+            require(hardware("physical-active") == TARGET, "unstable after change")
+            return
+        # A relock can restore the original profile in the bridge firmware.
+        # Only a complete automatic rollback permits a second attempt.
+        if (
+            restart_tx
+            and attempt < 2
+            and time.monotonic() - started < 18
+            and d["tx"] == NORMAL
+            and d["mode"] == ORIG
+            and d["avi"] == "12280410"
+            and d["csc"] == [0, 236]
+            and ready()
+            and hardware("firmware-reverted") == ORIGINAL
+        ):
+            clock_state("clock-reverted")
+            DIRTY.unlink()
+            event("retry-after-relock", attempt=attempt + 1)
+            quiet((1920, 1080), 2, 5)
+            continue
+        raise RuntimeError("format lost")
+    raise RuntimeError("relock limit")
+
+
+def run(edid, restart_tx=False):
+    require(
+        ctl("is-active", MOON).strip() == "active" and ready() and not MOD.exists(),
+        "active viewer or server off",
+    )
+    require(
+        ctl("is-active", "rm10-rgb-recover.timer").strip() == "active",
+        "rollback timer missing",
+    )
+    require((RUN / "video").read_text().strip() == PROFILE, "unexpected profile")
+    require(
+        P("/sys/bus/i2c/devices/3-0038/hdmi_out").read_text().strip() == "disconnected",
+        "loop-out active",
+    )
+    require(
+        not any(
+            p.exists() for p in (LOADED, DIRTY, DISPLAY, ACTIVE, RESET, P("test.rgb"))
+        ),
+        "unclean state",
+    )
+    wh = status()
+    require(wh == ((2304, 1440) if edid else (1920, 1080)), "wrong initial geometry")
+    P("wh.json").write_text(json.dumps(wh))
+    ACTIVE.touch()
+    try:
+        ctl("stop", MOON)
+        require(
+            ready()
+            and P("/sys/module/video_rkcif/parameters/rm10_wire").read_text().strip()
+            == "0",
+            "busy",
+        )
+        require("UYVY8_2X8" in fmt(), "unexpected startup mode")
+        if edid:
+            display()
+        quiet((1920, 1080), 4, 23)
+        load(False)
+        quiet((1920, 1080), 3, 12)
+        switch_on_chart(restart_tx)
+        load(True)
+        require("RGB888_1X24" in fmt(), "mbus did not switch")
+        formats = call("v4l2-ctl", "-d", "/dev/video0", "--list-formats")
+        event("cif", rgb3="'RGB3'" in formats)
+        require("'RGB3'" in formats, "missing RGB3")
+        for i in range(3):
+            try:
+                capture(True)
+                break
+            except ValueError as err:
+                event("no-rgb-chart", reason=str(err))
+                if i == 2:
+                    raise
+                time.sleep(0.25)
+    finally:
+        delayed_restore()
+
+
+def main():
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    os.umask(0o077)
+    require(
+        HERE == P("/run/rm10-rgb-lab") and os.uname().release == "6.12.69-rm10-slice1",
+        "not RC2.4",
+    )
+    require(
+        hashlib.sha256(P("/sys/kernel/notes").read_bytes()).hexdigest()
+        == "3e31fe4a4fa61de5f4e4193c0e56aa9543c33bec817bc3e3b0b2e1fa8550f072",
+        "kernel mismatch",
+    )
+    global TOOL
+    TOOL = lt.identify()[0]
+    os.chdir(HERE)
+    require(
+        os.stat(HERE).st_uid == 0 and not os.stat(HERE).st_mode & 0o022,
+        "insecure lab directory",
+    )
+    require(
+        len(sys.argv) == 2
+        and sys.argv[1] in ("restore", "edid", "manual", "edid-relock"),
+        "choose action",
+    )
+    with P("lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if sys.argv[1] == "restore":
+            delayed_restore()
+        else:
+            run(sys.argv[1] != "manual", sys.argv[1] == "edid-relock")
+
+
+if __name__ == "__main__":
+    main()
