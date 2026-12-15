@@ -3,7 +3,6 @@
 from pathlib import Path
 import subprocess as sp
 import time
-import os
 
 UNIT = "rm10-rgb444-stream.service"
 ARMED = Path("lab-server")
@@ -36,7 +35,7 @@ def stop(lab):
     ARMED.unlink()
 
 
-def session(lab):
+def session(lab, child, desktop=False):
     """Use the same paired Moonlight binary. Do not run ISP, input or web capture."""
     lab.require(
         lab.ready()
@@ -79,7 +78,8 @@ def session(lab):
         while time.monotonic() < until and not lease.exists():
             time.sleep(0.025)
         lab.require(lease.exists(), "no paired measurement client")
-        with sp.Popen([str(lab.HERE / "sender"), "moonlight"], **CHILD) as worker:
+        command = "desktop" if desktop else "moonlight"
+        with sp.Popen([str(lab.HERE / "sender"), command], **child) as worker:
             try:
                 until = time.monotonic() + 21
                 while worker.poll() is None:
@@ -87,7 +87,7 @@ def session(lab):
                     if worker.poll() is not None:
                         break
                     # Do not touch the bridge's I2C gate during pixel transfer.
-                    # The encoder validates both rails before sending every picture.
+                    # Lab mode checks every picture. Desktop checks its preamble.
                     lab.require(time.monotonic() < until, "stream deadline")
             finally:
                 if worker.poll() is None:
@@ -99,20 +99,24 @@ def session(lab):
         stop(lab)
 
 
-def verify(lab):
-    CHILD["env"] = dict(os.environ, RM10_CONTROL_BITS=str(lab.edge_mask))
+def verify(lab, desktop=False):
+    child = dict(CHILD, env={"RM10_CONTROL_BITS": str(lab.edge_mask)})
+    live = Path("single-open").is_file() and Path("measure-moonlight").is_file()
+    lab.require(
+        not desktop or (live and lab.TARGET[0] == 0x22), "desktop requires profile 22"
+    )
     lab.require(
         lab.ready() and lab.hardware("before-markers") == lab.TARGET, "profile drift"
     )
-    if Path("single-open").exists() and Path("measure-moonlight").exists():
+    if live:
         lab.event("live-inline-markers")
-        session(lab)
+        session(lab, child, desktop=desktop)
         lab.require(
             lab.hardware("after-native") == lab.TARGET, "bridge drift after native"
         )
         return
     started = time.monotonic()
-    probe = sp.run([str(lab.HERE / "probe"), "rgb"], timeout=14, **CHILD)
+    probe = sp.run([str(lab.HERE / "probe"), "rgb"], timeout=14, **child)
     lab.event(
         "marker-result",
         result=probe.returncode,
@@ -127,4 +131,4 @@ def verify(lab):
     else:
         lab.require(stable and not probe.returncode, "RGB sync qualification failed")
     if Path("measure-moonlight").is_file():
-        session(lab)
+        session(lab, child, desktop=desktop)

@@ -3,9 +3,12 @@
 // bridge before this process and rechecks it after STREAMOFF.
 #pragma once
 #include "queue.h"
+#include "desktop.h"
 typedef struct {
     int fd;
     unsigned count,size[SLOTS4],last,skip,seen;
+    int desktop;
+    uint64_t prev;
     atomic_int stop;
     Queue4 q;
 } Feed4;
@@ -30,6 +33,8 @@ static void *pump4(void *arg){
         f->seen++;
         uint64_t stamp=b.timestamp.tv_sec*1000000ull+b.timestamp.tv_usec;
         if(!stamp || stamp>au_clock())break;
+        if(f->desktop && !cadence4(f->prev,stamp,f->skip))break;
+        f->prev=stamp;
         unsigned mask=publish4(&f->q,(Slot4){(int)b.index,b.sequence,stamp});
         while(mask){
             unsigned idx=__builtin_ctz(mask);
@@ -43,7 +48,9 @@ done:
     close4(&f->q);
     return NULL;
 }
-static int camera4(int native){
+static int camera4(int native,int desktop){
+    Qualify4 proof={0};
+    unsigned unmarked=0;
     int fd=open("/dev/video0",O_RDWR|O_CLOEXEC|O_NONBLOCK);
     CHECK4(fd>=0);
     enum v4l2_buf_type type=V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
@@ -57,7 +64,7 @@ static int camera4(int native){
     struct v4l2_requestbuffers req={.type=type,.memory=V4L2_MEMORY_MMAP,.count=SLOTS4};
     CHECK4(!ioctl(fd,VIDIOC_REQBUFS,&req) && req.count>=5 && req.count<=SLOTS4);
     uint8_t *buf[SLOTS4];
-    Feed4 feed={.fd=fd,.count=req.count,.q=QUEUE4_INIT};
+    Feed4 feed={.desktop=desktop,.fd=fd,.count=req.count,.q=QUEUE4_INIT};
     for(unsigned i=0;i<req.count;i++){
         struct v4l2_plane pl={0};
         struct v4l2_buffer b={.type=type,.memory=req.memory,.index=i,.length=1,.m.planes=&pl};
@@ -69,17 +76,27 @@ static int camera4(int native){
     CHECK4(!ioctl(fd,VIDIOC_STREAMON,&type));
     unsigned verified=0,streak=0,corrupt=0,obscured=0;
     int success=1;
-    uint64_t until=au_clock()+(native?30000000:7000000);
+    uint64_t until=au_clock()+(native?15000000:7000000);
     pthread_t pump;
     CHECK4(!pthread_create(&pump,NULL,pump4,&feed));
     Slot4 slot;
     while(au_clock()<until){
-        if(native && !au_demand())break;
+        if(native){
+            struct stat st;
+            if(!au_recent(&st) || st.st_ino!=session4 || !au_demand())break;
+        }
         if(!take4(&feed.q,&slot)){success=0;break;}
-        if(slot.sequence>=4){
+        if(desktop && armed4(&proof)){
+            // Pixel phase is no longer observable on arbitrary content.
+            // Check buffer sizes, sequence, cadence and session ownership.
+            process4(buf[slot.index],slot.stamp,1,0);
+            unmarked++;
+        }else if(slot.sequence>=4){
             uint64_t t=au_clock();
             Marker mark=markers(buf[slot.index]);
-            int valid=mark.ok || (native && geometry4(mark));
+            int valid=mark.ok || (!desktop && native && geometry4(mark));
+            if(desktop && observe4(&proof,mark.ok,mark.counter,slot.stamp))
+                fputs("desktop-qualified\n",stderr);
             if(!verified || verified%90==0 || !valid)
                 fprintf(stderr,"inline frame=%u left=%d right=%d phase=%d bad=%d geometry_only=%d offset=%d wait=%llu check=%llu\n",
                         slot.sequence,mark.left,mark.right,mark.phase,mark.bad,geometry4(mark),mark.mid,
@@ -87,7 +104,7 @@ static int camera4(int native){
             if(valid){
                 verified++;
                 obscured+=!mark.ok;
-                if(++streak>4)process4(buf[slot.index],slot.stamp,native,0);
+                if(!desktop && ++streak>4)process4(buf[slot.index],slot.stamp,native,0);
             }else{
                 // Never transmit a failed buffer. A single corrupted frame
                 // resets the qualification window. Persistent failure stops.
@@ -105,5 +122,9 @@ static int camera4(int native){
     close(fd);
     fprintf(stderr,"seen=%u sequence_gaps=%u dropped=%u verified=%u obscured=%u rejected=%u\n",
             feed.seen,feed.skip,feed.q.dropped,verified,obscured,corrupt);
+    if(desktop){
+        fprintf(stderr,"frames_after_qualification=%u\n",unmarked);
+        if(!unmarked)success=0;
+    }
     return success;
 }

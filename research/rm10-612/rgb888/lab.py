@@ -503,11 +503,9 @@ def switch_on_chart(restart_tx):
     raise RuntimeError("relock limit")
 
 
-def run(edid, restart_tx=False, marker_test=False):
+def run(edid, restart_tx=False, marker_test=False, desktop=False):
     require(
-        ctl("is-active", MOON).strip() == "active"
-        and (marker_test or ready())
-        and not MOD.exists(),
+        ctl("is-active", MOON).strip() == "active" and ready() and not MOD.exists(),
         "active viewer or server off",
     )
     require(
@@ -554,7 +552,7 @@ def run(edid, restart_tx=False, marker_test=False):
         if marker_test:
             import sync444
 
-            sync444.verify(sys.modules[__name__])
+            sync444.verify(sys.modules[__name__], desktop=desktop)
             return
         for i in range(3):
             try:
@@ -590,7 +588,8 @@ def main():
     )
     require(
         len(sys.argv) == 2
-        and sys.argv[1] in ("restore", "edid", "manual", "edid-relock", "markers"),
+        and sys.argv[1]
+        in ("restore", "edid", "manual", "edid-relock", "markers", "desktop"),
         "choose action",
     )
     with P("lock").open("a") as lock:
@@ -598,19 +597,27 @@ def main():
         if sys.argv[1] == "restore":
             delayed_restore()
         else:
-            marker_test = sys.argv[1] == "markers"
+            marker_test = sys.argv[1] in ("markers", "desktop")
             if marker_test:
                 global TARGET
                 profile = P("rail-profile").read_text().strip()
                 require(profile in ("23", "22", "21"), "unknown lab TX multiplier")
+                if sys.argv[1] == "desktop":
+                    require(
+                        profile == "22"
+                        and P("single-open").is_file()
+                        and P("measure-moonlight").is_file(),
+                        "desktop requires live profile 22",
+                    )
                 TARGET = (int(profile, 16), *TARGET[1:])
                 event("multiplier", value=profile)
             else:
                 require(not P("rail-profile").exists(), "marker mode required")
             run(
                 sys.argv[1] != "manual",
-                sys.argv[1] in ("edid-relock", "markers"),
+                sys.argv[1] in ("edid-relock", "markers", "desktop"),
                 marker_test,
+                sys.argv[1] == "desktop",
             )
 
 

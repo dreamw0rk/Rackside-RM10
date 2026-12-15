@@ -87,6 +87,16 @@ class Test(unittest.TestCase):
                 lab.capture(True)
             self.assertFalse(P("test.rgb").exists())
 
+    def test_marker_session_preserves_active_viewer(self):
+        with (
+            patch.object(lab, "ready", return_value=False),
+            patch.object(lab, "ctl", return_value="active") as ctl,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "active viewer"):
+                lab.run(True, True, marker_test=True)
+            self.assertEqual(ctl.call_count, 1)
+        self.assertFalse(lab.ACTIVE.exists())
+
     def test_no_viewer_or_timer(self):
         with (
             patch.object(lab, "ready", return_value=False),

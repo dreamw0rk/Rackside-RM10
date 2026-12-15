@@ -1,0 +1,21 @@
+#!/bin/bash
+# Apple Silicon. Work in a new scratch directory. No network or device access.
+set -euo pipefail
+lab=$(cd "$(dirname "$0")" && pwd)
+base="$lab/../dual422"
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
+cd "$out"
+for t in markers planes desktop;do
+    clang -O2 -Wall -Wextra -Werror -I"$base" -fsanitize=address,undefined \
+        "$lab/test-$t.c" -o "test-$t"
+    "./test-$t"
+done
+clang -O2 -Wall -Wextra -Werror -fsanitize=thread "$lab/test-queue.c" -o test-queue
+./test-queue
+for t in check check_sei test-grid;do
+    clang -O3 -Wall -Wextra -Werror -fsanitize=address,undefined "$base/$t.c" -o "$t"
+    "./$t"
+done
+(cd "$lab"; python3 -B -m unittest -q test_sync444)
+(cd "$lab/../rgb888"; python3 -B -m unittest -q test_rgb)

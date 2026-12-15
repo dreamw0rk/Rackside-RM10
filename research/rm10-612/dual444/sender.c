@@ -31,7 +31,6 @@ static void *compress4(void *arg){
     return NULL;
 }
 static int launch4(void){
-
     atomic_store(&done,0);
     busy=!pthread_create(&thread,NULL,compress4,next);
     return busy;
@@ -55,6 +54,7 @@ static int is_idr4(const uint8_t *p,int len){
 #include "workers.h"
 static AuLink link4={.fd=-1,.enabled=1};
 static uint32_t gen;
+static ino_t session4;
 static unsigned frames,tagged,updates,repeats,oversize,requested;
 static uint64_t bytes,side_bytes,packed_us,main_us,match_us;
 static uint64_t last_job,last_idr;
@@ -82,7 +82,7 @@ static void submit4(void){
     int key=!job.index;
     if(native){
         struct stat st;
-        if(!au_recent(&st))return;
+        if(!au_recent(&st) || st.st_ino!=session4){au_close(&link4);return;}
         au_begin(&link4,st.st_ino,&key,stamp,FW4,FH4);
         if(link4.fd<0)return;
     }
@@ -151,7 +151,6 @@ static void process4(const uint8_t *rgb,uint64_t stamp,int native,int export_tes
         gen=(gen+1)&0x3fffffffu;
         if(!gen)gen=1;
         updates++;
-
     }
     int snapshot=!disabled && !busy && frames>=8 && t-last_job>=500000;
     uint8_t mask[GRID_BYTES]={0};
@@ -176,15 +175,20 @@ static void process4(const uint8_t *rgb,uint64_t stamp,int native,int export_tes
 int main(int argc,char **argv){
     const struct rlimit no_core={0,0};
     CHECK4(argc==2 && getuid()!=0 && !setrlimit(RLIMIT_CORE,&no_core));
+    int desktop=!strcmp(argv[1],"desktop");
     int replay=!strcmp(argv[1],"replay"), chart=!strcmp(argv[1],"chart"),
-        moon=!strcmp(argv[1],"moonlight"),plain=!strcmp(argv[1],"baseline");
+        moon=desktop || !strcmp(argv[1],"moonlight"),plain=!strcmp(argv[1],"baseline");
     CHECK4(replay || chart || moon || plain);
     alarm(45);
     CHECK4(getrandom(&gen,sizeof(gen),0)==sizeof(gen));
     if(replay || plain){
         CHECK4(!isatty(1) && fread(raw,1,sizeof(raw),stdin)==sizeof(raw));
     }
-    if(moon) CHECK4(au_demand());
+    if(moon){
+        struct stat st;
+        CHECK4(au_recent(&st) && au_demand());
+        session4=st.st_ino;
+    }
     main_enc=ve_create(FW4,FH4,265,30000,60);
     if(!plain)detail_enc=ve_create(FW4,FH4,265,20000,1);
     disabled=!detail_enc;
@@ -203,7 +207,7 @@ int main(int argc,char **argv){
             process4(raw,au_clock(),0,1);
             if(i>=60 && i<120)for(int j=0;j<192;j++)raw[off+j]^=(uint8_t)(i*(j%3+1)+j);
         }
-    }else success=camera4(moon);
+    }else success=camera4(moon,desktop);
     pipe_stop4();
     double elapsed=(au_clock()-start)/1e6;
     stop4();

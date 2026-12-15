@@ -4,6 +4,11 @@ set -euo pipefail
 unset AR
 lab=$(cd "$(dirname "$0")" && pwd)
 : "${1:?Usage: build-app.sh NEW_BUILD_DIRECTORY}"
+case "${RM10_MAC_COLOR:-422}" in
+    422) name="Moonlight RM10.app"; smoke="$lab/smoke_app.py" ;;
+    444) name="Moonlight RM10 444.app"; smoke="$lab/../../dual444/smoke.py" ;;
+    *) echo "Choose 422 or 444" >&2; exit 2 ;;
+esac
 mkdir "$1"
 cd "$1"
 root=$PWD
@@ -15,6 +20,9 @@ git submodule update --init --recursive
 test "$(git -C moonlight-common/moonlight-common-c rev-parse HEAD)" = 56ab00679b59d8dd82853c8226a1e36372da79b7
 git apply --unidiff-zero "$lab/rm10-macos.patch"
 cp "$lab"/RM10*.h "$lab"/../{extension,residual,vt422}.h Limelight/Stream/
+if [[ ${RM10_MAC_COLOR:-422} == 444 ]]; then
+    python3 -B "$lab/../../dual444/client.py" "$PWD"
+fi
 get_zip() {
     curl --fail --show-error --location --retry 2 "$1" -o "$root/$2.zip"
     printf '%s  %s\n' "$3" "$root/$2.zip" | shasum -a 256 -c -
@@ -36,11 +44,11 @@ xcodebuild -project Moonlight.xcodeproj -scheme "Moonlight for macOS" \
     ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO \
     CODE_SIGNING_ALLOWED=NO BUILD_NUMBER=17261 MARKETING_VERSION=1.3.9 \
     UPDATE_DISPLAY_VERSION=1.3.9-RM10 SPARKLE_ED_PUBLIC_KEY="" SPARKLE_FEED_URL="" build
-app="$root/Moonlight RM10.app"
+app="$root/$name"
 ditto --norsrc --noextattr "$root/out/Build/Products/Release/Moonlight RM10.app" "$app"
 sed 's/std.skyhua.MoonlightMacEnhanced/local.rackside.RM10Enhanced/g' scripts/sign_app_bundle.py >"$root/sign.py"
 python3 -B "$root/sign.py" "$app" --entitlements "$PWD/Moonlight.entitlements" \
     --extension-entitlements "$PWD/FileProviderExtension/FileProvider.entitlements"
 codesign --verify --deep --strict --verbose=2 "$app"
 cd "$root"
-EXE="$app/Contents/MacOS/Moonlight RM10" python3 -B "$lab/smoke_app.py"
+EXE="$app/Contents/MacOS/Moonlight RM10" python3 -B "$smoke"
