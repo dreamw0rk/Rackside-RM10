@@ -275,3 +275,68 @@ build directories. For the scalar reference, remove only the unsafe
 AES and PMULL enabled for both. With identical synthetic sizes, collect
 scalar.cost and vector.cost in matching order for checksum and cost
 comparison. Code inspection cannot measure SIMD pipeline utilization.
+
+## Online consumer qualification and direct DMA on RV1126B
+
+Build with the five flags RM10_LAB_MAC, RM10_LAB_SLICE_IRQ,
+RM10_LAB_LT6911_GUARDS, RM10_LAB_CSI_LINE and RM10_LAB_DVBM set to 1
+plus RM10_LAB_ONLINE=1. The additional patch is specific to that build.
+The tested image had SHA-256
+`20bff63652fa1abf93b80746f244cb1818d678271284343360d92154a9d124b6`.
+Keep this out of the normal kernel. The capture node must be exclusively
+owned by this lab process. The test changes the VEPU programming for
+designated tasks and may trigger a timeout on different hardware.
+
+**The current RM10 fails the hardware watermark test.** Do not submit a
+full, incomplete HDMI frame. Mode 21 is a candidate for a hardware-paced
+consumer using a software line notification. Its launcher requires two
+successful delayed-producer tests before it will run. Even a successful
+test would only qualify this consumer for further work. A direct physical
+producer link would need its own evidence.
+
+Use the previous isolated one-shot procedure. Build both `picture-probe`
+and `online-probe` with build-line-probe.sh and install them in the test
+directory as picture and synth alongside online_lab.py, picture_lab.py
+and line_lab.py, all owned by root. Run the following separately with the
+lab demand worker and both kvmd services stopped.
+
+* `python3 -B online_lab.py passive` checks the fully written synthetic
+  reference, buffer mapping and timing at the actual VEPU job.
+* `python3 -B online_lab.py observe` runs two CIF streams with no output
+  file while polling the VEPU511 DVBM counters on powered synthetic jobs.
+  Five passive and five listening jobs produced no visible input line or
+  frame activity. The observer samples only during those jobs.
+* `python3 -B online_lab.py 0` runs an isolated negative test. Variants
+  0–3 combine the two source base and ack selector choices from
+  vepu511_common.h. The input is a private, valid DRM allocation. Two
+  bands of Y and UV are deliberately different until the producer
+  restores them and releases the line limit. The test checks the actual
+  completion IRQ, release order and bitstream equality. On this board all
+  four candidates finished at about 10.3 ms, before the first 17 ms
+  release, with different output. This is a failed qualification. The
+  22 ms test is intentionally skipped on failure. The held field records
+  a requested gate, never proof of a hardware stall.
+* `python3 -B picture_lab.py 22 180 verify` is an independent local check.
+  Two sequential hardware jobs using the same slot and independent MPP
+  histories must produce identical upper slices before and after FE.
+  The first result can arrive after FE under load. The match trace reports
+  whether the hardware started and finished early. Repeat for 900 frames.
+* Mode 22 without verify streams to the native Moonlight test server.
+  As in mode 17, select refresh only for the forced intra series.
+  Keep one continuous Mac/board calibration for each scored interval.
+  For replay, select only the corresponding kernel permit reports in
+  launch order. The last frame at client disconnect can have an extra
+  upper submission, so only scored complete frames enter latency metrics.
+
+Mode 22 does not set DVBM online registers. The CIF line interrupt still
+gates access to a 448-row crop at line 576. No CPU mapping of the capture
+planes or NV12 staging buffer is used by this producer. An imported
+DMA-BUF must match the vb2 export cookie, fence, index and MPP mapping.
+The vertical stride remains 1440 so UV starts at 2304 × 1440. The VEPU
+start marker precedes the hardware start write, and the finish marker
+comes from the IRQ. Source ownership persists through the second job.
+Only the completed slot can supply the lower 992 rows. The two bands
+still require a restricted GOP and intra guards. Output packet handling
+and this path's software coordination remain. The absence of a source
+copy does not guarantee zero copies of encoded data or correct prediction
+across every possible seam motion.

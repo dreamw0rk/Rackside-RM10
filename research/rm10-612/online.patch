@@ -1,0 +1,372 @@
+--- a/include/soc/rockchip/rm10-gate.h
++++ b/include/soc/rockchip/rm10-gate.h
+@@ -13,0 +14,23 @@
++
++/* Private one-shot ABI. No addresses, register values or DMA data cross it. */
++enum rm10_path {
++	RM10_OBSERVE = 1,   /* completed DMA or synthetic, input monitor */
++	RM10_TEST = 2,      /* synthetic, hold the source at line 448 */
++	RM10_FEED = 3,      /* actual line interrupt and FE, hardware consumer */
++	RM10_DIRECT = 4,    /* completed band control, no online registers */
++	RM10_PASSIVE = 5,   /* unchanged register settings */
++};
++struct rm10_online {
++	__s32 fd, fence;
++	__u32 index, path;
++};
++struct rm10_meter {
++	__u64 start, unblock, finish;
++	__u32 irq, isp, ctrl, buffers[4], source[4], errors;
++	__u32 starts, sampled, held, variant;
++};
++#define RM10_BIND _IOW('D', 0x75, struct rm10_online)
++#define RM10_METER _IOR('D', 0x76, struct rm10_meter)
++#define RM10_END _IOR('D', 0x77, struct rm10_meter)
++#define RM10_ADVANCE _IO('D', 0x78)
++#define RM10_VARIANT _IOW('D', 0x79, __u32)
+@@ -14,0 +38,4 @@
++struct dma_buf;
++int rm10_check_dma(u32 *token, struct dma_buf *buf, const u32 *pic);
++void rm10_run(u32 token, void __iomem *base, u32 y);
++void rm10_stop(u32 token, void __iomem *base, u32 irq);
+@@ -16 +43 @@
+-void rm10_line(struct dma_fence *fence, u32 index);
++void rm10_line(struct dma_fence *fence, u32 index, void *cookie);
+--- a/drivers/media/platform/rockchip/cif/capture.c
++++ b/drivers/media/platform/rockchip/cif/capture.c
+@@ -6528 +6528,2 @@
+-			rm10_line(vb_fence->fence, vb_done->vb2_buf.index);
++			rm10_line(vb_fence->fence, vb_done->vb2_buf.index,
++				  vb_done->vb2_buf.planes[0].mem_priv);
+--- a/drivers/video/rockchip/dvbm/rm10-gate.inc
++++ b/drivers/video/rockchip/dvbm/rm10-gate.inc
+@@ -2,2 +2 @@
+-// Built into rk_dvbm on the opt-in RM10 test image. Software event path only.
+-// No guessed register writes, raw addresses, or retained capture pointers.
++// Optional RM10 online experiment. The vb2 cookie is an identity only.
+@@ -12,0 +12 @@
++	void *cookie;
+@@ -36 +36,263 @@
+-void rm10_line(struct dma_fence *f, u32 i)
++// SPDX-License-Identifier: GPL-2.0
++// Included by the opt-in test gate. Off until the lab owner binds one task.
++// VEPU511 offsets come from Rockchip MPP vepu511_common.h. Only read debug
++// counters while the specific MPP task owns the powered device.
++#include <linux/dma-buf.h>
++#include <linux/io.h>
++#define V511_WM       0x18
++#define V511_DVBM     0x60
++#define V511_WINDOW   0x270
++#define V511_ENC_ID   0x308
++#define V511_ST       0x4020
++#define V511_ISP      0x516c
++#define V511_BUFFER   0x5170
++#define V511_CTRL     0x5190
++#define V511_Y        (2304U * 1440)
++#define V511_NV12     (V511_Y + V511_Y / 2)
++
++static struct {
++	struct dma_buf *buf;
++	struct rm10_event event;
++	struct rm10_meter meter;
++	u32 path, variant, generation;
++	void __iomem *regs;
++	bool ready;
++} online;
++static u32 serial;
++
++static void sample_locked(void)
++{
++	struct rm10_meter *r = &online.meter;
++	void __iomem *base = online.regs;
++	int i;
++
++	if (!base)
++		return;
++	r->isp = readl(base + V511_ISP);
++	r->ctrl = readl(base + V511_CTRL);
++	for (i = 0; i < 4; i++) {
++		r->buffers[i] = readl(base + V511_BUFFER + i * 8);
++		r->source[i] = readl(base + V511_BUFFER + i * 8 + 4);
++	}
++	r->sampled++;
++}
++
++static bool uses_wm(void)
++{
++	return online.path == RM10_TEST || online.path == RM10_FEED;
++}
++
++static void post_lines_locked(unsigned int lines)
++{
++	/* VSWM_LCNT_SOFT. Never round up or predict a future line. */
++	u32 v = BIT(26) | lines;
++
++	if (!(online.variant & 2))
++		v |= BIT(25) | BIT(24);
++	writel(v, online.regs + V511_WM);
++	readl(online.regs + V511_WM);
++}
++
++static void release_locked(void)
++{
++	online.ready = true;
++	if (online.regs && uses_wm() && !online.meter.unblock) {
++		sample_locked();
++		post_lines_locked(1440);
++		online.meter.unblock = ktime_get_ns();
++	}
++}
++
++static long online_ioctl(unsigned int cmd, void __user *arg)
++{
++	struct rm10_meter result = {};
++	struct rm10_online q = {};
++	struct dma_fence *f = NULL;
++	struct dma_buf *buf = NULL;
++	unsigned long flags;
++	u32 variant = 0;
++	int ret = 0;
++
++	if (cmd == RM10_VARIANT) {
++		if (get_user(variant, (u32 __user *)arg))
++			return -EFAULT;
++		if (variant > 3)
++			return -EINVAL;
++	}
++	if (cmd == RM10_BIND) {
++		if (copy_from_user(&q, arg, sizeof(q)))
++			return -EFAULT;
++		if (q.path < RM10_OBSERVE || q.path > RM10_PASSIVE ||
++		    q.index >= ARRAY_SIZE(rm10.slots))
++			return -EINVAL;
++		buf = dma_buf_get(q.fd);
++		if (IS_ERR(buf))
++			return PTR_ERR(buf);
++		if (buf->size < V511_NV12 || buf->size > V511_NV12 + SZ_64K) {
++			ret = -EMSGSIZE;
++			goto out;
++		}
++		if (q.path == RM10_FEED || q.path == RM10_DIRECT) {
++			f = sync_file_get_fence(q.fence);
++			if (!f || dma_fence_get_status(f) < 0) {
++				ret = -ESTALE;
++				goto out;
++			}
++		} else if (q.fence != -1) {
++			ret = -EINVAL;
++			goto out;
++		}
++	}
++	spin_lock_irqsave(&rm10_lock, flags);
++	if (rm10.owner && rm10.owner != task_tgid(current)) {
++		ret = -EPERM;
++		goto unlock;
++	}
++	if (cmd == RM10_VARIANT) {
++		if (online.buf)
++			ret = -EBUSY;
++		else
++			online.variant = variant;
++	} else if (cmd == RM10_BIND) {
++		struct rm10_event *s = &rm10.slots[q.index];
++
++		if (online.buf || rm10.permits[0].pending || rm10.permits[1].pending) {
++			ret = -EBUSY;
++			goto unlock;
++		}
++		/* vb2-dma-{sg,contig} export mem_priv as the DMA-BUF cookie. */
++		if (f && (!rm10_matches(s, f) || !s->cookie || s->cookie != buf->priv ||
++			  s->armed[0] || s->armed[1])) {
++			ret = -ESTALE;
++			goto unlock;
++		}
++		if (!rm10.owner)
++			rm10.owner = get_pid(task_tgid(current));
++		online.path = q.path;
++		online.buf = buf;
++		buf = NULL;
++		online.generation = ++serial ?: ++serial;
++		online.meter = (struct rm10_meter){ .variant = online.variant };
++		online.ready = f && s->lines == 1440;
++		if (f) {
++			s->armed[0] = true;
++			online.event = *s;
++		}
++	} else if (!online.buf) {
++		ret = -ENOENT;
++	} else if (cmd == RM10_ADVANCE) {
++		if (online.path != RM10_TEST || online.ready || !online.regs)
++			ret = -EPROTO;
++		else
++			release_locked();
++	} else if (cmd == RM10_METER || cmd == RM10_END) {
++		if (cmd == RM10_END && online.regs) {
++			ret = -EBUSY;
++			goto unlock;
++		}
++		sample_locked();
++		result = online.meter;
++		if (cmd == RM10_END) {
++			buf = online.buf;
++			online.buf = NULL;
++			online.path = 0;
++		}
++	} else {
++		ret = -ENOTTY;
++	}
++unlock:
++	spin_unlock_irqrestore(&rm10_lock, flags);
++out:
++	dma_fence_put(f);
++	if (buf)
++		dma_buf_put(buf);
++	if (!ret && (cmd == RM10_METER || cmd == RM10_END) &&
++	    copy_to_user(arg, &result, sizeof(result)))
++		return -EFAULT;
++	return ret;
++}
++
++/* Called after MPP has translated fd and offsets, before queue admission. */
++int rm10_check_dma(u32 *token, struct dma_buf *source, const u32 *pic)
++{
++	unsigned long flags;
++	int ret = 0;
++	u32 y = pic[4];
++
++	spin_lock_irqsave(&rm10_lock, flags);
++	if (rm10.owner == task_tgid(current) && online.buf) {
++		u32 h = online.path == RM10_DIRECT ? 448 : 1440;
++
++		if (online.buf != source || !y || y > U32_MAX - V511_NV12 ||
++		    pic[5] != y + V511_Y || pic[48] != 0 ||
++		    pic[49] != 2304 || pic[50] != 2304 ||
++		    (pic[40] & 0x07ff07ff) != (((h / 8 - 1) << 16) | 287) ||
++		    online.regs) {
++			ret = -ESTALE;
++			rm10.rejected++;
++		} else {
++			*token = online.generation;
++		}
++	}
++	spin_unlock_irqrestore(&rm10_lock, flags);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(rm10_check_dma);
++
++void rm10_run(u32 token, void __iomem *base, u32 y)
++{
++	unsigned long flags;
++	struct rm10_meter *r = &online.meter;
++
++	spin_lock_irqsave(&rm10_lock, flags);
++	if (!online.buf || token != online.generation || online.regs)
++		goto out;
++	online.regs = base;
++	r->starts++;
++	r->start = ktime_get_ns();
++	if (uses_wm()) {
++		/* One full, linear ring. All four bounds are derived from the
++		 * verified mapping of the very same MPP source buffer.
++		 */
++		writel(y + V511_Y, base + V511_WINDOW);
++		writel(y + V511_NV12, base + V511_WINDOW + 4);
++		writel(y, base + V511_WINDOW + 8);
++		writel(y + V511_Y, base + V511_WINDOW + 12);
++		writel(BIT(19) | BIT(18), base + V511_ENC_ID);
++		writel(BIT(5) | BIT(4) | BIT(0) | ((online.variant & 1) << 1),
++		       base + V511_DVBM);
++		r->held = !online.ready;
++		post_lines_locked(online.ready ? 1440 : 448);
++		if (online.ready)
++			r->unblock = r->start;
++	} else if (online.path == RM10_OBSERVE) {
++		/* Listen on the ISP input. Keep VINF_REQ_EN clear. */
++		writel(BIT(4) | BIT(0), base + V511_DVBM);
++	}
++	sample_locked();
++out:
++	spin_unlock_irqrestore(&rm10_lock, flags);
++}
++EXPORT_SYMBOL_GPL(rm10_run);
++
++void rm10_stop(u32 token, void __iomem *base, u32 irq)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&rm10_lock, flags);
++	if (token == online.generation && online.regs == base) {
++		online.meter.finish = ktime_get_ns();
++		online.meter.irq = irq;
++		online.meter.errors = readl(base + V511_ST) & (GENMASK(25, 16) | GENMASK(11, 8) | GENMASK(4, 3));
++		sample_locked();
++		if (uses_wm() || online.path == RM10_OBSERVE) {
++			writel(0, base + V511_DVBM);
++			writel(0, base + V511_WM);
++		}
++		online.regs = NULL;
++	}
++	spin_unlock_irqrestore(&rm10_lock, flags);
++}
++EXPORT_SYMBOL_GPL(rm10_stop);
++
++void rm10_line(struct dma_fence *f, u32 i, void *cookie)
+@@ -45 +307 @@
+-			.seqno = f->seqno, .lines = 576 };
++			.seqno = f->seqno, .lines = 576, .cookie = cookie };
+@@ -59,0 +322,2 @@
++	if (online.path == RM10_FEED && rm10_matches(&online.event, f))
++		release_locked();
+@@ -82,0 +347 @@
++	struct dma_buf *buf;
+@@ -87,0 +353,2 @@
++	buf = online.buf;
++	memset(&online, 0, sizeof(online));
+@@ -94,0 +362,2 @@
++	if (buf)
++		dma_buf_put(buf);
+@@ -110 +379 @@
+-		return -ENOTTY;
++		return online_ioctl(cmd, (void __user *)arg);
+@@ -159 +428 @@
+-	if (!rm10.owner || rm10.owner != task_tgid(current))
++	if (!rm10.owner || rm10.owner != task_tgid(current) || online.buf)
+--- a/drivers/video/rockchip/mpp/mpp_rkvenc2.c
++++ b/drivers/video/rockchip/mpp/mpp_rkvenc2.c
+@@ -277,0 +278 @@
++	u32 rm10_token;
+@@ -1352,0 +1354,19 @@
++	if (task->hw_info->vepu_type == RKVENC_VEPU_511 &&
++	    task->reg[RKVENC_CLASS_PIC].valid) {
++		u32 *pic = task->reg[RKVENC_CLASS_PIC].data;
++		struct dma_buf *source = NULL;
++		unsigned int j;
++
++		for (j = 0; j < mpp_task->mem_count; j++) {
++			struct mpp_mem_region *r = &mpp_task->mem_regions[j];
++			struct mpp_dma_buffer *b = r->hdl;
++
++			if (b && r->iova == pic[4] && r->len >= 2304U * 1440 * 3 / 2) {
++				source = b->dmabuf;
++				break;
++			}
++		}
++		if ((pic[RKVENC51X_REG_ENC_PIC] & RKVENC2_BIT_ENC_STND) == RKVENC2_BIT_VAL_H265 &&
++		    rm10_check_dma(&task->rm10_token, source, pic))
++			goto fail;
++	}
+@@ -1703,0 +1724,3 @@
++	if (task->rm10_token)
++		rm10_run(task->rm10_token, mpp->reg_base,
++			 ((u32 *)task->reg[RKVENC_CLASS_PIC].data)[4]);
+@@ -1859,0 +1883,7 @@
++	if (hw->vepu_type == RKVENC_VEPU_511 && mpp->cur_task &&
++	    (irq_status & (INT_STA_ENC_DONE_STA | INT_STA_ERROR))) {
++		struct rkvenc_task *done = to_rkvenc_task(mpp->cur_task);
++
++		if (done->rm10_token)
++			rm10_stop(done->rm10_token, mpp->reg_base, irq_status);
++	}
+@@ -2010,0 +2041,2 @@
++	if (task->rm10_token)
++		rm10_stop(task->rm10_token, mpp->reg_base, 0);

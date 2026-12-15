@@ -11,13 +11,22 @@ from statistics import median
 from picture_stats import describe, numbers, offset, verify
 
 GATED = {15, 16, 17, 20}
-PAIR = GATED | {18}
+PAIR = GATED | {18, 22}
+MONITOR = {21, 22}
 
 
-def read_probe(path, mode):
+def read_probe(path, mode, hardware=None):
     records = {"t": {}, "u": {}, "v": {}}
     lines = path.read_text().splitlines()
     verify(lines and lines.pop() == "done", "Incomplete capture")
+    if mode == 21:
+        for hold in (17, 22):
+            verify(lines and lines.pop(0).startswith("hold "), "Missing pause")
+            f = lines.pop(0).split()
+            verify(f[0] == "proof" and len(f) == 17 and f[1] == "2", "Missing proof")
+            verify(f[3:7] == ["1", "1", "1", "0"] and f[-1] == "1" and
+                   int(f[7]) + hold * 1000000 <= int(f[8]) < int(f[9]), "Unsafe gate")
+    w = {}
     if mode in PAIR:
         verify(lines and lines.pop(0) == "crop 448 5 OK", "DMA crop test")
     refresh = lines[0:1] == ["refresh 704 18"]
@@ -26,21 +35,38 @@ def read_probe(path, mode):
     for line in lines:
         name, *fields = line.split()
         seq, *data = map(int, fields)
+        if name == "w":
+            verify(len(data) == 7 and seq not in w, "Meter record")
+            w[seq] = data
+            continue
         table = records[name]
         verify(seq not in table and len(data) == (4 if name == "v" else 5), "Record")
         table[seq] = data
     t, u, v = records.values()
     verify(t and sorted(t) == list(t) and set(u) <= set(t), "Frame IDs")
     verify(list(u) in (list(t), list(t)[:-1]), "Missing interior access unit")
+    verify(set(w) == (set(t) if mode in MONITOR else set()), "Missing hardware timing")
+    if hardware is not None:
+        hardware.update(w)
     verify(set(v) == (set(t) if mode in PAIR else set()), "Missing validation")
     for i, (sof, dq, start, top, fence) in t.items():
         verify(0 < sof <= dq <= start, "Capture timeline")
-        verify((fence > sof if mode in GATED else not fence), "Unexpected FE")
+        verify((fence > sof if mode in GATED | MONITOR else not fence), "Unexpected FE")
+        if i in w:
+            hw, release, finished, held, irq, errors, starts = w[i]
+            verify(start <= hw < finished and starts == 1 and irq & 1 and not errors,
+                   "Invalid hardware timing")
+            if mode == 22:
+                verify(not held and not release and finished <= top, "Invalid DMA band")
+            else:
+                verify(hw <= release < finished and finished >= fence, "Early full read")
         if mode in PAIR:
             copy, check, valid, prefix = v[i]
-            verify(copy > 0 and check > 0 and start <= top, "Snapshot timeline")
+            verify(start <= top, "Band timeline")
+            verify((copy == check == 0) if mode == 22 else (copy > 0 and check > 0),
+                   "Invalid copy profile")
             verify(valid - check >= max(top, fence), "Premature verification")
-            verify(not prefix or mode in (16, 17, 18, 20), "Unexpected prefix")
+            verify(not prefix or mode in (16, 17, 18, 20, 22), "Unexpected prefix")
         else:
             verify(not top, "Unexpected band")
             valid = prefix = 0
@@ -65,8 +91,9 @@ def udp_times(sent, tails):
 
 
 def analyze(root, label, pooled=None):
-    mode = int(re.fullmatch(r"[a-z]+(1[4-9]|20)", label)[1])
-    t, u, v, refresh = read_probe(root / (label + ".rows"), mode)
+    mode = int(re.fullmatch(r"[a-z]+(1[4-9]|2[0-2])", label)[1])
+    hardware = {}
+    t, u, v, refresh = read_probe(root / (label + ".rows"), mode, hardware)
     sent = list(numbers(root / (label + ".socket"), 5))
     tails = list(numbers(root / (label + ".tail"), 5))
     final = udp_times(sent, tails)
@@ -104,6 +131,8 @@ def analyze(root, label, pooled=None):
     gaps = [b[3] - a[3] for a, b in zip(decoded, decoded[1:])]
     verify(min(mac) > 0 and min(gaps) >= 0 and sum(gaps) > 0, "Bad Mac timing")
     gated = [t[i] for i in keep if t[i][4]]
+    hw_lead = [(t[i][4] - hardware[i][0]) / 1000 for i in keep if i in hardware]
+    hw_margin = [(t[i][4] - hardware[i][2]) / 1000 for i in keep if i in hardware]
     allowed = [i for i in keep if i in u]
     before = [s for s in batches if s[3]]
     sizes = [u[frames[s[1]]][3] for s in batches]
@@ -111,7 +140,7 @@ def analyze(root, label, pooled=None):
     if pooled is not None:
         bank = pooled.setdefault(group, {})
         samples = dict(
-            mac=mac, gap=gaps,
+            mac=mac, gap=gaps, hw_lead=hw_lead, hw_margin=hw_margin,
             first=[s[2] for s in batches],
             udp=[final[s[0]] for s in batches],
             result=[(u[i][0] - t[i][0]) / 1000 for i in allowed],
@@ -131,8 +160,11 @@ def analyze(root, label, pooled=None):
         fps=round((len(decoded) - 1) * 1e6 / sum(gaps), 3),
         split=len(before), udp_fallbacks=sum(s[4] for s in batches + tail),
         mbps=round(sum(sizes) * 8 / duration / 1e6, 4),
+        hw_lead=describe(hw_lead), hw_margin=describe(hw_margin),
+        hw_started_early=sum(x > 0 for x in hw_lead),
+        hw_finished_early=sum(x > 0 for x in hw_margin),
         started_early=sum(s[2] < s[4] for s in gated),
-        finished_early=sum(s[3] < s[4] for s in gated),
+        finished_early=sum(0 < s[3] < s[4] for s in gated),
         dq=describe((t[i][1] - t[i][0]) / 1000 for i in keep),
         fe=describe((s[4] - s[0]) / 1000 for s in gated),
         lead=describe((s[4] - s[2]) / 1000 for s in gated),
@@ -177,16 +209,25 @@ def evaluate(root, labels):
     journal = root / "journal.log"
     if journal.exists():
         gates = re.findall(GATE, journal.read_text())
-        early = [r for r in runs.values() if r["mode"] in GATED]
+        # Standalone probes and single-job online modes have no band permits.
+        gates = [g for g in gates if any(map(int, g))]
+        early = [r for r in runs.values() if r["mode"] in GATED | {22}]
         verify(len(gates) == len(early), "Need all kernel releases in trial order")
         for gate, run in zip(gates, early):
-            run["gate"] = check_gate(gate, run["total"])
+            if run["mode"] == 22:
+                upper, lower, before, rejected = map(int, gate)
+                verify(not (upper or before or rejected) and lower == run["total"],
+                       "Unexpected direct DMA gate count")
+                run["gate"] = dict(lower=lower, rejected=rejected)
+            else:
+                run["gate"] = check_gate(gate, run["total"])
     summary = {}
     for group, samples in pooled.items():
         trials = [v for v in runs.values() if v["group"] == group]
         info = {k: describe(v) for k, v in samples.items()}
         for k in ("captures", "sent", "decoded", "split", "started_early",
-                  "finished_early", "udp_fallbacks", "sequence_gaps"):
+                  "finished_early", "udp_fallbacks", "sequence_gaps",
+                  "hw_started_early", "hw_finished_early"):
             info[k] = sum(r[k] for r in trials)
         info["mbps"] = round(sum(r["mbps"] for r in trials) / len(trials), 4)
         summary[group] = info

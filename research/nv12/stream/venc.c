@@ -53,6 +53,7 @@ typedef struct {
     int w, h, ready, parts;
 #ifdef VE_LAB_BAND
     int source_y;
+    int source_stride_h;
 #endif
     int64_t index;
 #ifdef VE_DIRECT_AU
@@ -199,7 +200,7 @@ int ve_frame_parts(Encoder *v, const void *src, size_t len, void *out, size_t ca
     if (!v) return -1;
     int stride_h=v->h;
 #ifdef VE_LAB_BAND
-    stride_h+=v->source_y;
+    stride_h=v->source_stride_h ? v->source_stride_h : stride_h+v->source_y;
 #endif
     if (len != (size_t)v->w*stride_h*3/2) return -1;
     *imported = 0;

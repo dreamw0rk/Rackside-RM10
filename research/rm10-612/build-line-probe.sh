@@ -8,7 +8,7 @@ lab=$(cd "$(dirname "$0")" && pwd)
 test -f "$MPP_SRC/inc/rk_mpi.h"
 test -f "$RM10_LIB/librockchip_mpp.so"
 case "${RM10_PROBE:-line-probe}" in
-    line-probe|picture-probe|picture-fixture|inter-fixture) name="${RM10_PROBE:-line-probe}" ;;
+    line-probe|online-probe|picture-probe|picture-fixture|inter-fixture) name="${RM10_PROBE:-line-probe}" ;;
     *) echo "Unknown RM10 probe" >&2; exit 2 ;;
 esac
 "$ZIG" cc -target aarch64-linux-gnu.2.31 -O3 -Wall -Wextra -Werror \

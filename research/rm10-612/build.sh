@@ -47,6 +47,19 @@ tar xzf "$tarball" -C linux --strip-components=1 "kernel-$id"
         git apply --unidiff-zero --whitespace=error --no-index "$lab/dvbm.patch"
         cmp "$lab/rm10-gate.h" include/soc/rockchip/rm10-gate.h
     fi
+    if [[ ${RM10_LAB_ONLINE:-0} == 1 ]]; then
+        test "${RM10_LAB_DVBM:-0}" = 1
+        online=(include/soc/rockchip/rm10-gate.h
+                drivers/video/rockchip/dvbm/rm10-gate.inc
+                drivers/media/platform/rockchip/cif/capture.c
+                drivers/video/rockchip/mpp/mpp_rkvenc2.c)
+        before=$(cat "${online[@]}" | sha256sum)
+        test "${before%% *}" = 3e5ea6d0d63563ba8c662308068662d68994ad8acec904f8b1f2f5c10628a3b4
+        git apply --unidiff-zero --whitespace=error --no-index "$lab/online.patch"
+        after=$(cat "${online[@]}" | sha256sum)
+        test "${after%% *}" = d016d81abc48f727a2e4a5ace0fee0dcf82fa3ea98ff19a1c05384fe72b4ec0d
+        cmp "$lab/rm10-online.h" include/soc/rockchip/rm10-gate.h
+    fi
     export ARCH=arm64 LOCALVERSION=-rm10-slice1
     make rv1126bp_gl_rm10_defconfig
     printf 'CONFIG_IKCONFIG=y\nCONFIG_IKCONFIG_PROC=y\n' > ../extra.config

@@ -33,15 +33,16 @@ def reader():
     raise TimeoutError("No reader")
 
 
-def run(mode, count, refresh=False):
-    check(mode in range(21) and 60 <= count <= 2000, "Test configuration")
+def run(mode, count, refresh=False, oracle=False):
+    check(mode in range(23) and 60 <= count <= 2000, "Test configuration")
     check(os.geteuid() == 0, "Need root for the capture controls")
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    check(not oracle or (mode == 22 and not refresh), "Invalid oracle")
     idle()
     native = mode >= 14
     check(not refresh or native, "Refresh requires native mode")
-    gated = mode in (12, 15, 16, 17, 20)
+    gated = mode in (12, 15, 16, 17, 20, 21, 22)
     for p in ((ROOT, PROBE) if native else (ROOT, PROBE, PIPE)):
         st = p.lstat()
         check(st.st_uid == 0 and not st.st_mode & 0o022, "Unsafe lab path")
@@ -65,8 +66,11 @@ def run(mode, count, refresh=False):
         check=True,
         timeout=8 + count / 35,
     )
-    if mode >= 2 and mode not in (14, 19):
+    if mode >= 2 and mode not in (14, 19, 21):
         sp.run([PROBE, "crop"], **child, env={})
+    if mode == 21:
+        from online_lab import qualify
+        variant = qualify(int(os.environ.get("RM10_VARIANT", "0")))
     with (nullcontext(None) if native else os.fdopen(reader(), "wb", buffering=0)) as wire:
         try:
             with (
@@ -90,10 +94,12 @@ def run(mode, count, refresh=False):
                     g = gate.enter_context(node.open("rb", buffering=0))
                     env["RM10_GATE_FD"] = str(g.fileno())
                     descriptors += (g.fileno(),)
+                if mode == 21:
+                    env["RM10_PROVEN_VARIANT"] = str(variant)
                 if native:
                     print("armed", file=sys.stderr, flush=True)
                 target = "direct" if native else str(wire.fileno())
-                args = [PROBE, str(mode), str(count), target]
+                args = [PROBE, str(mode), str(count), "verify" if oracle else target]
                 if refresh:
                     args.append("refresh")
                 sp.run(
@@ -107,5 +113,5 @@ def run(mode, count, refresh=False):
 
 
 if __name__ == "__main__":
-    check(sys.argv[3:] in ([], ["refresh"]), "Unknown option")
-    run(int(sys.argv[1]), int(sys.argv[2]), len(sys.argv) == 4)
+    check(sys.argv[3:] in ([], ["refresh"], ["verify"]), "Unknown option")
+    run(int(sys.argv[1]), int(sys.argv[2]), sys.argv[3:] == ["refresh"], sys.argv[3:] == ["verify"])

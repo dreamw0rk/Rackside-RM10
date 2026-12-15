@@ -51,3 +51,40 @@ class NativeTrace(TestCase):
         for tail in ((2, 101, 26, 2, 0), (2, 100, 20, 2, 0), (3, 110, 30, 2, 0)):
             with self.assertRaises(ValueError):
                 udp_times(head, [tail])
+
+
+class DirectDmaTrace(TestCase):
+    trace = TRACE.replace("v 1 2 4", "w 1 110 0 116 0 1 0 1\nv 1 0 0")
+
+    def parse(self, data, mode=22):
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "dma.rows"
+            path.write_text(data)
+            hardware = {}
+            read_probe(path, mode, hardware)
+            return hardware
+
+    def test_meter_before_frame_end(self):
+        hw = self.parse(self.trace)
+        self.assertEqual(hw[1][:3], [110, 0, 116])
+
+    def test_no_software_substitute(self):
+        with self.assertRaises(ValueError):
+            self.parse(TRACE)
+
+    def test_reject_copy(self):
+        with self.assertRaises(ValueError):
+            self.parse(self.trace.replace("v 1 0 0", "v 1 2 4"))
+
+    def test_finish_after_result(self):
+        with self.assertRaises(ValueError):
+            self.parse(self.trace.replace("116", "118"))
+
+    def test_bad_status_and_retries(self):
+        for result in ("0 1 1 1", "0 0 0 1", "0 1 0 2"):
+            with self.assertRaises(ValueError):
+                self.parse(self.trace.replace("0 1 0 1", result))
+
+    def test_no_continuous_path_without_proof(self):
+        with self.assertRaises(ValueError):
+            self.parse(self.trace, 21)

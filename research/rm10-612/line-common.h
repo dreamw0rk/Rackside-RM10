@@ -89,7 +89,7 @@ static Encoder *cropped_gop(int top,int gop) {
 static Encoder *cropped(int top) { return cropped_gop(top,LAB_GOP); }
 // Two independent encoders, identical pixels. Non-uniform Y and UV catch
 // a wrong starting row, an ignored crop, or an incorrect chroma offset.
-static void verify_crop(int top) {
+static inline void verify_crop(int top) {
     Encoder *a=cropped(top), *b=ve_create(W,H-top,265,LAB_RATE-top*LAB_RATE/H,LAB_GOP);
     MppBuffer whole=NULL;
     CHECK(b && !mpp_buffer_get(a->group,&whole,FULL));
