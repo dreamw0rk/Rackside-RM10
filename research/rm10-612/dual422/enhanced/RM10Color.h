@@ -10,9 +10,49 @@
 
 static CFStringRef const RM10Plane=CFSTR("org.rackside.rm10.uv422.v1");
 
+// Delayed metadata can only improve blocks for which both decoded planes
+// match the immediate predecessor exactly. Do not compare padding bytes.
+enum { TileX=64, TileY=32, Columns=W/TileX, Rows=H/TileY, Tiles=Columns*Rows };
+_Static_assert(W%TileX==0 && H%TileY==0, "chroma tile geometry");
+static unsigned RM10Match(CVPixelBufferRef prior, CVPixelBufferRef frame, uint8_t *dirty) {
+    if (!prior || STRIDE(prior,0)<W || STRIDE(prior,1)<W || STRIDE(frame,0)<W ||
+        CVPixelBufferLockBaseAddress(prior,kCVPixelBufferLock_ReadOnly)) return 0;
+    unsigned good=Tiles;
+    for (int p=0;p<2;p++) {
+        const size_t a=STRIDE(prior,p), b=STRIDE(frame,p);
+        for (int y=0;y<(H>>p);y++) {
+            const uint8_t *left=ADDR(prior,p)+a*y, *right=ADDR(frame,p)+b*y;
+            if (!memcmp(left,right,W)) continue;
+            uint8_t *row=dirty+((y<<p)/TileY)*Columns;
+            for (int x=0;x<Columns;x++) {
+                if (!row[x] && memcmp(left+x*TileX,right+x*TileX,TileX)) {
+                    row[x]=1;
+                    --good;
+                }
+            }
+        }
+    }
+    CVPixelBufferUnlockBaseAddress(prior,kCVPixelBufferLock_ReadOnly);
+    return good;
+}
+// The upstream compute kernel uses integer nearest-neighbour chroma reads.
+// Replicating each current base row twice gives that same result in 4:2:2.
+static void RM10Restore(CVPixelBufferRef frame, const uint8_t *dirty, uint8_t *out) {
+    const size_t stride=STRIDE(frame,1);
+    for (int i=0;i<Tiles;i++) if (dirty[i]) {
+        const int x=(i%Columns)*TileX, top=i/Columns*TileY;
+        for (int y=top;y<top+TileY;y+=2) {
+            const uint8_t *base=ADDR(frame,1)+(y/2)*stride+x;
+            memcpy(out+y*W+x,base,TileX);
+            memcpy(out+(y+1)*W+x,base,TileX);
+        }
+    }
+}
+
 @interface RM10Color : NSObject
 - (uint32_t)prepare:(const uint8_t *)data length:(int)length;
 - (BOOL)attach:(CVPixelBufferRef)frame number:(uint32_t)n generation:(uint32_t)generation;
+- (BOOL)attach:(CVPixelBufferRef)frame number:(uint32_t)n generation:(uint32_t)generation matched:(unsigned *)count;
 @end
 
 @implementation RM10Color {
@@ -80,6 +120,10 @@ static CFStringRef const RM10Plane=CFSTR("org.rackside.rm10.uv422.v1");
 }
 
 - (BOOL)attach:(CVPixelBufferRef)frame number:(uint32_t)n generation:(uint32_t)generation {
+    return [self attach:frame number:n generation:generation matched:NULL];
+}
+- (BOOL)attach:(CVPixelBufferRef)frame number:(uint32_t)n generation:(uint32_t)generation matched:(unsigned *)count {
+    if (count) *count=0;
     if (!frame) return NO;
     CVBufferRemoveAttachment(frame,RM10Plane);
     if (CVPixelBufferGetPixelFormatType(frame)!=kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
@@ -94,9 +138,13 @@ static CFStringRef const RM10Plane=CFSTR("org.rackside.rm10.uv422.v1");
         _lastNumber=n;
         if (generation && generation==_cache && _detail) side=CVPixelBufferRetain(_detail);
     }
-    BOOL ok=side && (!(generation&0x80000000u) || base_equal(n,last,previous,frame));
-    if (previous) CVPixelBufferRelease(previous);
-    if (!side) return NO;
+    BOOL delayed=(generation&0x80000000u)!=0;
+    BOOL ok=side && (!delayed || (previous && n==last+1u));
+    if (!ok) {
+        if (previous) CVPixelBufferRelease(previous);
+        if (side) CVPixelBufferRelease(side);
+        return NO;
+    }
     CVPixelBufferRef uv=NULL;
     NSDictionary *limit=@{(id)kCVPixelBufferPoolAllocationThresholdKey:@8};
     if (ok && !CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(NULL,_pool,
@@ -104,9 +152,15 @@ static CFStringRef const RM10Plane=CFSTR("org.rackside.rm10.uv422.v1");
         ok=NO;
         if (CVPixelBufferGetBytesPerRow(uv)==W && !CVPixelBufferLockBaseAddress(uv,0)) {
             if (!CVPixelBufferLockBaseAddress(frame,kCVPixelBufferLock_ReadOnly)) {
-                if (!CVPixelBufferLockBaseAddress(side,kCVPixelBufferLock_ReadOnly)) {
+                uint8_t dirty[Tiles]={0};
+                unsigned good=delayed ? RM10Match(previous,frame,dirty) : Tiles;
+                // Preserve the whole-frame contract for the original overlay.
+                if (good && (good==Tiles || count) &&
+                    !CVPixelBufferLockBaseAddress(side,kCVPixelBufferLock_ReadOnly)) {
                     join_uv(ADDR(frame,1),STRIDE(frame,1),ADDR(side,0),STRIDE(side,0),
                             ADDR(side,1),STRIDE(side,1),CVPixelBufferGetBaseAddress(uv));
+                    if (good<Tiles) RM10Restore(frame,dirty,CVPixelBufferGetBaseAddress(uv));
+                    if (count) *count=good;
                     CVPixelBufferUnlockBaseAddress(side,kCVPixelBufferLock_ReadOnly);
                     ok=YES;
                 }
@@ -117,6 +171,7 @@ static CFStringRef const RM10Plane=CFSTR("org.rackside.rm10.uv422.v1");
         if (ok) CVBufferSetAttachment(frame,RM10Plane,uv,kCVAttachmentMode_ShouldNotPropagate);
         CVPixelBufferRelease(uv);
     } else ok=NO;
+    if (previous) CVPixelBufferRelease(previous);
     CVPixelBufferRelease(side);
     return ok;
 }

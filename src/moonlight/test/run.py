@@ -1,6 +1,8 @@
 """Mac probe and optional viewer, real Moonlight handshake, VideoToolbox and TLS WebSocket control."""
 
 import argparse
+import base64
+import re
 import contextlib
 import ctypes as c
 import http.client as http
@@ -9,6 +11,8 @@ import os
 import secrets
 import ssl
 import subprocess
+import struct
+from concurrent.futures import ThreadPoolExecutor
 import sys
 import time
 import uuid
@@ -60,8 +64,19 @@ p.add_argument(
 )
 p.add_argument("--color-chart", action="store_true",
                help="Measure only a fullscreen RM10 chart on the HDMI source. No video is saved.")
+p.add_argument("--enhanced", type=Path, help="Measure the separate Moonlight RM10 binary")
+p.add_argument("--external-receiver", action="store_true", help="Pipe HEVC units from the paired test receiver to --enhanced")
+p.add_argument("--toggle", action="store_true", help="Use base color in the middle third of the trial")
 args = p.parse_args()
-if args.display:
+if (args.toggle or args.external_receiver) and not args.enhanced:
+    p.error("--toggle and --external-receiver require --enhanced")
+if args.enhanced:
+    if (args.display or args.modes != ["live"] or args.mac != 2304 or args.mbps != 60
+            or args.color_chart or args.resume_from or args.pointer_timing or args.pointer_check
+            or args.synthetic_quality or not float(args.seconds).is_integer()
+            or not 3 <= args.seconds <= 90 or not args.enhanced.is_file()):
+        p.error("--enhanced needs one live --mac 2304 --mbps 60 run for 3 to 90 seconds")
+elif args.display:
     if (args.modes != ["live"] or args.mac != 2304 or args.color_chart or args.resume_from
             or args.pointer_timing or args.pointer_check or args.synthetic_quality):
         p.error("--display needs one live --mac 2304 session, without automated input or recording")
@@ -93,7 +108,7 @@ if args.pointer_check and args.modes != ["live"]:
     p.error("--pointer-check requires a single live test")
 host = args.host
 priv = Path("build/private")
-L = c.CDLL("./build/probe.dylib")
+L = None if args.enhanced and not args.external_receiver else c.CDLL("./build/probe.dylib")
 S = c.c_char_p
 U = c.c_uint32
 V = c.c_void_p
@@ -144,7 +159,7 @@ def fetch(path, cert=None):
         con.close()
 
 
-if args.display and not all((priv / name).is_file() for name in ("uid", "server.pem", "mac.crt", "mac.key")):
+if (args.display or args.enhanced) and not all((priv / name).is_file() for name in ("uid", "server.pem", "mac.crt", "mac.key")):
     p.error("Missing local Moonlight pairing")
 if not (priv / "uid").exists():
     (priv / "uid").write_text(secrets.token_hex(8))
@@ -346,6 +361,43 @@ def check_target(mbps):
     print("Verified encoder lease", mbps, "Mbps", flush=True)
 
 
+def measure_pipe(payload, key, mbps):
+    """Test rendering independently of the app's own network connection."""
+    sink = sig("metal_sink", Int, Int)
+    connect = sig("connect_ml", Int, S, S, S, S, Int, S, U, Int, Int, Int)
+    cmd = [str(args.enhanced), "--rm10-pipe"]
+    with ThreadPoolExecutor(max_workers=1) as reader, subprocess.Popen(
+        cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+    ) as proc:
+        events = reader.submit(proc.stdout.read)
+        active = False
+        try:
+            proc.stdin.write(struct.pack("<III", 0x524D3130, payload["seconds"], args.toggle))
+            proc.stdin.flush()
+            if sink(proc.stdin.fileno()):
+                raise RuntimeError("Unable to open renderer pipe")
+            err = connect(host.encode(), payload["version"].encode(), payload["gfe"].encode(),
+                          payload["url"].encode(), payload["modes"], key, payload["kid"],
+                          *resolution, mbps * 1000)
+            if err:
+                raise RuntimeError("LiStartConnection", err)
+            active = True
+            until = time.monotonic() + payload["seconds"]
+            while time.monotonic() < until and L.alive() and proc.poll() is None:
+                time.sleep(0.02)
+        finally:
+            if active:
+                L.stop_ml()
+            sink(-1)
+            proc.stdin.close()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        return subprocess.CompletedProcess(cmd, proc.returncode, events.result())
+
+
 def stream(session, info, app, pem, seconds, mbps, endpoint):
     key = os.urandom(16)
     kid = secrets.randbits(30)
@@ -364,6 +416,27 @@ def stream(session, info, app, pem, seconds, mbps, endpoint):
     )
     if endpoint == "launch":
         session.callback(request, "cancel", pem)
+    if args.enhanced:
+        # The app reads ephemeral session information on stdin, never argv or disk.
+        payload = dict(host=host, version=info.findtext("appversion"),
+                       gfe=info.findtext("GfeVersion"), url=game.findtext("sessionUrl0"),
+                       modes=int(info.findtext("ServerCodecModeSupport")), kid=kid,
+                       key=base64.b64encode(key).decode("ascii"), seconds=int(seconds),
+                       toggle=args.toggle)
+        if args.external_receiver:
+            app_run = measure_pipe(payload, key, mbps)
+        else:
+            app_run = subprocess.run([str(args.enhanced), "--rm10-measure"],
+                                     input=json.dumps(payload).encode(), capture_output=True,
+                                     timeout=seconds + 28)
+        rows = [v for v in app_run.stdout.splitlines()
+                if re.fullmatch(rb"RM10 [RQDGPSETLB] [0-9]+ [0-9]+ [0-9]+", v)]
+        base.with_suffix(".metal").write_bytes(b"".join(v[5:] + b"\n" for v in rows))
+        counts = {chr(k): sum(v[5] == k for v in rows) for k in b"RDQGPS"}
+        print("Enhanced", app_run.returncode, counts, flush=True)
+        if app_run.returncode or not counts["D"] or not counts["Q"]:
+            raise RuntimeError("Incomplete Metal trial", app_run.returncode)
+        return
     active = False
     try:
         params = (
@@ -506,6 +579,11 @@ for num, mode in enumerate(args.modes):
         pair()
         continue
     base = Path("build") / (args.label + "-" + str(num) + "-" + mode)
+    if args.enhanced:
+        if base.with_suffix(".metal").exists():
+            raise FileExistsError(base.with_suffix(".metal"))
+        moon(args.seconds)
+        continue
     if mode != "live":
         first = sample()
     sig("recording", None, S, Int)(

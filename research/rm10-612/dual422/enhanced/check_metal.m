@@ -89,6 +89,21 @@ int main(void) {
         CVPixelBufferUnlockBaseAddress(frame,0);
         assert(![bridge attach:(frame==a?b:a) number:n+3 generation:gen]);
         assert(![bridge attach:a number:n+4 generation:gen+1]);
+        unsigned matched=999;
+        assert([bridge attach:b number:n+5 generation:gen matched:&matched]);
+        assert(matched==Tiles-1);
+        CVPixelBufferRef partial=(CVPixelBufferRef)CVBufferCopyAttachment(b,RM10Plane,NULL);
+        assert(partial && !CVPixelBufferLockBaseAddress(partial,kCVPixelBufferLock_ReadOnly));
+        uint8_t *plane=CVPixelBufferGetBaseAddress(partial);
+        assert(plane[0]==128 && plane[W]==128 && plane[TileX]>144 && plane[TileY*W]>144);
+        CVPixelBufferUnlockBaseAddress(partial,kCVPixelBufferLock_ReadOnly);
+        CVPixelBufferRelease(partial);
+        assert(!CVPixelBufferLockBaseAddress(b,0));
+        uint8_t *cbcr=CVPixelBufferGetBaseAddressOfPlane(b,1);
+        cbcr[CVPixelBufferGetBytesPerRowOfPlane(b,1)*(H/2-1)+W-1]=42;
+        CVPixelBufferUnlockBaseAddress(b,0);
+        assert([bridge attach:a number:n+6 generation:gen matched:&matched] && matched==Tiles-2);
+        assert(![bridge attach:b number:n+8 generation:gen matched:&matched] && matched==0);
         printf("VT to Metal: %zu x %zu UV, first two rows %d %d, all %d rows passed\n",
                (size_t)chroma.width,(size_t)chroma.height,rows[1],rows[5],H);
         CFRelease(y);

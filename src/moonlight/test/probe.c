@@ -381,10 +381,16 @@ int direct(const uint8_t *au, int n, int num) {
   record_fixture(au, n, status);
   return status;
 }
+#ifdef RM10_METAL_PIPE
+#include "metal_pipe.h"
+#endif
 static int submit(PDECODE_UNIT d) {
   uint64_t t = now();
   if (d->fullLength < 1 || d->fullLength > 8388608)
     return DR_NEED_IDR;
+#ifdef RM10_METAL_PIPE
+  if (metal_fd >= 0) return metal_forward(d);
+#endif
   uint8_t *data = malloc(d->fullLength);
   if (!data)
     return DR_NEED_IDR;

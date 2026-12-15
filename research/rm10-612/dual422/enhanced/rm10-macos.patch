@@ -1,0 +1,232 @@
+diff --git a/FileProviderExtension/FileProvider.entitlements b/FileProviderExtension/FileProvider.entitlements
+index 5bfdd98..2a3d7b3 100644
+--- a/FileProviderExtension/FileProvider.entitlements
++++ b/FileProviderExtension/FileProvider.entitlements
+@@ -7 +7 @@
+-		<string>group.std.skyhua.MoonlightMacEnhanced</string>
++		<string>group.local.rackside.RM10Enhanced</string>
+diff --git a/Limelight/Crypto/CryptoManager.m b/Limelight/Crypto/CryptoManager.m
+index 2c21b63..62a959f 100644
+--- a/Limelight/Crypto/CryptoManager.m
++++ b/Limelight/Crypto/CryptoManager.m
+@@ -215,0 +216 @@ + (NSData*) readCryptoObject:(NSString*)item {
++    return nil;
+@@ -236 +237 @@ + (NSURL *)macIdentityDirectory {
+-    NSURL *directory = [[support URLByAppendingPathComponent:@"Moonlight" isDirectory:YES]
++    NSURL *directory = [[support URLByAppendingPathComponent:@"Moonlight RM10" isDirectory:YES]
+diff --git a/Limelight/DatabaseSingleton.m b/Limelight/DatabaseSingleton.m
+index aed2266..42320d0 100644
+--- a/Limelight/DatabaseSingleton.m
++++ b/Limelight/DatabaseSingleton.m
+@@ -103 +103 @@ + (NSURL *)applicationSupportDirectory {
+-            URLByAppendingPathComponent:@"Moonlight"];
++            URLByAppendingPathComponent:@"Moonlight RM10"];
+diff --git a/Limelight/Stream/Connection.m b/Limelight/Stream/Connection.m
+index d11bf9d..87e0db9 100644
+--- a/Limelight/Stream/Connection.m
++++ b/Limelight/Stream/Connection.m
+@@ -4754,0 +4755,4 @@ -(id) initWithConfig:(StreamConfiguration*)config renderer:(VideoDecoderRenderer
++    if ([config.appName isEqualToString:@"RM10 HDMI"]) {
++        _streamConfig.packetSize = MIN(_streamConfig.packetSize, 1200);
++        _streamConfig.encryptionFlags |= ENCFLG_ALL;
++    }
+@@ -4951 +4955,3 @@ -(id) initWithConfig:(StreamConfiguration*)config renderer:(VideoDecoderRenderer
+-    _drCallbacks.submitDecodeUnit = config.videoRendererMode == 2 ? DrSubmitDecodeUnit : NULL;
++    BOOL rm10Direct=config.videoRendererMode==1 && config.width==2304 && config.height==1440 &&
++        [config.appName isEqualToString:@"RM10 HDMI"];
++    _drCallbacks.submitDecodeUnit = (rm10Direct || config.videoRendererMode == 2) ? DrSubmitDecodeUnit : NULL;
+@@ -4956 +4962 @@ -(id) initWithConfig:(StreamConfiguration*)config renderer:(VideoDecoderRenderer
+-    _drCallbacks.capabilities = (config.videoRendererMode == 2 ? CAPABILITY_DIRECT_SUBMIT : CAPABILITY_PULL_RENDERER) |
++    _drCallbacks.capabilities = ((rm10Direct || config.videoRendererMode == 2) ? CAPABILITY_DIRECT_SUBMIT : CAPABILITY_PULL_RENDERER) |
+@@ -4959,0 +4966 @@ -(id) initWithConfig:(StreamConfiguration*)config renderer:(VideoDecoderRenderer
++    if (rm10Direct) _drCallbacks.capabilities |= CAPABILITY_PRESERVE_HEVC_SEI;
+diff --git a/Limelight/Stream/VideoDecoderRenderer.m b/Limelight/Stream/VideoDecoderRenderer.m
+index c23be22..2a39239 100644
+--- a/Limelight/Stream/VideoDecoderRenderer.m
++++ b/Limelight/Stream/VideoDecoderRenderer.m
+@@ -32,0 +33,2 @@
++#import "RM10Runtime.h"
++#import "RM10Color.h"
+@@ -122,0 +125 @@ - (int)submitDecodeBuffer:(unsigned char *)data
++    uint32_t rm10Generation;
+@@ -1297,0 +1301,2 @@ @implementation VideoDecoderRenderer {
++    BOOL _rm10Stream;
++    RM10Color *_rm10Color;
+@@ -1973,0 +1979 @@ - (void)teardownDecompressionSession
++    _rm10Color = nil;
+@@ -3195,0 +3202 @@ - (void)setupWithVideoFormat:(int)videoFormat
++    _rm10Stream = [streamConfig.appName isEqualToString:@"RM10 HDMI"];
+@@ -3551,0 +3559,7 @@ void decompressionOutputCallback(void *decompressionOutputRefCon, void *sourceFr
++        if (self->_rm10Color && frameContext) {
++            unsigned matched=0;
++            BOOL enhanced=[self->_rm10Color attach:imageBuffer number:frameContext->frameNumber
++                          generation:(RM10Enabled()?frameContext->rm10Generation:0) matched:&matched];
++            if (RM10Measuring()) RM10Stamp('B',frameContext->frameNumber,RM10Now(),matched);
++            RM10Ready(frameContext->frameNumber,frameContext->rm10Generation,enhanced);
++        }
+@@ -3857,0 +3872,6 @@ - (BOOL)createDecompressionSession {
++
++    if (_rm10Stream && videoFormat==VIDEO_FORMAT_H265 &&
++        _activeRendererMode==MLActiveVideoRendererModeEnhanced &&
++        _streamWidth==2304 && _streamHeight==1440 && !_enableHdr && !_enable10BitSdr) {
++        _rm10Color = [RM10Color new];
++    }
+@@ -5157,0 +5178 @@ - (void)drawInMTKView:(MTKView *)view {
++    BOOL rm10Applied=NO;
+@@ -5332,0 +5354,4 @@ - (void)drawInMTKView:(MTKView *)view {
++            if (RM10Enabled() && !processedFrame && !interpolatedFrame && CVBufferHasAttachment(workingFrame,RM10Plane)) {
++                id<MTLTexture> recovered = RM10Texture(workingFrame,_textureCache,commandBuffer);
++                if (recovered) { uvTexture = recovered; rm10Applied=YES; }
++            }
+@@ -5503,0 +5529,19 @@ - (void)drawInMTKView:(MTKView *)view {
++        if (_rm10Color && frameNumber) {
++            RM10Rendered(rm10Applied);
++            if (RM10Measuring()) {
++                RM10Stamp('Q',frameNumber,RM10Now(),rm10Applied);
++                [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> buf) {
++                    if (buf.status==MTLCommandBufferStatusCompleted) {
++                        double d=buf.GPUEndTime>0 ? (buf.GPUEndTime-CACurrentMediaTime())*1e6 : 0;
++                        RM10Stamp('G',frameNumber,(uint64_t)((double)RM10Now()+d),rm10Applied);
++                    }
++                }];
++                [drawable addPresentedHandler:^(id<MTLDrawable> shown) {
++                    CFTimeInterval when=shown.presentedTime;
++                    if (when>0) {
++                        double delta=(when-CACurrentMediaTime())*1e6;
++                        RM10Stamp('P',frameNumber,(uint64_t)((double)RM10Now()+delta),rm10Applied);
++                    }
++                }];
++            }
++        }
+@@ -6696,0 +6741 @@ - (int)submitDecodeBuffer:(unsigned char *)data
++    uint32_t rm10Generation = [_rm10Color prepare:data length:length];
+@@ -6790,0 +6836 @@ - (int)submitDecodeBuffer:(unsigned char *)data
++                    frameContext->rm10Generation = rm10Generation;
+diff --git a/Limelight/macOS/AppDelegateForAppKit.m b/Limelight/macOS/AppDelegateForAppKit.m
+index 0391302..a1595a4 100644
+--- a/Limelight/macOS/AppDelegateForAppKit.m
++++ b/Limelight/macOS/AppDelegateForAppKit.m
+@@ -0,0 +1 @@
++#import "RM10Runtime.h"
+@@ -90,0 +92,3 @@ - (void)applicationDidFinishLaunching:(NSNotification *)aNotification {
++    RM10InstallMenu();
++
++
+@@ -92,2 +95,0 @@ - (void)applicationDidFinishLaunching:(NSNotification *)aNotification {
+-    [SparkleUpdateManager startIfConfigured];
+-    [self installUpdateMenuItem];
+diff --git a/Limelight/macOS/Helpers/AwdlAuthorizationHelper.m b/Limelight/macOS/Helpers/AwdlAuthorizationHelper.m
+index 239fd1c..40365ce 100644
+--- a/Limelight/macOS/Helpers/AwdlAuthorizationHelper.m
++++ b/Limelight/macOS/Helpers/AwdlAuthorizationHelper.m
+@@ -22 +22 @@ + (NSString *)helperLabel {
+-        return [@"std.skyhua.MoonlightMacEnhanced" stringByAppendingString:MLAwdlPrivilegedHelperSuffix];
++        return [@"local.rackside.RM10Enhanced" stringByAppendingString:MLAwdlPrivilegedHelperSuffix];
+diff --git a/Limelight/macOS/Helpers/AwdlPrivilegedHelperMain.m b/Limelight/macOS/Helpers/AwdlPrivilegedHelperMain.m
+index 5dbdbe6..8825d7c 100644
+--- a/Limelight/macOS/Helpers/AwdlPrivilegedHelperMain.m
++++ b/Limelight/macOS/Helpers/AwdlPrivilegedHelperMain.m
+@@ -7 +7 @@
+-static NSString * const MLAwdlPrivilegedHelperFallbackLabel = @"std.skyhua.MoonlightMacEnhanced.AwdlPrivilegedHelper";
++static NSString * const MLAwdlPrivilegedHelperFallbackLabel = @"local.rackside.RM10Enhanced.AwdlPrivilegedHelper";
+@@ -20 +20 @@
+-    return @"std.skyhua.MoonlightMacEnhanced";
++    return @"local.rackside.RM10Enhanced";
+diff --git a/Limelight/macOS/Helpers/MicrophoneManager.swift b/Limelight/macOS/Helpers/MicrophoneManager.swift
+index 24b823b..51f0406 100644
+--- a/Limelight/macOS/Helpers/MicrophoneManager.swift
++++ b/Limelight/macOS/Helpers/MicrophoneManager.swift
+@@ -802 +802 @@ final class AwdlHelperManager: NSObject, ObservableObject {
+-    private static let helperFallbackLabel = "std.skyhua.MoonlightMacEnhanced.AwdlPrivilegedHelper"
++    private static let helperFallbackLabel = "local.rackside.RM10Enhanced.AwdlPrivilegedHelper"
+diff --git a/Limelight/macOS/Supporting Files/Info.plist b/Limelight/macOS/Supporting Files/Info.plist
+index 2af05d7..2a9606b 100644
+--- a/Limelight/macOS/Supporting Files/Info.plist
++++ b/Limelight/macOS/Supporting Files/Info.plist
+@@ -57 +57 @@
+-	<true/>
++	<false/>
+@@ -64 +64 @@
+-		<key>std.skyhua.MoonlightMacEnhanced.AwdlPrivilegedHelper</key>
++		<key>local.rackside.RM10Enhanced.AwdlPrivilegedHelper</key>
+diff --git a/Limelight/macOS/Supporting Files/main.m b/Limelight/macOS/Supporting Files/main.m
+index 8da46fe..7126aaa 100644
+--- a/Limelight/macOS/Supporting Files/main.m
++++ b/Limelight/macOS/Supporting Files/main.m
+@@ -9,0 +10,2 @@
++#import "RM10Controls.h"
++#import "RM10Measure.h"
+@@ -11,0 +14,2 @@ int main(int argc, const char * argv[]) {
++    if (argc==2 && !strcmp(argv[1],"--rm10-measure")) return RM10Measure(NO);
++    if (argc==2 && !strcmp(argv[1],"--rm10-pipe")) return RM10Measure(YES);
+diff --git a/Limelight/macOS/ViewControllers/SettingsLogViewer.swift b/Limelight/macOS/ViewControllers/SettingsLogViewer.swift
+index 33ac765..0671f5c 100644
+--- a/Limelight/macOS/ViewControllers/SettingsLogViewer.swift
++++ b/Limelight/macOS/ViewControllers/SettingsLogViewer.swift
+@@ -657 +657 @@ private struct DebugLogViewer: View {
+-      .appendingPathComponent("Moonlight", isDirectory: true)
++      .appendingPathComponent("Moonlight RM10", isDirectory: true)
+diff --git a/Limelight/macOS/ViewControllers/StreamViewController.m b/Limelight/macOS/ViewControllers/StreamViewController.m
+index 9fc2cb9..4135474 100644
+--- a/Limelight/macOS/ViewControllers/StreamViewController.m
++++ b/Limelight/macOS/ViewControllers/StreamViewController.m
+@@ -0,0 +1 @@
++#import "RM10Runtime.h"
+@@ -1503,0 +1505,2 @@ - (void)prepareForStreaming {
++    BOOL rm10Preset=RM10Profile(streamConfig.appName);
++    if (rm10Preset) { RM10Configure(streamConfig); enableYuv444=NO; }
+@@ -1578,0 +1582 @@ - (void)prepareForStreaming {
++    if (rm10Preset) streamConfig.videoCodecPreference=1;
+@@ -1860,0 +1865 @@ - (void)prepareForStreaming {
++    if (rm10Preset) RM10Configure(streamConfig);
+diff --git a/Moonlight.entitlements b/Moonlight.entitlements
+index 7ab49e0..5848fb2 100644
+--- a/Moonlight.entitlements
++++ b/Moonlight.entitlements
+@@ -9 +9 @@
+-		<string>group.std.skyhua.MoonlightMacEnhanced</string>
++		<string>group.local.rackside.RM10Enhanced</string>
+diff --git a/Moonlight.xcodeproj/project.pbxproj b/Moonlight.xcodeproj/project.pbxproj
+index ee95bbe..7f5547d 100644
+--- a/Moonlight.xcodeproj/project.pbxproj
++++ b/Moonlight.xcodeproj/project.pbxproj
+@@ -510 +510 @@
+-				B10000032F00000000E39078 /* XCRemoteSwiftPackageReference "Sparkle" */,
++				B10000032F00000000E39078 /* XCLocalSwiftPackageReference "Sparkle" */,
+@@ -759,2 +759,3 @@
+-				PRODUCT_BUNDLE_IDENTIFIER = std.skyhua.MoonlightMacEnhanced;
+-				PRODUCT_NAME = MoonlightEnhanced;
++				PRODUCT_BUNDLE_IDENTIFIER = local.rackside.RM10Enhanced;
++				PRODUCT_NAME = "Moonlight RM10";
++				PRODUCT_MODULE_NAME = MoonlightEnhanced;
+@@ -837,2 +838,3 @@
+-				PRODUCT_BUNDLE_IDENTIFIER = std.skyhua.MoonlightMacEnhanced;
+-				PRODUCT_NAME = MoonlightEnhanced;
++				PRODUCT_BUNDLE_IDENTIFIER = local.rackside.RM10Enhanced;
++				PRODUCT_NAME = "Moonlight RM10";
++				PRODUCT_MODULE_NAME = MoonlightEnhanced;
+@@ -966 +968 @@
+-				PRODUCT_BUNDLE_IDENTIFIER = "std.skyhua.MoonlightMacEnhanced.FileProvider";
++				PRODUCT_BUNDLE_IDENTIFIER = "local.rackside.RM10Enhanced.FileProvider";
+@@ -986 +988 @@
+-				PRODUCT_BUNDLE_IDENTIFIER = "std.skyhua.MoonlightMacEnhanced.FileProvider";
++				PRODUCT_BUNDLE_IDENTIFIER = "local.rackside.RM10Enhanced.FileProvider";
+@@ -1031,8 +1033,4 @@
+-/* Begin XCRemoteSwiftPackageReference section */
+-		B10000032F00000000E39078 /* XCRemoteSwiftPackageReference "Sparkle" */ = {
+-			isa = XCRemoteSwiftPackageReference;
+-			repositoryURL = "https://github.com/sparkle-project/Sparkle.git";
+-			requirement = {
+-				kind = upToNextMajorVersion;
+-				minimumVersion = 2.10.0;
+-			};
++/* Begin XCLocalSwiftPackageReference section */
++		B10000032F00000000E39078 /* XCLocalSwiftPackageReference "Sparkle" */ = {
++			isa = XCLocalSwiftPackageReference;
++			relativePath = xcframeworks/Sparkle;
+@@ -1040 +1038 @@
+-/* End XCRemoteSwiftPackageReference section */
++/* End XCLocalSwiftPackageReference section */
+@@ -1045 +1043 @@
+-			package = B10000032F00000000E39078 /* XCRemoteSwiftPackageReference "Sparkle" */;
++			package = B10000032F00000000E39078 /* XCLocalSwiftPackageReference "Sparkle" */;

@@ -9,6 +9,9 @@ set --
 if [ -n "${RM10_ADAPTIVE_HEADERS:-}" ]; then
     set -- -DRM10_ADAPTIVE -I"$RM10_ADAPTIVE_HEADERS"
 fi
+if [ "${RM10_METAL_PIPE:-0}" = 1 ]; then
+    set -- "$@" -DRM10_METAL_PIPE
+fi
 if [ "${RM10_VIEWER:-0}" = 1 ]; then
     : "${RM10_ADAPTIVE_HEADERS:?viewer needs dual422 headers}"
     set -- "$@" "$RM10_ADAPTIVE_HEADERS/view.c" $(sdl2-config --cflags --libs) -framework Accelerate

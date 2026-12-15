@@ -1,45 +1,89 @@
-# RM10 color for Moonlight Enhanced 1.3.9
+# Moonlight RM10 for Apple Silicon
 
-This source overlay targets the Apple Silicon Metal renderer in
-[Moonlight Enhanced v1.3.9](https://github.com/skyhua0224/moonlight-macos-enhanced/tree/v1.3.9).
-The integration script checks the SHA-256 of the original renderer before
-generating files. It never edits an installed app or the upstream source.
+The app is based on the pinned [Moonlight Enhanced 1.3.9 release](https://github.com/skyhua0224/moonlight-macos-enhanced/tree/v1.3.9).
+It has a separate bundle ID, settings, application support directory and pairing.
+It does not migrate a stock client's keys or install upstream app updates.
+The RM10 preset targets the application named **RM10 HDMI** at 2304×1440,
+60 Hz, HEVC Main SDR, Metal, 60 Mbit/s, with direct decoder submission.
+Turn off the preset before connecting to use the host profile instead.
+Only the tested geometry and format can enable the extra color plane.
 
-## Offline check
+## Build and check
 
-Use an Apple Silicon Mac, clang, Python 3 and FFmpeg with hardware HEVC.
-Pass the unmodified renderer from the pinned release.
+Use an arm64 Mac with Xcode, Python 3, Meson, Ninja, CMake and FFmpeg
+with hevc_videotoolbox. Choose a new directory outside cloud storage.
+The script checks the exact upstream Git revisions and archive digests.
+If the rolling XCFramework asset changes, supply the pinned archive or
+review the update first. The output app is ad hoc signed for local use.
 
 ```sh
-renderer="$SRC/Limelight/Stream/VideoDecoderRenderer.m"
-bash verify.sh "$renderer"
+bash build-app.sh "$HOME/Developer/rm10-mac-new"
 ```
 
-The test builds RM10Color and the actual Metal kernel extracted from that
-renderer. It sends a synthetic IDR through VideoToolbox and checks all 1440
-rows of the resulting RGBA texture with an identity color matrix. It also
-checks fallback on a frame gap, a single changed luma byte and a missing
-generation. It needs no paired host. It does not compile the full Xcode app.
+The script links the pinned local Sparkle binary to satisfy upstream
+references. Feed and automatic updates are disabled. The arm64 build
+retains OpenSSL ARMv8 crypto and the upstream macOS file provider.
+The zero-context patch is valid only on the exact release commit checked
+by the script. The separate overlay generator is for shader tests only.
 
-## Source integration
+Run the release binary's test with no network or pairing. It exercises
+both menu switches, real HEVC decoding, texture attachment and GPU work.
 
-Generate a new directory with `python3 integrate.py "$renderer" "$OUT"`.
-Use a separate development checkout of the pinned release. Replace its
-Limelight/Stream/VideoDecoderRenderer.m with the generated file, placing the
-four generated headers beside it. The generated shader.inc is test input only.
-Follow the [upstream build instructions](https://github.com/skyhua0224/moonlight-macos-enhanced/blob/v1.3.9/README.en.md)
-with a separate development bundle identifier. Enable the environment variable
-`RM10_ADAPTIVE_422=1` in the Run scheme. Use Metal, 2304×1440, HEVC Main
-8-bit SDR without HDR, 10-bit SDR, YUV 4:4:4, upscaling or interpolation.
-These changes have yet to be verified in the full app on a live stream.
+```sh
+EXE="$HOME/Applications/Moonlight RM10.app/Contents/MacOS/Moonlight RM10" python3 -B smoke_app.py
+bash verify.sh /path/to/unmodified/v1.3.9/Limelight/Stream/VideoDecoderRenderer.m
+```
 
-The primary image stays in its original VideoToolbox surface. The bridge
-recognizes only this experiment's HEVC suffix SEI. A serial submission hook
-schedules at most one extra decode at a time. The primary decoder never waits
-for the additional decoder. The frame callback requires the correct generation
-and, for delayed detail, two consecutive equal primary frames. It reconstructs
-UV into a bounded IOSurface pool. The existing Metal kernel uses the texture's
-actual height. The luma texture and display queue remain unchanged. If the
-format, key, frame, timing or texture is unsuitable the ordinary plane wins.
-Unlike the numerical probe, this asynchronous design may show the base on the
-first frame of a generation. Measure it independently before comparing latency.
+The latter test evaluates the original ycbcrToRgb kernel against 1,440
+rows of synthetic color. It checks the legacy whole-frame guard and the
+new tile path, including one-byte changes to Y and UV, a stale generation
+and a sequence gap. It reads no live video.
+
+## Live operation
+
+Enable Adaptive 4:2:2 in the RM10 Moonlight video settings while idle.
+The server extension described in [ADAPTIVE.md](../ADAPTIVE.md) is required.
+Pair this separate app and connect to RM10 HDMI. Toggle RM10 → Adaptive
+4:2:2 with F9 or Option+Command+9. This changes local composition only.
+The server can continue sending detail, so F9 alone cannot benchmark the
+throughput cost of the ISP selfpath. The menu shows recently enhanced
+frames and falls back to 4:2:0 when no matching detail is available.
+
+The base stays on its VideoToolbox surface. The private HEVC suffix SEI
+carries one independently coded vertical chroma residual or a generation ID.
+One extra hardware decoder is allowed in flight. No wait is introduced for
+its result. When zero-wait metadata can correspond to the preceding frame,
+the app compares both decoded planes with the immediate predecessor in
+64×32 blocks. Mismatches copy current chroma twice to agree with the
+upstream integer shader reads. A gap rejects all delayed detail. Equality
+after lossy compression cannot establish HDMI sample equality. The
+reconstruction is approximate and still has half horizontal chroma resolution.
+
+## Measurement
+
+In the private test directory with an existing pinned pairing under
+build/private, use the standard test/run.py with a new label ending in 23.
+The tool checks for an idle server and cancels only its own launch.
+The desktop, input and session keys are excluded from the logs.
+
+```sh
+python3 -I -B "$REPO/src/moonlight/test/run.py" "$RM10_HOST" live \
+  --mac 2304 --mbps 60 --seconds 25 --label liveflip23 --toggle \
+  --enhanced "$HOME/Applications/Moonlight RM10.app/Contents/MacOS/Moonlight RM10"
+python3 -B "$LAB/metal_report.py" . liveflip23 --seconds 20
+```
+
+For an independent renderer test build the existing probe with
+RM10_METAL_PIPE=1 and add --external-receiver. This alternative sends
+in-memory HEVC decode units through an anonymous pipe into the same
+renderer. Do not mix these results with direct network runs.
+Collect <label>.rows, .socket, .tail, build/<label>-0-live.metal, and
+monotonic clock samples in clock.txt from the same boot. Times reported
+by metal_report.py are in ms as median, p95 and maximum since capture SOF.
+R marks decoder submission, D decoded color ready, Q Metal submission and
+G completion. P is optional; a masked window can have missing presentation
+callbacks. Do not infer actual panel FPS from sparse P or from G.
+The area metric weights each GPU frame equally and counts only applied
+tiles. Switch segments include warmup. Standard metrics exclude 2 seconds
+of warmup and use a fixed 20-second source interval. Effective FPS counts
+unique completed frames associated with that interval.
