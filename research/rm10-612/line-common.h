@@ -78,14 +78,15 @@ static inline int marked(const uint8_t *a,int h) {
     for (int y=0;y<h*3/2;y++) if (!memcmp(a+W*y,mark,sizeof(mark))) return 1;
     return 0;
 }
-static Encoder *cropped(int top) {
+static Encoder *cropped_gop(int top,int gop) {
     CHECK(top>=160 && top<=1216 && !(top%32));
-    Encoder *v=ve_create(W,H-top,265,LAB_RATE-top*LAB_RATE/H,LAB_GOP);
+    Encoder *v=ve_create(W,H-top,265,LAB_RATE-top*LAB_RATE/H,gop);
     CHECK(v && !mpp_enc_cfg_set_s32(v->cfg,"prep:ver_stride",H));
     CHECK(!v->api->control(v->ctx,MPP_ENC_SET_CFG,v->cfg));
     v->source_y=top;
     return v;
 }
+static Encoder *cropped(int top) { return cropped_gop(top,LAB_GOP); }
 // Two independent encoders, identical pixels. Non-uniform Y and UV catch
 // a wrong starting row, an ignored crop, or an incorrect chroma offset.
 static void verify_crop(int top) {

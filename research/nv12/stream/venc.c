@@ -10,8 +10,10 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
-#ifdef VE_LAB_REFRESH
+#if defined(VE_LAB_REFRESH) || defined(VE_LAB_INTER)
 #include <mpp_meta.h>
+#endif
+#ifdef VE_LAB_REFRESH
 #ifndef VE_LAB_TIMING
 #error "Intra refresh fixture is for measured lab builds only"
 #endif
@@ -55,10 +57,10 @@ typedef struct {
     int64_t index;
 #ifdef VE_LAB_TIMING
     int trace;
-#ifdef VE_LAB_REFRESH
+#endif
+#if defined(VE_LAB_REFRESH) || defined(VE_LAB_INTER)
     MppEncROIRegion region;
     MppEncROICfg roi;
-#endif
 #endif
 } Encoder;
 
@@ -230,7 +232,7 @@ int ve_frame_parts(Encoder *v, const void *src, size_t len, void *out, size_t ca
     mpp_frame_set_fmt(f,MPP_FMT_YUV420SP);
     mpp_frame_set_pts(f,v->index);
     mpp_frame_set_buffer(f,dma ? dma : v->buffer);
-#ifdef VE_LAB_REFRESH
+#if defined(VE_LAB_REFRESH) || defined(VE_LAB_INTER)
     if (v->roi.number) {
         MppMeta meta=mpp_frame_get_meta(f);
         if (!meta) goto fail;

@@ -36,11 +36,28 @@ tar xzf "$tarball" -C linux --strip-components=1 "kernel-$id"
         after=$(cat "$cif"/{mipi-csi2.c,mipi-csi2.h,capture.c,dev.c} | sha256sum)
         test "${after%% *}" = 08c7ce96e71402238aa382283cefc26fd2e19aea83d6755cc3b75354b7d08d90
     fi
+    if [[ ${RM10_LAB_DVBM:-0} == 1 ]]; then
+        # The lab probe and gate are specific to this 2304x1440 boot.
+        test "${RM10_LAB_CSI_LINE:-0}" = 1
+        test "${RM10_LAB_SLICE_IRQ:-0}" = 1
+        test "${RM10_LAB_MAC:-0}" = 1
+        test "${RM10_LAB_LT6911_GUARDS:-0}" = 1
+        dvbm=drivers/video/rockchip/dvbm/rockchip_dvbm.c
+        echo "d8c901b06a10f2597e5180e05f9b327ab3e0f8743bbe585c268ab571ba77884a  $dvbm" | sha256sum -c -
+        git apply --unidiff-zero --whitespace=error --no-index "$lab/dvbm.patch"
+        cmp "$lab/rm10-gate.h" include/soc/rockchip/rm10-gate.h
+    fi
     export ARCH=arm64 LOCALVERSION=-rm10-slice1
     make rv1126bp_gl_rm10_defconfig
     printf 'CONFIG_IKCONFIG=y\nCONFIG_IKCONFIG_PROC=y\n' > ../extra.config
+    if [[ ${RM10_LAB_DVBM:-0} == 1 ]]; then
+        echo CONFIG_ROCKCHIP_DVBM=y >> ../extra.config
+    fi
     scripts/kconfig/merge_config.sh -m .config ../overlay/patches/kernel/rm10.config ../extra.config
     make olddefconfig
+    if [[ ${RM10_LAB_DVBM:-0} == 1 ]]; then
+        grep -qx CONFIG_ROCKCHIP_DVBM=y .config
+    fi
     make -j"${JOBS:-8}" Image rockchip/rv1126bp-gl-rm10.dtb
 )
 "$lab/make-fit.sh" linux fit

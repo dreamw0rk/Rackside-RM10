@@ -257,5 +257,6 @@ or visual quality measurement.
 
 See [PICTURE.md](PICTURE.md) for the dedicated Moonlight test. It uses
 the same 6.12 line/fence patch, a new guarded capture executable, two
-VEPU511 contexts and an IDR-only HEVC slice adapter. It leaves the ordinary
-live server and normal full-frame capture unchanged.
+VEPU511 contexts and independent HEVC slices. See the [GOP 60 trial](PICTURE.md#predicted-pictures)
+for an opt-in software gate in rk_dvbm and a motion test of P slices.
+The ordinary live server and normal full-frame capture remain unchanged.

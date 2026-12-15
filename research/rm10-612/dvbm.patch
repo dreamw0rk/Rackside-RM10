@@ -1,0 +1,256 @@
+--- /dev/null
++++ b/include/soc/rockchip/rm10-gate.h
+@@ -0,0 +1,20 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef RM10_DVBM_GATE_H
++#define RM10_DVBM_GATE_H
++#include <linux/types.h>
++#include <linux/ioctl.h>
++
++struct rm10_band {
++    __s32 fence_fd;
++    __u32 index;
++    __u32 height;
++};
++#define RM10_ARM _IOW('D', 0x71, struct rm10_band)
++#define RM10_DONE _IOW('D', 0x72, struct rm10_band)
++#ifdef __KERNEL__
++struct dma_fence;
++void rm10_line(struct dma_fence *fence, u32 index);
++void rm10_frame_end(struct dma_fence *fence);
++int rm10_admit(u32 geometry);
++#endif
++#endif
+--- /dev/null
++++ b/drivers/video/rockchip/dvbm/rm10-gate.inc
+@@ -0,0 +1,192 @@
++// SPDX-License-Identifier: GPL-2.0
++// Built into rk_dvbm on the opt-in RM10 test image. Software event path only.
++// No guessed register writes, raw addresses, or retained capture pointers.
++#include <linux/dma-fence.h>
++#include <linux/miscdevice.h>
++#include <linux/sync_file.h>
++#include <linux/uaccess.h>
++#include <soc/rockchip/rm10-gate.h>
++
++struct rm10_event {
++	u64 context, seqno;
++	u32 lines;
++	bool armed[2];
++};
++
++struct rm10_permit {
++	struct rm10_event event;
++	u32 index;
++	bool pending, admitted;
++};
++
++static struct {
++	struct rm10_event slots[6];
++	struct rm10_permit permits[2];
++	struct pid *owner;
++	bool open;
++	unsigned int submitted[2], early, rejected;
++} rm10;
++static DEFINE_SPINLOCK(rm10_lock);
++
++static bool rm10_matches(struct rm10_event *event, struct dma_fence *f)
++{
++	return event->lines && event->context == f->context && event->seqno == f->seqno;
++}
++
++void rm10_line(struct dma_fence *f, u32 i)
++{
++	unsigned long flags;
++
++	if (i >= ARRAY_SIZE(rm10.slots))
++		return;
++	spin_lock_irqsave(&rm10_lock, flags);
++	if (rm10.open)
++		rm10.slots[i] = (struct rm10_event){ .context = f->context,
++			.seqno = f->seqno, .lines = 576 };
++	spin_unlock_irqrestore(&rm10_lock, flags);
++}
++EXPORT_SYMBOL_GPL(rm10_line);
++
++void rm10_frame_end(struct dma_fence *f)
++{
++	unsigned long flags;
++	int i;
++
++	spin_lock_irqsave(&rm10_lock, flags);
++	if (rm10.open)
++		for (i = 0; i < ARRAY_SIZE(rm10.slots); ++i)
++			if (rm10_matches(&rm10.slots[i], f))
++				rm10.slots[i].lines = 1440;
++	spin_unlock_irqrestore(&rm10_lock, flags);
++}
++EXPORT_SYMBOL_GPL(rm10_frame_end);
++
++static int rm10_open(struct inode *inode, struct file *file)
++{
++	unsigned long flags;
++	int ret = 0;
++
++	if (!capable(CAP_SYS_ADMIN))
++		return -EPERM;
++	spin_lock_irqsave(&rm10_lock, flags);
++	if (rm10.open)
++		ret = -EBUSY;
++	else
++		rm10.open = true;
++	spin_unlock_irqrestore(&rm10_lock, flags);
++	return ret;
++}
++
++static int rm10_release(struct inode *inode, struct file *file)
++{
++	struct pid *pid;
++	unsigned long flags;
++	unsigned int top, bottom, early, rejected;
++
++	spin_lock_irqsave(&rm10_lock, flags);
++	pid = rm10.owner;
++	top = rm10.submitted[0];
++	bottom = rm10.submitted[1];
++	early = rm10.early;
++	rejected = rm10.rejected;
++	memset(&rm10, 0, sizeof(rm10));
++	spin_unlock_irqrestore(&rm10_lock, flags);
++	put_pid(pid);
++	pr_info("rm10-dvbm upper=%u lower=%u before_fe=%u rejected=%u\n",
++		top, bottom, early, rejected);
++	return 0;
++}
++
++static long rm10_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
++{
++	struct rm10_band q;
++	struct rm10_event *s;
++	struct rm10_permit *p;
++	struct dma_fence *f;
++	unsigned long flags;
++	int band, status, ret = 0;
++
++	if (cmd != RM10_ARM && cmd != RM10_DONE)
++		return -ENOTTY;
++	if (copy_from_user(&q, (void __user *)arg, sizeof(q)))
++		return -EFAULT;
++	if (q.index >= ARRAY_SIZE(rm10.slots) || (q.height != 448 && q.height != 992))
++		return -EINVAL;
++	band = q.height == 992;
++	f = sync_file_get_fence(q.fence_fd);
++	if (!f)
++		return -EBADF;
++	status = dma_fence_get_status(f);
++	spin_lock_irqsave(&rm10_lock, flags);
++	s = &rm10.slots[q.index];
++	p = &rm10.permits[band];
++	if (rm10.owner && rm10.owner != task_tgid(current))
++		ret = -EPERM;
++	else if (!rm10_matches(s, f) || status < 0)
++		ret = -ESTALE;
++	else if (cmd == RM10_DONE) {
++		if (!p->pending || !p->admitted || p->index != q.index ||
++		    !rm10_matches(&p->event, f))
++			ret = -EPROTO;
++		else
++			p->pending = false;
++	} else if (p->pending || s->armed[band]) {
++		ret = -EALREADY;
++	} else if (band && (s->lines != 1440 || status != 1)) {
++		ret = -EAGAIN;
++	} else {
++		if (!rm10.owner)
++			rm10.owner = get_pid(task_tgid(current));
++		s->armed[band] = true;
++		*p = (struct rm10_permit){ .event = *s, .index = q.index, .pending = true };
++	}
++	spin_unlock_irqrestore(&rm10_lock, flags);
++	dma_fence_put(f);
++	return ret;
++}
++
++// The trusted client holds a single MPP context per band. Check the actual
++// 8-pixel units in VEPU511 ENC_RSL and the event again before fd translation.
++// Retries by VBR remain part of the same permit until the matching DONE.
++int rm10_admit(u32 geometry)
++{
++	struct rm10_permit *p;
++	struct rm10_event *s;
++	unsigned long flags;
++	int band, ret = 0;
++
++	spin_lock_irqsave(&rm10_lock, flags);
++	if (!rm10.owner || rm10.owner != task_tgid(current))
++		goto out;
++	geometry &= 0x07ff07ff;
++	band = geometry == ((123U << 16) | 287U);
++	p = &rm10.permits[band];
++	s = &rm10.slots[p->index];
++	if ((!band && geometry != ((55U << 16) | 287U)) || !p->pending ||
++	    s->context != p->event.context || s->seqno != p->event.seqno ||
++	    s->lines < (band ? 1440 : 576)) {
++		rm10.rejected++;
++		ret = -EAGAIN;
++	} else if (!p->admitted) {
++		p->admitted = true;
++		rm10.submitted[band]++;
++		rm10.early += !band && s->lines == 576;
++	}
++out:
++	spin_unlock_irqrestore(&rm10_lock, flags);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(rm10_admit);
++
++static const struct file_operations rm10_ops = {
++	.owner = THIS_MODULE,
++	.open = rm10_open,
++	.release = rm10_release,
++	.unlocked_ioctl = rm10_ioctl,
++};
++static struct miscdevice rm10_misc = {
++	.minor = MISC_DYNAMIC_MINOR,
++	.name = "rm10-dvbm",
++	.fops = &rm10_ops,
++	.mode = 0600,
++};
+--- a/drivers/video/rockchip/dvbm/rockchip_dvbm.c
++++ b/drivers/video/rockchip/dvbm/rockchip_dvbm.c
+@@ -353,0 +354,2 @@
++#include "rm10-gate.inc"
++
+@@ -370,0 +373,2 @@
++	if (misc_register(&rm10_misc))
++		return -ENODEV;
+@@ -381,0 +386,2 @@
++	misc_deregister(&rm10_misc);
++	g_ctx = NULL;
+--- a/drivers/media/platform/rockchip/cif/capture.c
++++ b/drivers/media/platform/rockchip/cif/capture.c
+@@ -24,0 +25 @@
++#include <soc/rockchip/rm10-gate.h>
+@@ -6522,0 +6524,5 @@
++		if (cif_dev->chip_id == CHIP_RV1126B_CIF && !cif_dev->sditf[0] &&
++		    stream->id == RKCIF_STREAM_MIPI_ID0 && stream->pixm.width == 2304 &&
++		    stream->pixm.height == 1440 && stream->pixm.pixelformat == V4L2_PIX_FMT_NV12 &&
++		    cif_dev->wait_line == 576 && cif_dev->is_use_dummybuf)
++			rm10_line(vb_fence->fence, vb_done->vb2_buf.index);
+@@ -6544,0 +6551 @@
++		rm10_frame_end(stream->rkcif_fence->fence);
+--- a/drivers/video/rockchip/mpp/mpp_rkvenc2.c
++++ b/drivers/video/rockchip/mpp/mpp_rkvenc2.c
+@@ -11,0 +12 @@
++#include <soc/rockchip/rm10-gate.h>
+@@ -1292,0 +1294,10 @@
++	if (task->hw_info->vepu_type == RKVENC_VEPU_511 &&
++	    task->reg[RKVENC_CLASS_PIC].valid) {
++		u32 *pic = task->reg[RKVENC_CLASS_PIC].data;
++
++		if ((pic[RKVENC51X_REG_ENC_PIC] & RKVENC2_BIT_ENC_STND) == RKVENC2_BIT_VAL_H265) {
++			ret = rm10_admit(pic[RKVENC51X_REG_ENC_PIC + 4]);
++			if (ret)
++				goto free_task;
++		}
++	}

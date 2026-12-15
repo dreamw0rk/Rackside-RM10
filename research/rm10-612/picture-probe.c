@@ -3,16 +3,26 @@
 // private input pipe. Never write video to the numeric trace.
 #define VE_HEVC_MAX_KBPS 60000
 #define LAB_RATE 60000
+#define VE_LAB_INTER 1
 #define LAB_GOP 1
 #define VE_LAB_STAGED 1
 #include "line-common.h"
-#include "idr-pair.h"
+#include "inter-pair.h"
+#include "rm10-gate.h"
 #include <sys/stat.h>
 #include <signal.h>
 #include <semaphore.h>
 
-enum { TOP=448, LINE=576, NORMAL=0, IDR=1, LATE=2, EARLY=3, FAST=4, FAST_LATE=5, STAGED=6, CACHE=7, QUIET=8, UPPER=9, OVERLAP=10, MEMO=11 };
-static int wire;
+enum { TOP=448, LINE=576, EDGE=160, NORMAL=0, IDR=1, LATE=2, EARLY=3, FAST=4, FAST_LATE=5, STAGED=6, CACHE=7, QUIET=8, UPPER=9, OVERLAP=10, MEMO=11, INTER=12, SERIAL_P=13 };
+static int wire,gate=-1;
+static void permit(unsigned op,int fence,unsigned slot,unsigned height) {
+    struct rm10_band req={.fence_fd=fence,.index=slot,.height=height};
+    CHECK(!ioctl(gate,op,&req));
+}
+static void protect_edge(Encoder *v,unsigned y) {
+    v->region=(MppEncROIRegion){.x=0,.y=y,.w=W,.h=EDGE,.intra=1};
+    v->roi=(MppEncROICfg){.number=1,.regions=&v->region};
+}
 // Keep both MPP results intact. writev can return a short write even on a pipe.
 static void send_vec(struct iovec *v,int count) {
     while (count) {
@@ -49,6 +59,7 @@ struct pair_job {
     sem_t verified;
     int overlap;
     int active,slot,fd,n,lower_n,reuse,skip;
+    int inter,fence,poc;
     uint8_t *upper,*lower,*joined;
     unsigned seq;
     int64_t sof;
@@ -56,13 +67,26 @@ struct pair_job {
 static void *encode_lower(void *arg) {
     struct pair_job *j=arg;
     int imported=0;
+    if (j->fence>=0) permit(RM10_ARM,j->fence,j->slot,H-TOP);
     int n=j->reuse ? j->lower_n :
-        ve_frame_dma(j->lo,NULL,FULL,j->lower,FULL,1,j->fd,&imported);
+        ve_frame_dma(j->lo,NULL,FULL,j->lower,FULL,!j->inter,j->fd,&imported);
     int64_t end=ns();
     CHECK((j->reuse || imported) && n>0);
+    if (j->fence>=0) {
+        permit(RM10_DONE,j->fence,j->slot,H-TOP);
+        CHECK(!close(j->fence));
+        j->fence=-1;
+    }
     j->lower_n=n;
     if (j->skip) return NULL;
     if (j->overlap) CHECK(!sem_wait(&j->verified));
+    if (j->inter) {
+        struct inter_parts pair;
+        size_t len=inter_pair(&pair,FULL,j->upper,j->n,j->lower,n,j->poc);
+        CHECK(len && len<=FULL);
+        publish(j->seq,j->sof,end,NULL,(int)len,!j->poc,&pair.idr);
+        return NULL;
+    }
     struct idr_parts parts;
     size_t len=j->joined ? idr_pair(j->joined,FULL,j->upper,j->n,j->lower,n)
                          : idr_parts(&parts,FULL,j->upper,j->n,j->lower,n);
@@ -88,10 +112,16 @@ int main(int argc,char **argv) {
     CHECK(!setrlimit(RLIMIT_CORE,&limit) && getuid()!=0);
     if (argc==2 && !strcmp(argv[1],"crop")) { verify_crop(TOP); return 0; }
     CHECK(argc==4);
-    int mode=number(argv[1]),frames=number(argv[2]),early=(mode==EARLY || mode==FAST || mode>=STAGED);
-    int split=mode>=LATE,fast=mode>=FAST && mode<=UPPER,staged=fast && mode>=STAGED;
+    int mode=number(argv[1]),frames=number(argv[2]),early=(mode==EARLY || mode==FAST || (mode>=STAGED && mode!=SERIAL_P));
+    int split=mode>=LATE;
     int overlap=mode>=OVERLAP,cache=(mode>=CACHE && mode<=UPPER) || mode==MEMO;
-    CHECK(mode<=MEMO && frames>0 && frames<=2000);
+    int inter=mode==INTER || mode==SERIAL_P;
+    int fast=(mode>=FAST && mode<=UPPER) || inter,staged=fast && mode>=STAGED;
+    if (mode==INTER) {
+        const char *g=getenv("RM10_GATE_FD");
+        CHECK(g && (gate=number(g))>2 && fcntl(gate,F_GETFD)>=0);
+    }
+    CHECK(mode<=SERIAL_P && frames>0 && frames<=2000);
     struct stat st;
     wire=number(argv[3]);
     CHECK(wire>2 && !fstat(wire,&st) && S_ISFIFO(st.st_mode));
@@ -118,15 +148,16 @@ int main(int argc,char **argv) {
     unsigned char *map[BUFS], *tmp=NULL, *out=malloc(FULL);
     size_t sizes[BUFS];
     CHECK(out); memset(out,0,FULL);
-    Encoder *hi=ve_create(W,split?TOP:H,265,split?TOP*LAB_RATE/H:LAB_RATE,mode?1:60);
+    Encoder *hi=ve_create(W,split?TOP:H,265,split?TOP*LAB_RATE/H:LAB_RATE,(mode && !inter)?1:60);
     CHECK(hi);
-    struct pair_job job={.overlap=overlap};
+    struct pair_job job={.overlap=overlap,.inter=inter,.fence=-1};
     if (overlap) CHECK(!sem_init(&job.verified,0,0));
     MppBufferGroup group=NULL;
     MppBuffer staging=NULL;
     const int size=W*TOP*3/2;
     if (split) {
-        job.lo=cropped(TOP);
+        job.lo=cropped_gop(TOP,inter?60:1);
+        if (inter) { protect_edge(hi,TOP-EDGE); protect_edge(job.lo,0); }
         job.upper=malloc(FULL); job.lower=malloc(FULL); job.joined=(fast||overlap)?NULL:malloc(FULL);
         if (staged) {
             // The default uncached DRM mapping is very slow to read back.
@@ -192,24 +223,33 @@ int main(int argc,char **argv) {
                 if (fast) CHECK(!mpp_buffer_sync_begin(staging));
                 snapshot(tmp,map[slot],0,TOP);
                 if (fast) CHECK(!mpp_buffer_sync_end(staging));
+                if (mode==INTER) {
+                    if (!i) {
+                        struct rm10_band bad={fence,(slot+1)%BUFS,TOP};
+                        CHECK(ioctl(gate,RM10_ARM,&bad)<0 && errno==ESTALE);
+                    }
+                    permit(RM10_ARM,fence,slot,TOP);
+                }
                 start=ns();
                 int imported=0;
                 n=(fast && !staged)?
                     ve_frame_dma(hi,NULL,size,out,FULL,1,mpp_buffer_get_fd(staging),&imported)
-                    :ve_frame(hi,tmp,size,out,FULL,1);
+                    :ve_frame(hi,tmp,size,out,FULL,!inter);
                 CHECK(!fast || staged || imported);
                 top_done=ns();
+                if (mode==INTER) permit(RM10_DONE,fence,slot,TOP);
                 CHECK(n>0);
             }
             if (early) {
                 wait_readable(fence);
                 fe=fence_time(fence,1);
-                CHECK(fe>=sof && !close(fence));
+                CHECK(fe>=sof);
+                if (mode!=INTER) CHECK(!close(fence));
             }
             // No byte is released to a client until both planes compare equal.
-            if (fast) CHECK(!mpp_buffer_sync_ro_begin(staging));
+            if (fast && !overlap) CHECK(!mpp_buffer_sync_ro_begin(staging));
             if (!overlap) CHECK(!marked(tmp,TOP) && same(tmp,map[slot],TOP));
-            if (fast) CHECK(!mpp_buffer_sync_ro_end(staging));
+            if (fast && !overlap) CHECK(!mpp_buffer_sync_ro_end(staging));
             // Both slots are owned by this process, have passed their FE,
             // and are read-only here. No hash collision or stale UV reuse.
             if ((mode==QUIET || mode==CACHE) && i%60) {
@@ -219,7 +259,12 @@ int main(int argc,char **argv) {
                     !memcmp(a+UV+W*TOP/2,b+UV+W*TOP/2,W*(H-TOP)/2);
             }
             drain(&job,fd,map);
-            if (wire<0) break;
+            if (wire<0) {
+                if (mode==INTER) close(fence);
+                break;
+            }
+            job.poc=i%60;
+            job.fence=mode==INTER?fence:-1;
             if (!use_top) {
                 uint8_t *swap=job.upper; job.upper=out; out=swap;
                 job.n=n;
@@ -234,7 +279,9 @@ int main(int argc,char **argv) {
             if (overlap) {
                 // The lower DMA read and CPU validation can run concurrently
                 // after FE. The sender is blocked until validation succeeds.
+                if (fast) CHECK(!mpp_buffer_sync_ro_begin(staging));
                 CHECK(!marked(tmp,TOP) && same(tmp,map[slot],TOP));
+                if (fast) CHECK(!mpp_buffer_sync_ro_end(staging));
                 CHECK(!sem_post(&job.verified));
             }
         } else {

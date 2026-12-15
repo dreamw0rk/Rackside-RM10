@@ -1,8 +1,9 @@
 # One HEVC picture from two independent slices
 
 Lab use only on the RM10 diagnostic boot. A single ordinary HEVC decoder accepts
-the output. This does not implement hardware line flow control. DVBM was
-unbound on the tested 6.1 and 6.12 systems. In the pinned 6.12 tree,
+the output. This does not implement hardware line flow control. The original IDR experiment
+ran with DVBM unbound. The [GOP 60 experiment](#predicted-pictures) binds
+rk_dvbm for a software event path. In the pinned 6.12 tree,
 drivers/video/rockchip/dvbm/rockchip_dvbm.c sets UPDATE_LINE_CNT to zero.
 Neither the direct CIF driver nor the VEPU511 userspace MPP path establishes
 the required producer/consumer link. The online fields in vepu511_common.h
@@ -21,7 +22,7 @@ alone cannot guarantee coherent reads.
   The post-fence CPU comparison includes both planes. Any stale sentinel or
   mismatch aborts the test. The lower encoder imports a completed slot with
   source_y 448 and vertical stride 1440. It holds ownership until join.
-* Each encoder emits an independent IDR_W_RADL slice. The strict adapter matches
+* In modes 1 through 11 the encoders emit independent IDR_W_RADL slices. The strict adapter matches
   both sets of parameter bytes against locally generated synthetic fixtures.
   A full-frame VPS/SPS/PPS replaces the regional sets. The lower slice starts
   at CTB 1008 (72×14) using a 12-bit address for the 72×45 CTB picture.
@@ -55,6 +56,8 @@ alone cannot guarantee coherent reads.
 | 9 | Reuse upper slice only with the cached input |
 | 10 | Overlap upper verification with lower encoding, writev, no reuse |
 | 11 | Same overlap plus exact upper reuse |
+| 12 | Early, gated P slices, cached upper MPP input, GOP 60 |
+| 13 | Same P slices and buffer strategy, both jobs after ordinary DQ |
 
 Modes 10 and 11 deliberately use a private CPU snapshot on misses. On the
 board this was faster than validating a DRM mapping or reimporting it per frame.
@@ -122,3 +125,84 @@ enable the synthetic recording flag with an HDMI source.
    A client callback marks decoded output, not presentation. Clock alignment
    uses 24 SSH round trips per sample with the five quickest midpoints.
    The server's elapsed socket trace is taken after the batch send call.
+
+## Predicted pictures
+
+Set RM10_LAB_DVBM=1 with all four lab switches in the contract. This adds
+dvbm.patch after csi-line.patch and compiles CONFIG_ROCKCHIP_DVBM=y.
+The tested FIT SHA-256 was
+6f7e7d2c7e84d26215314eed47c0849a5510063a7a6ead14604e3bdbcece6565.
+The same release string also identifies builds without this change.
+Check the actual digest, the rkdvbm driver link and /dev/rm10-dvbm.
+
+The gate is software inside rk_dvbm. RKCIF records the slot and the unique
+fence context and sequence at line 576, then marks frame end before signaling.
+A privileged launcher opens one descriptor for the trusted probe. ARM binds
+the permit to the submitting process and band. VEPU511 checks actual HEVC
+picture dimensions against the pending permit at MPP job creation. DONE
+requires a successful admission. A failed or stale fence, wrong index or
+repeated permit aborts the run. A deliberately wrong slot must return ESTALE
+before frame one. The lower permit also requires a successful signaled fence.
+VBR retries can be part of one permit. The gate counts admissions, not encoder
+starts. It cannot verify the identity of a DMA mapping or bound motion vectors.
+Keep the trusted client, completion checks and buffer ownership rules intact.
+The gate never programs VEPU online read limits. A single hardware job
+consuming an incomplete buffer remains unverified.
+
+The early path copies the top once into a reusable cacheable MPP buffer.
+Validation waits for frame end and compares luma and chroma while the lower
+encoder reads the completed DMA-BUF. The lower slot is held until the worker
+returns. A semaphore gates publication. Both paths preserve GOP 60, advance
+both reference chains, and use writev for one picture. They never reuse
+a predicted slice across pictures. No payload is sent before validation.
+
+inter-pair.h accepts the allowlisted IDR parameter sets followed by the
+tested TRAIL_R syntax, a single previous reference and equal picture order
+counts 1 through 59. The lower header gets a 12-bit address after PPS ID.
+The independent CABAC payloads remain in their original buffers. MPP requests
+intra coding on 160 rows either side of the seam. A regional decoder pads
+reference samples at an edge where a full-picture decoder can see the other
+slice. The ROI reduces that risk at a substantial bitrate cost. There is no
+proof of a hard motion bound or equivalence on every possible scene.
+
+### Synthetic reconstruction test
+
+Build the standalone fixture on the host. Its input is generated in memory.
+Run it as an unprivileged video user with idle MPP. No capture or KVM required.
+Each invocation writes length-prefixed pairs to stdout. Transfer only these
+synthetic fixtures to the measuring host. The host oracle requires FFmpeg.
+
+```sh
+RM10_PROBE=inter-fixture sh build-line-probe.sh "$LAB/inter-fixture"
+cc -O3 -shared -fPIC inter-host.c -o "$LAB/inter.so"
+cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+    test-inter-pair.c -o "$LAB/test-inter"
+"$LAB/test-inter"
+# On the encoder board in a private scratch directory
+for scene in 0 1 2 3 4 5 6 7 8 9; do
+    ./inter-fixture "$scene" 160 64 > "$scene-160-64.bin"
+done
+# On the host after transferring the generated files
+python3 check_inter.py --library "$LAB/inter.so" "$LAB"/?-160-64.bin
+```
+
+Scene 0 is static. Scenes 1 to 3 scroll by 7, -13 and 42 rows. Scene 4
+adds horizontal motion. Scene 5 moves a patterned window through the seam.
+Scenes 6 to 9 shift by 161, -161, 192 and 239 rows. For negative controls,
+repeat scene 6 with guard 0 or 96 and expect nonzero oracle status.
+Compare against the two decoded references. This measures reconstruction
+drift introduced by joining, independently of ordinary HEVC loss.
+
+### HDMI scoring
+
+Use the isolated trial procedure above with labels and modes in order
+base1 0, post1 13, inter1 12, inter2 12, post2 13, base2 0.
+Save the two rm10-dvbm release lines in journal.log. Run
+`python3 inter_stats.py LAB` after the trial. Each mode pools two disjoint
+seven-second windows. socket_to_client includes clock uncertainty and
+Moonlight reassembly. client_to_decoder includes client buffer preparation.
+A single extra admitted upper job is possible during pipe shutdown.
+Mode 12 completed the top before frame end on 784 of 840 measured frames.
+Pooled medians were 25.859 ms to encoder output and 34.096 ms to VideoToolbox,
+versus 28.419 and 34.220 ms for mode 0. At 11.801 versus 0.615 Mbps on the
+low-motion input, the measured tradeoff favors the existing full-frame path.
