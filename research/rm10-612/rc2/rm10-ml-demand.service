@@ -1,0 +1,21 @@
+[Unit]
+Description=RM10 Moonlight KVMD HID and capture demand
+ConditionPathExists=/userdata/system/rm10-hevc/enabled
+Requires=rm10-hevc-setup.service
+After=rm10-hevc-setup.service kvmd.service
+PartOf=rm10-moonlight.service
+
+[Service]
+Group=kvmd
+SupplementaryGroups=kvmd
+CapabilityBoundingSet=
+UMask=0117
+PrivateNetwork=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+NoNewPrivileges=yes
+ReadWritePaths=/run/rm10-moonlight/mouse
+ExecStart=/usr/bin/python3 -I -B /usr/libexec/rm10/hevc/demand.py
+Restart=on-failure
+RestartSec=2

@@ -87,9 +87,9 @@ def id_sweep(prev):
         prev = delta(prev)
 
 
-def run(mode):
+def run(mode, *, check_idle=idle):
     check(os.geteuid() == 0, "Need root to pass an isolated gate fd")
-    idle()
+    check_idle()
     for item in (ROOT, ROOT / "synth", ROOT / "isp-source"):
         st = item.lstat()
         check(st.st_uid == 0 and not st.st_mode & 0o022, "Insecure lab file")

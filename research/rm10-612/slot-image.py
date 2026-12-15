@@ -85,11 +85,25 @@ def image(args):
         data = files[service][2]
         require(data.count(cmd) == 1, "Unknown HDMI daemon options")
         put(service, data.replace(cmd, b"ExecStart=/usr/sbin/lt86102d -F -M -p "), replace=True)
-        arm("usr/bin/ustreamer", ML / "build/native/ustreamer", replace=True)
+        rc = HERE / "rc2"
+        units = "usr/lib/systemd/system/"
+        services = {"rm10-hevc-setup", "rm10-moonlight", "rm10-ml-demand", "rm10-isp"}
+        changes_allowed = {units + name + ".service" for name in services}
+        for key in sorted(changes_allowed):
+            put(key, (rc / Path(key).name).read_bytes())
+        link = units + "multi-user.target.wants/rm10-moonlight.service"
+        require(link not in files and str(Path(link).parent) in files, "Unexpected autostart path")
+        files[link] = ("S", [epoch, "777", "0", "0", "../rm10-moonlight.service"], None)
+        changes_allowed.add(link)
+        launcher = (rc / "capture.py").read_bytes()
+        compile(launcher, "capture.py", "exec")
+        put("usr/bin/ustreamer", launcher, "755", replace=True)
         target = "usr/libexec/rm10/hevc"
         put(target, None)
         arm(target + "/rm10-moonlight", ML / "build/rm10-moonlight-arm-crypto")
-        put(target + "/moonlight", (HERE / "slot-ml.py").read_bytes(), "755")
+        arm(target + "/ustreamer", ML / "build/native/ustreamer")
+        put(target + "/moonlight", (rc / "control.py").read_bytes(), "755")
+        put(target + "/session.py", (rc / "session.py").read_bytes())
         for name in ["deploy.py", "demand.py", "source.py"]:
             put(target + "/" + name, (ML / name).read_bytes())
         probe = target + "/dvbm"
@@ -99,13 +113,13 @@ def image(args):
         for name in ["line_lab", "picture_lab", "online_lab", "isp_lab", "ids_stats", "isp_stats"]:
             put(probe + "/" + name + ".py", (HERE / (name + ".py")).read_bytes())
         os_id = "usr/lib/os-release"
-        release = files[os_id][2].replace(b"local Direct Hybrid 2.1.2", b"local 6.12 HEVC RC1")
-        release = release.replace(b"hybrid212", b"hevc612rc1")
-        require(b"VARIANT_ID=hevc612rc1" in release, "Missing release identifier")
+        release = files[os_id][2].replace(b"local Direct Hybrid 2.1.2", b"local 6.12 HEVC RC2")
+        release = release.replace(b"hybrid212", b"hevc612rc2")
+        require(b"VARIANT_ID=hevc612rc2" in release, "Missing release identifier")
         put(os_id, release, replace=True)
         # Only the specified modules, boot, identity and applications may differ from Hybrid.
         changes = {k for k in files.keys() | original.keys() if files.get(k) != original.get(k)}
-        require(all(k.startswith((prefix, target + "/")) or k in {
+        require(all(k in changes_allowed or k.startswith((prefix, target + "/")) or k in {
             "usr/share/rm10/boot.img", "usr/bin/lt86102d", "usr/bin/ustreamer",
             service, os_id, target} for k in changes), "Unexpected changes to base OS")
         base.write_fs(files, root / "out.pseudo")

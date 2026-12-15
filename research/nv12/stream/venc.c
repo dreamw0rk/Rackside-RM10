@@ -51,6 +51,9 @@ typedef struct {
     MppBufferGroup group;
     MppBuffer buffer;
     int w, h, ready, parts;
+#ifdef VE_FIXED_DMA
+    struct VeFixed *fixed;
+#endif
 #ifdef VE_LAB_BAND
     int source_y;
     int source_stride_h;
@@ -71,8 +74,14 @@ typedef struct {
 #endif
 } Encoder;
 
+#ifdef VE_FIXED_DMA
+static void ve_unpin(Encoder *v);
+#endif
 void ve_free(Encoder *v) {
     if (!v) return;
+#ifdef VE_FIXED_DMA
+    ve_unpin(v);
+#endif
     if (v->ready) v->api->reset(v->ctx);
     if (v->ctx) mpp_destroy(v->ctx);
     if (v->cfg) mpp_enc_cfg_deinit(v->cfg);
@@ -185,6 +194,98 @@ static void *ve_submit(void *arg) {
     return NULL;
 }
 
+#ifdef VE_FIXED_DMA
+// Only a dedicated ISP session owns the same exported fd for its entire life.
+// A single outstanding submit preserves MPP's put/drain ordering across slices.
+#include <semaphore.h>
+#include <errno.h>
+struct VeFixed {
+    int fd;
+    size_t size;
+    MppBuffer input;
+    pthread_t thread;
+    sem_t ready, done;
+    VeSubmit *job;
+};
+static int ve_wait(sem_t *sem) {
+    int r;
+    do r=sem_wait(sem); while (r && errno==EINTR);
+    return r;
+}
+static void *ve_worker(void *arg) {
+    struct VeFixed *s=arg;
+    while (!ve_wait(&s->ready) && s->job) {
+        ve_submit(s->job);
+        if (sem_post(&s->done)) abort();
+    }
+    return NULL;
+}
+static int ve_pin(Encoder *v,int fd,size_t size) {
+    if (!v || !v->parts || v->fixed || v->index || fd<0) return -1;
+    struct VeFixed *s=calloc(1,sizeof(*s));
+    if (!s) return -1;
+    s->fd=fd;
+    s->size=size;
+    MppBufferInfo info={0};
+    info.type=MPP_BUFFER_TYPE_EXT_DMA;
+    info.fd=fd;
+    info.size=size;
+    if (mpp_buffer_import(&s->input,&info)!=MPP_OK || !s->input) goto fail;
+    if (sem_init(&s->ready,0,0)) goto buffer;
+    if (sem_init(&s->done,0,0)) goto ready;
+    if (pthread_create(&s->thread,NULL,ve_worker,s)) goto done;
+    v->fixed=s;
+    // No staging allocation is needed once the exported ISP allocation is pinned.
+    if (v->buffer) { mpp_buffer_put(v->buffer); v->buffer=NULL; }
+    if (v->group) { mpp_buffer_group_put(v->group); v->group=NULL; }
+    return 0;
+done:
+    sem_destroy(&s->done);
+ready:
+    sem_destroy(&s->ready);
+buffer:
+    mpp_buffer_put(s->input);
+fail:
+    free(s);
+    return -1;
+}
+static void ve_unpin(Encoder *v) {
+    struct VeFixed *s=v->fixed;
+    if (!s) return;
+    s->job=NULL;
+    if (sem_post(&s->ready) || pthread_join(s->thread,NULL)) abort();
+    sem_destroy(&s->done);
+    sem_destroy(&s->ready);
+    mpp_buffer_put(s->input);
+    free(s);
+    v->fixed=NULL;
+}
+#endif
+
+static int ve_start(Encoder *v,pthread_t *thread,VeSubmit *job) {
+#ifdef VE_FIXED_DMA
+    if (v->fixed) {
+        v->fixed->job=job;
+        return sem_post(&v->fixed->ready);
+    }
+#else
+    (void)v;
+#endif
+    return pthread_create(thread,NULL,ve_submit,job);
+}
+
+static void ve_join(Encoder *v,pthread_t *thread) {
+#ifdef VE_FIXED_DMA
+    if (v->fixed) {
+        if (ve_wait(&v->fixed->done)) abort();
+        return;
+    }
+#else
+    (void)v;
+#endif
+    pthread_join(*thread,NULL);
+}
+
 typedef void (*VePrefix)(void *opaque, const void *data, size_t length);
 int ve_frame_parts(Encoder *v, const void *src, size_t len, void *out, size_t cap, int key,
                    int fd, int *imported, VePrefix prefix, void *opaque) {
@@ -204,6 +305,13 @@ int ve_frame_parts(Encoder *v, const void *src, size_t len, void *out, size_t ca
 #endif
     if (len != (size_t)v->w*stride_h*3/2) return -1;
     *imported = 0;
+#ifdef VE_FIXED_DMA
+    if (v->fixed) {
+        if (src || v->fixed->fd != fd || v->fixed->size != len) return -1;
+        if (mpp_buffer_inc_ref(v->fixed->input) != MPP_OK) return -1;
+        dma=v->fixed->input;
+    } else
+#endif
     if (fd >= 0) {
         MppBufferInfo info = {0};
         info.type = MPP_BUFFER_TYPE_EXT_DMA;
@@ -248,7 +356,7 @@ int ve_frame_parts(Encoder *v, const void *src, size_t len, void *out, size_t ca
 #endif
     if (v->parts) {
         submit.f=f;
-        TRY(pthread_create(&producer,NULL,ve_submit,&submit));
+        TRY(ve_start(v,&producer,&submit));
         running=1;
     } else {
 #ifdef VE_LAB_TIMING
@@ -294,7 +402,7 @@ int ve_frame_parts(Encoder *v, const void *src, size_t len, void *out, size_t ca
 #endif
     }
     if (running) {
-        pthread_join(producer,NULL);
+        ve_join(v,&producer);
         running=0;
         if (submit.result) goto fail;
         mpp_frame_deinit(&f);
@@ -322,7 +430,7 @@ int ve_frame_parts(Encoder *v, const void *src, size_t len, void *out, size_t ca
     v->index++;
     return (int)n;
 fail:
-    if (running) pthread_join(producer,NULL);
+    if (running) ve_join(v,&producer);
     if (p) mpp_packet_deinit(&p);
     if (dma) mpp_buffer_put(dma);
     if (f) mpp_frame_deinit(&f);

@@ -1042,6 +1042,22 @@ static int privacy_mode(void)
 	return (m >= 0 && m <= 3) ? m : 0;
 }
 
+#ifdef RM10_MOONLIGHT
+/* direct.rs creates the socket before publishing its matching lease. Ignore
+ * abandoned socket files after a crash, just as we do for uStreamer. */
+static bool moonlight_viewer(void)
+{
+    static const char dir[] = "/run/rm10-moonlight/state";
+    char path[128];
+    struct stat lease;
+    snprintf(path, sizeof(path), "%s/hdmi.lease", dir);
+    if (lstat(path, &lease) || !S_ISREG(lease.st_mode) || lease.st_size != 4)
+        return false;
+    snprintf(path, sizeof(path), "%s/au-%llu.sock", dir, (unsigned long long)lease.st_ino);
+    return socket_in_use(path);
+}
+#endif
+
 /* Whether the loop-out may show the picture, following the vendor rules (see file header). */
 static bool loopout_allowed(void)
 {
@@ -1055,6 +1071,10 @@ static bool loopout_allowed(void)
 	} else if (mode == 3) {
 		if (watch_path) {
 			open_ = !socket_in_use(watch_path);
+#ifdef RM10_MOONLIGHT
+            if (open_ && moonlight_viewer())
+                open_ = false;
+#endif
 		} else {
 			if (prev_mode == 1)
 				open_ = false;

@@ -1,0 +1,28 @@
+[Unit]
+Description=RM10 private encrypted HEVC server
+ConditionPathExists=/userdata/system/rm10-hevc/enabled
+Wants=network-online.target rm10-isp.service
+Requires=rm10-hevc-setup.service rm10-ml-demand.service
+After=network-online.target rm10-hevc-setup.service rm10-ml-demand.service rm10-isp.service
+StartLimitIntervalSec=0
+
+[Service]
+User=kvmd
+Group=kvmd
+EnvironmentFile=/userdata/system/rm10-hevc/address
+Environment=RM10_SOURCE=hdmi RM10_VIDEO=direct RM10_UDP=segments HOME=/userdata/system/rm10-hevc/home
+WorkingDirectory=/run/rm10-moonlight/state
+UMask=0077
+ProtectSystem=strict
+PrivateTmp=yes
+ProtectHome=yes
+NoNewPrivileges=yes
+ReadWritePaths=/run/rm10-moonlight/state /userdata/system/rm10-hevc/home /dev/shm
+LimitCORE=0
+ExecStart=/usr/libexec/rm10/hevc/rm10-moonlight
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=5
+
+[Install]
+WantedBy=multi-user.target

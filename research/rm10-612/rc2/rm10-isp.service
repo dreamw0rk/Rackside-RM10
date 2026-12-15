@@ -1,0 +1,18 @@
+[Unit]
+Description=RM10 exclusive ISP35 to HEVC sessions
+ConditionPathExists=/userdata/system/rm10-hevc/enabled
+Requires=rm10-hevc-setup.service
+After=rm10-hevc-setup.service kvmd.service lt86102d.service
+PartOf=rm10-moonlight.service
+
+[Service]
+Type=simple
+UMask=0077
+LimitCORE=0
+TimeoutStartSec=40
+TimeoutStopSec=5
+NoNewPrivileges=yes
+ProtectHome=yes
+ExecStartPre=/usr/bin/python3 -I -B /usr/libexec/rm10/hevc/session.py qualify
+ExecStart=/usr/bin/python3 -I -B /usr/libexec/rm10/hevc/session.py watch
+ExecStopPost=/usr/bin/python3 -I -B /usr/libexec/rm10/hevc/session.py reset

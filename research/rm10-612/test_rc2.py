@@ -1,0 +1,115 @@
+"""Hardware-free regression tests for the installed session and state controls."""
+import contextlib
+import fcntl
+import os
+from pathlib import Path
+import socket
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from rc2 import control, session
+
+
+class TestRC2(unittest.TestCase):
+    def setUp(self):
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        self.d = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        for name in ("STATE", "DV", "RUN"):
+            stack.enter_context(patch.object(session, name, self.d))
+        self.ready = self.d / "early"
+        stack.enter_context(patch.object(session, "OWNER", self.d / "owned"))
+        stack.enter_context(patch.object(session, "READY", self.ready))
+        stack.enter_context(patch.object(session.pwd, "getpwnam",
+                                         return_value=SimpleNamespace(pw_uid=os.getuid())))
+        self.wire = self.d / "wire"
+        self.wire.write_text("0")
+        stack.enter_context(patch.object(session, "WIRE", self.wire))
+        (self.d / "picture").touch()
+        self.addr = "192.168.2.3 44000 192.168.2.5 22"
+
+    def test_lan_only(self):
+        self.assertEqual(str(control.addresses(self.addr)[0]), "192.168.2.3")
+        for bad in ("127.0.0.1", "0.0.0.0", "8.8.8.8", "192.168.2.5", "::1"):
+            with self.assertRaises(ValueError):
+                control.addresses(self.addr.replace("192.168.2.3", bad))
+
+    def test_lease_identity_age_permissions_rate(self):
+        lease = self.d / "hdmi.lease"
+        lease.write_bytes((40000).to_bytes(4, "little"))
+        lease.chmod(0o600)
+        st = lease.stat()
+        self.assertIsNone(session.lease(st.st_mtime_ns))
+        with socket.socket(socket.AF_UNIX) as sock:
+            path = self.d / f"au-{st.st_ino}.sock"
+            sock.bind(str(path))
+            path.chmod(0o600)
+            self.assertEqual(session.lease(st.st_mtime_ns), (st.st_ino, 40000))
+            self.assertIsNone(session.lease(st.st_mtime_ns + 750000000))
+            self.assertIsNone(session.lease(st.st_mtime_ns - 1))
+            path.chmod(0o660)
+            self.assertIsNone(session.lease(st.st_mtime_ns))
+            path.chmod(0o600)
+            lease.chmod(0o644)
+            self.assertIsNone(session.lease(st.st_mtime_ns))
+            lease.chmod(0o600)
+            for rate in (0, 999, 60001):
+                lease.write_bytes(rate.to_bytes(4, "little"))
+                self.assertIsNone(session.lease(lease.stat().st_mtime_ns))
+        lease.rename(self.d / "other")
+        lease.symlink_to(self.d / "other")
+        self.assertIsNone(session.lease())
+
+    def test_timing(self):
+        text = "Active width: 2304\nActive height: 1440\nFrame format: progressive\n(59.94 frames per second)"
+        self.assertTrue(session.valid_timing(text))
+        for before, after in [("2304", "2560"), ("1440", "1080"), ("progressive", "interlaced"),
+                              ("59.94", "30.00"), ("59.94", "60.50")]:
+            self.assertFalse(session.valid_timing(text.replace(before, after)))
+
+    @patch.object(session, "preflight", return_value="/dev/video11")
+    def test_existing_web_capture_and_error_cleanup(self, check):
+        with (self.d / "picture").open() as owner:
+            fcntl.flock(owner, fcntl.LOCK_SH)
+            with self.assertRaises(BlockingIOError), session.exclusive():
+                self.fail("Two owners")
+            check.assert_not_called()
+        with self.assertRaisesRegex(RuntimeError, "fault"), session.exclusive():
+            self.assertEqual(self.wire.read_text(), "2")
+            raise RuntimeError("fault")
+        self.assertEqual(self.wire.read_text(), "0")
+        with session.exclusive() as (node, _):
+            self.assertEqual(node, "/dev/video11")
+
+    def test_forced_stop_only_restores_owned_route(self):
+        self.wire.write_text("2")
+        session.reset()
+        self.assertEqual(self.wire.read_text(), "2")
+        session.OWNER.touch()
+        session.reset()
+        self.assertEqual(self.wire.read_text(), "0")
+        self.assertFalse(session.OWNER.exists())
+
+    def test_fail_closed_if_proof_fails(self):
+        self.ready.touch()
+        with patch.object(session, "qualify", side_effect=RuntimeError("failed control")):
+            session.main("qualify")
+        self.assertFalse(self.ready.exists())
+
+    @patch.object(session, "preflight", return_value="/dev/video11")
+    def test_replaced_lease_cannot_start_worker(self, _):
+        with patch.object(session, "lease", return_value=(2, 60000)), patch.object(session.sp, "Popen") as start:
+            session.serve((1, 60000))
+            start.assert_not_called()
+        self.assertEqual(self.wire.read_text(), "0")
+
+    def test_mode_change_refuses_live_session(self):
+        (self.d / "state").mkdir()
+        (self.d / "state/hdmi.lease").touch()
+        with patch.object(control, "RUN", self.d), patch.dict(os.environ, SSH_CONNECTION=self.addr), \
+                patch.object(os, "geteuid", return_value=0), patch.object(os, "uname",
+                return_value=SimpleNamespace(release="6.12.69-rm10-slice1")), \
+                self.assertRaisesRegex(SystemExit, "Disconnect"):
+            control.main(["mode", "normal"])

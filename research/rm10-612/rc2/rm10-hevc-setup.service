@@ -1,0 +1,10 @@
+[Unit]
+Description=Prepare private RM10 Moonlight runtime
+ConditionPathExists=/userdata/system/rm10-hevc/enabled
+After=kvmd-state.service
+RequiresMountsFor=/userdata
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/rm10/hevc/moonlight prepare
+RemainAfterExit=yes

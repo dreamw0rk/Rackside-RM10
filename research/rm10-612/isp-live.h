@@ -36,7 +36,17 @@ static void *report_live(void *unused) {
 static int isp_live(const char *length,const char *dest,int refresh) {
     char *endptr;
     long frames=strtol(length,&endptr,10);
-    CHECK(length[0] && !*endptr && frames>=60 && frames<=432180);
+    const char *rate=getenv("RM10_SESSION_KBPS");
+    int session=rate!=NULL, kbps=LAB_RATE;
+    CHECK(length[0] && !*endptr && (session ? !strcmp(length,"0") :
+                                  frames>=60 && frames<=432180));
+    if(session) {
+        long target=strtol(rate,&endptr,10);
+        CHECK(*rate && !*endptr && target>=1000 && target<=60000);
+        CHECK(!strcmp(dest,"direct") && !refresh);
+        kbps=(int)target;
+    }
+    trace_video=!session || getenv("RM10_SESSION_TRACE")!=NULL;
     const char *node=getenv("RM10_ISP_MAINPATH");
     const char *fdstr=getenv("RM10_GATE_FD");
     const char *setting_id=getenv("RM10_LIVE_MODE");
@@ -47,13 +57,14 @@ static int isp_live(const char *length,const char *dest,int refresh) {
     unsigned variant=number(setting_id);
     CHECK(gate>2 && (variant==69 || variant==70) && !ioctl(gate,RM10_VARIANT,&variant));
     CHECK(!setting("RM10_WAIT_FD") && !setting("RM10_DUMMY_FD") && !setting("RM10_LOW_FD"));
-    Encoder *enc=ve_create_parts(W,H,265,LAB_RATE,60,23);
+    Encoder *enc=ve_create_parts(W,H,265,kbps,60,23);
     uint8_t *out=malloc(FULL);
     CHECK(enc && out);
     if(refresh) { refresh_roi(enc,704); puts("refresh 704 18"); }
     wire=local ? -1 : native_connect();
     int dma=-1, fd=start_wrap(node,&dma);
     CHECK(dma>=0);
+    if(session) CHECK(!ve_pin(enc,dma,FULL));
     usleep(180000);
     pthread_t watcher;
     if(local) {
@@ -62,8 +73,9 @@ static int isp_live(const char *length,const char *dest,int refresh) {
         CHECK(!pthread_create(&watcher,NULL,report_live,NULL));
     }
     unsigned prev=0;
+    uint64_t total=0, gaps=0, early=0;
     int ended=0;
-    for(int i=0;i<frames;i++) {
+    for(uint64_t i=0;session || i<(uint64_t)frames;i++) {
         int force=0;
         if(!local && !ended) {
             uint8_t cmd[64];
@@ -72,7 +84,7 @@ static int isp_live(const char *length,const char *dest,int refresh) {
             else if(!got || (errno!=EINTR && errno!=EAGAIN)) ended=1;
             if(ended) wire=-1;
         }
-        bind_input(RM10_OBSERVE,dma,-1,ended || i+1==frames);
+        bind_input(RM10_OBSERVE,dma,-1,ended || (!session && i+1==(uint64_t)frames));
         int imported=0;
         struct prefix_state pre={0};
         int n=ve_frame_parts(enc,NULL,FULL,out,FULL,force,dma,&imported,live_prefix,&pre);
@@ -96,17 +108,22 @@ static int isp_live(const char *length,const char *dest,int refresh) {
         }
         CHECK(x.sof<=r.start && r.start<x.fe && r.finish>r.start && r.finish<=(uint64_t)end);
         CHECK(!pre.n || (uint64_t)pre.sof==x.sof);
+        if(prev) gaps+=x.seq-prev-1;
         prev=x.seq;
         if(ended) break;
         int key=!memcmp(out,sc,4) && out[4]==64;
         CHECK(i || key);
-        printf("w %u %llu 0 %llu 0 %u 0 1\n",x.seq,
-               (unsigned long long)r.start,(unsigned long long)r.finish,r.irq);
-        printf("h %u %u %u %u %u %u %u %llu %u %u\n",
-               x.seq,x.frame,x.launch,x.actual,x.final,x.irq_ctrl,x.slot,
-               (unsigned long long)x.slice,x.mid_isp,x.mid_src);
-        printf("t %u %llu %llu %llu 0 %llu\n",x.seq,(unsigned long long)x.sof,
-               (unsigned long long)r.start,(unsigned long long)r.start,(unsigned long long)x.fe);
+        total++;
+        early+=!!pre.n;
+        if(trace_video) {
+            printf("w %u %llu 0 %llu 0 %u 0 1\n",x.seq,
+                   (unsigned long long)r.start,(unsigned long long)r.finish,r.irq);
+            printf("h %u %u %u %u %u %u %u %llu %u %u\n",
+                   x.seq,x.frame,x.launch,x.actual,x.final,x.irq_ctrl,x.slot,
+                   (unsigned long long)x.slice,x.mid_isp,x.mid_src);
+            printf("t %u %llu %llu %llu 0 %llu\n",x.seq,(unsigned long long)x.sof,
+                   (unsigned long long)r.start,(unsigned long long)r.start,(unsigned long long)x.fe);
+        }
         if(!local) {
             publish(x.seq,x.sof,end,out,n,key,NULL,pre.n);
             if(wire<0) ended=1;
@@ -121,6 +138,9 @@ static int isp_live(const char *length,const char *dest,int refresh) {
     stop_wrap(fd);
     free(out);
     if(wire>=0)close(wire);
+    if(session)
+        fprintf(stderr,"ISP HEVC kbps=%d frames=%" PRIu64 " split=%" PRIu64 " skipped=%" PRIu64 "\n",
+                kbps,total,early,gaps);
     puts("done");
     return 0;
 }

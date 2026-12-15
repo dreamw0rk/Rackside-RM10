@@ -216,6 +216,16 @@ async def forward(reader, ws, hid):
         print("KVMD mouse reports abs/rel/button/wheel", *totals[1:], flush=True)
 
 
+async def fallback(client, marker):
+    # Keep the HID websocket alive across a hardware failure. Request the
+    # standard uStreamer only once the exclusive ISP path has relinquished it.
+    while marker.exists():
+        await asyncio.sleep(0.1)
+    async with client.ws_connect("http://localhost/ws?stream=1", heartbeat=10) as ws:
+        async for _ in ws:
+            pass
+
+
 async def session(reader, writer):
     import aiohttp
 
@@ -230,14 +240,18 @@ async def session(reader, writer):
                 resp.raise_for_status()
                 state = (await resp.json())["result"]["mouse"]
             hid = Hid(state["absolute"])
+            marker = SOCKET.parents[1] / "early"
+            early = marker.is_file()
             async with client.ws_connect(
-                "http://localhost/ws?stream=1", heartbeat=10
+                f"http://localhost/ws?stream={int(not early)}", heartbeat=10
             ) as ws:
                 print("KVMD local HID ready", flush=True)
                 tasks = {
                     asyncio.create_task(monitor(ws, hid)),
                     asyncio.create_task(forward(reader, ws, hid)),
                 }
+                if early:
+                    tasks.add(asyncio.create_task(fallback(client, marker)))
                 try:
                     done, _ = await asyncio.wait(
                         tasks, return_when=asyncio.FIRST_COMPLETED

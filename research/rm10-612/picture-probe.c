@@ -6,6 +6,7 @@
 #define VE_LAB_INTER 1
 #define LAB_GOP 1
 #define VE_LAB_STAGED 1
+#define VE_FIXED_DMA 1
 #include "line-common.h"
 #include "inter-pair.h"
 #include "rm10-ids.h"
@@ -19,7 +20,7 @@ enum { TOP=448, LINE=576, EDGE=160, NORMAL=0, IDR=1, LATE=2, EARLY=3, FAST=4, FA
 enum { HW_PART=14, GATED_JOIN=15, GATED_SEND=16, GATED_NEON=17, LATE_NEON=18,
        NATIVE_WHOLE=19, GATED_COPY=20, WATERMARK=21, DMA_BANDS=22 };
 static _Atomic int wire;
-static int gate=-1,profile;
+static int gate=-1,profile,trace_video=1;
 static void bind_input(int path,int dma,int fence,int slot) {
     struct rm10_online q={dma,fence,slot,path};
     CHECK(!ioctl(gate,RM10_BIND,&q));
@@ -98,7 +99,7 @@ static void publish(unsigned seq,int64_t sof,int64_t end,const uint8_t *p,int n,
         v[1].iov_len-=prefix;
     }
     send_vec(v,parts?5:2);
-    if (wire>=0) printf("u %u %" PRId64 " %" PRId64 " %" PRId64 " %d %d\n",
+    if (trace_video && wire>=0) printf("u %u %" PRId64 " %" PRId64 " %" PRId64 " %d %d\n",
                         seq,end,packed,ns(),n,key);
 }
 #include "isp-live.h"

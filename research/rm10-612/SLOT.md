@@ -1,4 +1,4 @@
-# RM10 6.12 HEVC RC1
+# RM10 6.12 HEVC RC2
 
 This is an unsigned local Rackside OS 0.27.0 derivative. Keep the working
 6.1.172 slot, the original boot and recovery images, and an independently
@@ -14,11 +14,10 @@ modules still need a physical boot test.
   with `RM10_LAB_IDS=1` sets both an 8,400-second timer and the matching
   kernel argument. Keep it separate from every slot image.
 * The A/B FIT from `slot-fit.sh` uses the original slot-aware init. It has
-  no diagnostic timer or Wi-Fi mask. The system includes Direct Hybrid 2.1.2,
-  an opt-in Moonlight server, compatible uStreamer, HDMI service, kernel
-  modules and lab probes. The normal server uses completed frames. Profile
-  23 requires an isolated lab boot, an idle ISP and encoder, a stopped KVM,
-  and a successful hardware qualification. Do not run it alongside KVMD.
+  no diagnostic timer or Wi-Fi mask. RC2 includes a private opt-in Moonlight
+  server with a completed-frame mode and a hardware DVBM mode. These are
+  new integration paths. The earlier timing results used a separate boot.
+  No performance result from that test establishes the latency of RC2.
 
 ## Build and verify offline
 
@@ -40,9 +39,9 @@ mkdir stage slot-fit
 bash "$lab/slot-modules.sh" linux "$aic_archive" stage
 bash "$lab/slot-fit.sh" linux slot-fit
 python3 -B "$lab/slot-image.py" "$base" "$manifest" "$signature" \
-  slot-fit stage/system "$probes" rm10-6.12-hevc-rc1.squashfs
-sha256sum -c rm10-6.12-hevc-rc1.squashfs.sha256
-python3 -B "$lab/check-slots.py" "$base" rm10-6.12-hevc-rc1.squashfs
+  slot-fit stage/system "$probes" rm10-6.12-hevc-rc2.squashfs
+sha256sum -c rm10-6.12-hevc-rc2.squashfs.sha256
+python3 -B "$lab/check-slots.py" "$base" rm10-6.12-hevc-rc2.squashfs
 ```
 
 The last test runs unprivileged on Linux. It uses the actual slot code
@@ -70,11 +69,72 @@ been confirmed, check that A is still the previous image, run
 active and booted slots, kernel, recovery hash, service state and HDMI.
 Preserve the pairing state separately from the system images.
 
-After a successful slot boot, use a direct SSH session from the client
-on the private IPv4 LAN. Run `/usr/libexec/rm10/hevc/moonlight` as root
-with one argument from `start`, `status`, `pin`, `stop`. Close other viewers
-first. Use a terminal for the PIN prompt. Runtime state and pairings are
-volatile. The server stops after eight hours or at reboot.
+## Installed service
+
+The squashfs contains no pairing identities, saved addresses or activation
+marker. Work from a direct SSH session from the private IPv4 client.
+On an existing 6.1 RAM deployment, the optional `migrate-rc2.py save`
+runs on the RM10 itself while slot A is confirmed and the viewer is idle.
+It checks that the LAN endpoints match the running server, copies its three
+identity files to a new private home under `/userdata/system/rm10-hevc`,
+checks the copies and selects DVBM. It refuses an existing configuration.
+State on userdata is shared by slots. Reverting to A will retain these
+files, but A has no installed RC2 autostart service.
+
+On RC2 use `/usr/libexec/rm10/hevc/moonlight` as root. The first `start`
+without migration selects normal mode and pins the SSH client's address.
+Only use `start` from the intended client. The address must be updated
+from that client after a DHCP address change. Use a terminal for `pin`.
+The server and input bridge start on every boot once opted in. The
+persistent identity is outside the volatile per-session data. A power
+cycle clears the latter. There is no eight-hour expiration on RC2.
+
+| Command | Effect |
+|---|---|
+| `status` | Report opt-in, requested and ready modes, lease and units |
+| `mode dvbm` | Requalify the hardware and arm early capture |
+| `mode normal` | Restore completed-frame uStreamer capture |
+| `stop` | Stop the server and disable autostart, keeping the identity |
+
+Change modes while disconnected. The controller refuses a change with a
+lease present. The systemd manager qualifies variants 68 and 27 from live
+hardware before enabling DVBM. An exclusive lock on the immutable capture
+executable coordinates the web worker with the ISP. The existing web
+stream takes priority at acquisition. While a DVBM client owns HDMI, a new
+web video request waits for release. The normal path uses a shared lock.
+KVMD stays running for HID. In automatic privacy mode the HDMI daemon also
+recognizes the live socket associated with the current Moonlight lease.
+
+Only 2304×1440 progressive 59.94/60 is eligible. Unsupported timing, busy
+devices and rejected counters disarm early capture. Re-select DVBM after
+clearing the cause. A backend failure requests a standard video stream on
+the HID connection. The client may need to reconnect on a timeout. This
+fallback cannot recover a kernel hang. Review `journalctl -b -u rm10-isp`
+and verify mode, HDMI and release after disconnect. Confirm an IDR on
+reconnection, HEVC target rate, server identity, USB HID, web access and
+a normal-mode round trip before leaving the board unattended.
+
+### Reusable MPP resources
+
+Only the installed live session binds a fixed DMA-BUF and one submission
+thread. The input descriptor stays open until shutdown. Each MPP call
+takes its own reference and joins its submission before the next frame.
+The synchronous API and the lab and fallback paths retain their original
+ownership. Test with the pinned MPP headers on ARM64 Linux.
+
+```sh
+gcc -O2 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+  -Wl,--gc-sections -pthread -I"$MPP_SRC/inc" test-fixed-dma.c -o /tmp/testfixed
+/tmp/testfixed
+python3 -B -m unittest discover
+```
+
+The C test stubs MPP and validates thread reuse, ordering, error propagation
+and lifetime. It does not exercise the hardware. For an installed numeric
+trace, a root-created `/run/rm10-moonlight/measure` enables a single
+`session.rows` trace in RAM with a 12 MiB cap. Keep this disabled for
+long runs. Enable `state/live-timing` only for the short network trace.
+Remove the markers and timing files after collecting the counters.
 
 ## Two-hour diagnostic plan
 
