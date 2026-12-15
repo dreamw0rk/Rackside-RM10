@@ -5,6 +5,7 @@ How Rackside OS differs from the vendor firmware, part by part. The owner-facing
 
 | Note | About |
 | :--- | :--- |
+| [RM10.md](../../RM10.md) | Local Moonlight branch, installed RC2.4, lab results and next steps (Russian) |
 | [changes.md](changes.md) | What changed from the factory firmware, part by part, in depth |
 | [roadmap.md](roadmap.md) | Phases, what is done and what is next |
 | [system.md](system.md) | The OS: Buildroot, boot, the two system copies, updates, measurements |

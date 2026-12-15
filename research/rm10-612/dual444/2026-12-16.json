@@ -1,0 +1,338 @@
+{
+  "refa23": {
+    "mode": "dvbm",
+    "seconds": 10,
+    "frames_sent": 595,
+    "udp_errors": 0,
+    "last_udp_ms": [
+      18.448,
+      19.995,
+      38.323
+    ],
+    "server_ingress_ms": [
+      17.916,
+      18.356,
+      22.139
+    ],
+    "early": 595,
+    "R": {
+      "count": 595,
+      "fps": 59.5,
+      "latency_ms": [
+        20.452,
+        23.795,
+        40.737
+      ],
+      "interval_ms": [
+        16.648,
+        20.193,
+        38.693
+      ]
+    },
+    "D": {
+      "count": 595,
+      "fps": 59.5,
+      "latency_ms": [
+        21.83,
+        25.095,
+        42.221
+      ],
+      "interval_ms": [
+        16.657,
+        20.386,
+        38.329
+      ]
+    },
+    "G": {
+      "count": 595,
+      "fps": 59.5,
+      "latency_ms": [
+        22.426,
+        25.942,
+        42.844
+      ],
+      "interval_ms": [
+        16.657,
+        20.433,
+        37.911
+      ]
+    },
+    "clock_rtt_ms": [
+      4.229,
+      4.229,
+      4.229
+    ],
+    "app_to_gpu_ms": [
+      1.943,
+      2.584,
+      20.919
+    ],
+    "received_hevc_mbps": 1.1488,
+    "enhanced": 589,
+    "tile_pct": 93.856,
+    "full": 26
+  },
+  "direct23": {
+    "mode": "dma",
+    "seconds": 10,
+    "frames_sent": 599,
+    "udp_errors": 0,
+    "last_udp_ms": [
+      29.711,
+      30.552,
+      34.544
+    ],
+    "server_ingress_ms": [
+      29.305,
+      29.828,
+      34.195
+    ],
+    "R": {
+      "count": 599,
+      "fps": 59.9,
+      "latency_ms": [
+        31.695,
+        35.56,
+        40.798
+      ],
+      "interval_ms": [
+        16.7,
+        20.243,
+        25.919
+      ]
+    },
+    "D": {
+      "count": 599,
+      "fps": 59.9,
+      "latency_ms": [
+        33.065,
+        37.219,
+        41.839
+      ],
+      "interval_ms": [
+        16.705,
+        20.551,
+        26.139
+      ]
+    },
+    "G": {
+      "count": 599,
+      "fps": 59.9,
+      "latency_ms": [
+        34.172,
+        38.404,
+        43.104
+      ],
+      "interval_ms": [
+        16.649,
+        20.647,
+        26.07
+      ]
+    },
+    "clock_rtt_ms": [
+      3.976,
+      4.374,
+      4.374
+    ],
+    "app_to_gpu_ms": [
+      2.332,
+      3.15,
+      7.083
+    ],
+    "received_hevc_mbps": 0.8861,
+    "enhanced": 0,
+    "tile_pct": 0.0,
+    "full": 0,
+    "sender": {
+      "slots": 6,
+      "completed": 794,
+      "seen": 802,
+      "sequence_gaps": 0,
+      "dropped": 0,
+      "verified": 798,
+      "obscured": 0,
+      "rejected": 0,
+      "frames": 794,
+      "tagged": 0,
+      "requested": 0,
+      "updates": 0,
+      "sent": 0,
+      "oversize": 0,
+      "bytes": 970078,
+      "extra": 0,
+      "pack_us": 0,
+      "enc_us": 7746,
+      "match_us": 82
+    },
+    "sender_avg_au_bytes": 1221.8,
+    "sender_cpu_pct_one_core": 37.1
+  },
+  "color23": {
+    "mode": "dma444",
+    "seconds": 10,
+    "frames_sent": 600,
+    "udp_errors": 0,
+    "last_udp_ms": [
+      31.704,
+      37.097,
+      45.185
+    ],
+    "server_ingress_ms": [
+      31.386,
+      36.456,
+      41.926
+    ],
+    "R": {
+      "count": 600,
+      "fps": 60.0,
+      "latency_ms": [
+        34.126,
+        39.876,
+        47.044
+      ],
+      "interval_ms": [
+        16.452,
+        21.389,
+        31.95
+      ]
+    },
+    "D": {
+      "count": 600,
+      "fps": 60.0,
+      "latency_ms": [
+        36.478,
+        42.095,
+        49.757
+      ],
+      "interval_ms": [
+        16.504,
+        21.531,
+        31.996
+      ]
+    },
+    "G": {
+      "count": 600,
+      "fps": 60.0,
+      "latency_ms": [
+        37.635,
+        43.232,
+        50.907
+      ],
+      "interval_ms": [
+        16.566,
+        21.567,
+        32.046
+      ]
+    },
+    "clock_rtt_ms": [
+      4.268,
+      4.268,
+      4.268
+    ],
+    "app_to_gpu_ms": [
+      3.509,
+      4.987,
+      7.006
+    ],
+    "received_hevc_mbps": 0.9156,
+    "enhanced": 600,
+    "tile_pct": 95.221,
+    "full": 104,
+    "sender": {
+      "slots": 6,
+      "completed": 790,
+      "seen": 798,
+      "sequence_gaps": 0,
+      "dropped": 0,
+      "verified": 794,
+      "obscured": 0,
+      "rejected": 0,
+      "frames": 790,
+      "tagged": 779,
+      "requested": 25,
+      "updates": 25,
+      "sent": 38,
+      "oversize": 0,
+      "bytes": 1206298,
+      "extra": 256163,
+      "pack_us": 9607,
+      "enc_us": 10059,
+      "match_us": 949
+    },
+    "sender_avg_au_bytes": 1527.0,
+    "sender_cpu_pct_one_core": 182.1
+  },
+  "refb23": {
+    "mode": "dvbm",
+    "seconds": 10,
+    "frames_sent": 593,
+    "udp_errors": 0,
+    "last_udp_ms": [
+      18.312,
+      20.193,
+      25.161
+    ],
+    "server_ingress_ms": [
+      17.737,
+      18.448,
+      22.839
+    ],
+    "early": 593,
+    "R": {
+      "count": 593,
+      "fps": 59.3,
+      "latency_ms": [
+        20.452,
+        24.024,
+        37.127
+      ],
+      "interval_ms": [
+        16.729,
+        20.387,
+        39.195
+      ]
+    },
+    "D": {
+      "count": 593,
+      "fps": 59.3,
+      "latency_ms": [
+        22.866,
+        26.447,
+        40.004
+      ],
+      "interval_ms": [
+        16.71,
+        20.494,
+        38.53
+      ]
+    },
+    "G": {
+      "count": 593,
+      "fps": 59.3,
+      "latency_ms": [
+        24.323,
+        28.734,
+        41.595
+      ],
+      "interval_ms": [
+        16.698,
+        21.68,
+        38.301
+      ]
+    },
+    "clock_rtt_ms": [
+      4.056,
+      4.138,
+      4.138
+    ],
+    "app_to_gpu_ms": [
+      4.031,
+      5.844,
+      8.299
+    ],
+    "received_hevc_mbps": 1.1469,
+    "enhanced": 584,
+    "tile_pct": 93.607,
+    "full": 32
+  }
+}

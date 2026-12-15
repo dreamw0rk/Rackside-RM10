@@ -1,5 +1,7 @@
 # Moonlight on Rackside RM10
 
+> For the installed RC2.4 service and current experiments, see the [RM10 handoff](../../RM10.md) and [slot guide](../../research/rm10-612/SLOT.md). The deployment instructions below describe the earlier prototype.
+
 This video, keyboard and mouse prototype pairs one Mac with a RAM-only service on a board already running the Direct Hybrid 2.1.2 overlay. It leaves the firmware and boot partition untouched. Use it on a trusted LAN.
 
 ## Data path
