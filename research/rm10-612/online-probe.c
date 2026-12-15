@@ -5,7 +5,7 @@
 #define LAB_RATE 60000
 #define LAB_GOP 60
 #include "line-common.h"
-#include "rm10-online.h"
+#include "rm10-ids.h"
 #include <stdatomic.h>
 
 static int gate, phase;
@@ -48,16 +48,39 @@ static void align_sof(void) {
 }
 static _Atomic int running;
 static unsigned seen, flips, ctrl, first_isp, last_isp;
+// Keep trace I/O outside the measured interval. No pixels or DMA addresses.
+struct sample { uint64_t elapsed; unsigned isp, ctrl, buf[4], src[4], pos[4]; };
+static struct sample trace[512];
+static unsigned ntrace;
+static int ids_test;
 static unsigned hold_us, peak, changes, active, reads, different;
 static void *watch(void *opaque) {
     struct rm10_meter r;
     unsigned last = 0;
     MppBuffer dma=opaque;
     while (atomic_load(&running)) {
-        CHECK(!ioctl(gate, RM10_METER, &r));
+        struct rm10_progress progress={0};
+        if (ids_test) {
+            CHECK(!ioctl(gate, RM10_PROGRESS, &progress));
+            r=progress.meter;
+        } else {
+            CHECK(!ioctl(gate, RM10_METER, &r));
+        }
         if (r.finish)
             break;
         if (r.start) {
+            if (ids_test && ntrace < sizeof(trace)/sizeof(trace[0])) {
+                struct sample *p=&trace[ntrace++];
+                p->elapsed=ns()-r.start;
+                p->pos[0]=progress.vsp0;
+                p->pos[1]=progress.vsp1;
+                p->pos[2]=progress.vsp2;
+                p->pos[3]=progress.entropy;
+                p->isp=r.isp;
+                p->ctrl=r.ctrl;
+                memcpy(p->buf,r.buffers,sizeof(p->buf));
+                memcpy(p->src,r.source,sizeof(p->src));
+            }
             unsigned lines = r.isp & 0x3fff;
             if (!reads) first_isp = r.isp;
             flips |= first_isp ^ r.isp;
@@ -126,7 +149,9 @@ int main(int argc,char **argv) {
     unsigned variant=number(argv[3]);
     hold_us=number(argv[4])*1000;
     CHECK(gate>2 && (path==RM10_PASSIVE || path==RM10_OBSERVE || path==RM10_TEST));
-    CHECK(variant<=3 && (path==RM10_TEST ? hold_us>=16000 && hold_us<=26000 : !hold_us));
+    ids_test=variant>=4;
+    CHECK(!ids_test || (path==RM10_OBSERVE && argc==6));
+    CHECK(variant<=68 && (path==RM10_TEST ? hold_us>=16000 && hold_us<=26000 : !hold_us));
     if (argc>=6) {
         if (argc==7) {
             char *end;
@@ -165,11 +190,24 @@ int main(int argc,char **argv) {
     pthread_t t;
     running=1;
     CHECK(!pthread_create(&t,NULL,watch,in));
-    if (phase) align_sof();
+    if (phase && !ids_test) align_sof();
     int n=encode(b,in,second);
     running=0;
     CHECK(!pthread_join(t,NULL));
     struct rm10_meter r;
+    if (ids_test) {
+        struct rm10_ids z;
+        CHECK(!ioctl(gate,RM10_IDS,&z));
+        printf("ids %u %u %u %u %u %u %u %u %u %u %u\n",
+               z.armed,z.isp,z.slot,z.ctrl,z.wanted,z.actual,z.cfg,z.wm,
+               z.final_id,z.final_cfg,z.final_wm);
+        for(unsigned i=0; i<ntrace; i++) {
+            const struct sample *p=&trace[i];
+            printf("sample %" PRIu64 " %u %u",p->elapsed,p->isp,p->ctrl);
+            for(int k=0; k<4; k++) printf(" %u %u",p->buf[k],p->src[k]);
+            printf(" %u %u %u %u\n",p->pos[0],p->pos[1],p->pos[2],p->pos[3]);
+        }
+    }
     CHECK(!ioctl(gate,RM10_END,&r));
     int same=ref==n && !memcmp(first,second,n);
     if (path == RM10_OBSERVE || path == RM10_PASSIVE)

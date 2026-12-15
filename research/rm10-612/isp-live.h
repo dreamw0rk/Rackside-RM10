@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: GPL-2.0
+// One ISP write, one imported DMA-BUF, one VEPU511 HEVC job per picture.
+#pragma once
+static void live_prefix(void *opaque,const void *data,size_t n) {
+    if(wire<0) return;
+    struct rm10_live x;
+    CHECK(!ioctl(gate,RM10_LIVE,&x) && x.sof && x.launch && x.cfg==0x33);
+    // Only release a prefix from the selected frame, with the consumer
+    // still behind the producer. Both lines come from a single MMIO read.
+    unsigned src=x.mid_src & 0x3fff, read=(x.mid_src>>16) & 0x3fff;
+    CHECK(x.slice && (x.mid_isp & (1u<<27)) && ((x.mid_isp>>16)&255)==x.frame);
+    CHECK(read && read<=src && src<=H);
+    struct prefix_state *pre=opaque;
+    pre->sof=(int64_t)x.sof;
+    prefix_send(pre,data,n);
+}
+
+static _Atomic int isp_watch;
+static void *report_live(void *unused) {
+    (void)unused;
+    while (isp_watch) {
+        struct rm10_ids d;
+        struct rm10_live x;
+        if(!ioctl(gate,RM10_IDS,&d) && (d.isp || d.ctrl) &&
+           !ioctl(gate,RM10_LIVE,&x) && !x.sof) {
+            fprintf(stderr,"unarmed %u isp=%08x buf=%08x ctrl=%08x cfg=%08x id=%08x want=%08x wm=%08x\n",
+                    d.armed,d.isp,d.slot,d.ctrl,d.cfg,d.actual,d.wanted,d.wm);
+            return NULL;
+        }
+        usleep(8000);
+    }
+    return NULL;
+}
+static int isp_live(int frames,const char *dest,int refresh) {
+    const char *node=getenv("RM10_ISP_MAINPATH");
+    const char *fdstr=getenv("RM10_GATE_FD");
+    const char *setting_id=getenv("RM10_LIVE_MODE");
+    int local=!strcmp(dest,"verify");
+    CHECK(node && fdstr && setting_id && frames>=60 && frames<=2000);
+    CHECK((local || !strcmp(dest,"direct")) && signal(SIGPIPE,SIG_IGN)!=SIG_ERR);
+    gate=number(fdstr);
+    unsigned variant=number(setting_id);
+    CHECK(gate>2 && (variant==69 || variant==70) && !ioctl(gate,RM10_VARIANT,&variant));
+    CHECK(!setting("RM10_WAIT_FD") && !setting("RM10_DUMMY_FD") && !setting("RM10_LOW_FD"));
+    Encoder *enc=ve_create_parts(W,H,265,LAB_RATE,60,23);
+    uint8_t *out=malloc(FULL);
+    CHECK(enc && out);
+    if(refresh) { refresh_roi(enc,704); puts("refresh 704 18"); }
+    wire=local ? -1 : native_connect();
+    int dma=-1, fd=start_wrap(node,&dma);
+    CHECK(dma>=0);
+    usleep(180000);
+    pthread_t watcher;
+    if(local) {
+        setvbuf(stdout,NULL,_IOLBF,0);
+        isp_watch=1;
+        CHECK(!pthread_create(&watcher,NULL,report_live,NULL));
+    }
+    unsigned prev=0;
+    int ended=0;
+    for(int i=0;i<frames;i++) {
+        int force=0;
+        if(!local && !ended) {
+            uint8_t cmd[64];
+            ssize_t got=recv(wire,cmd,sizeof(cmd),MSG_DONTWAIT);
+            if(got>0) force=1;
+            else if(!got || (errno!=EINTR && errno!=EAGAIN)) ended=1;
+            if(ended) wire=-1;
+        }
+        bind_input(RM10_OBSERVE,dma,-1,ended || i+1==frames);
+        int imported=0;
+        struct prefix_state pre={0};
+        int n=ve_frame_parts(enc,NULL,FULL,out,FULL,force,dma,&imported,live_prefix,&pre);
+        int64_t end=ns();
+        struct rm10_live x;
+        struct rm10_meter r;
+        CHECK(n>6 && imported && !ioctl(gate,RM10_LIVE,&x));
+        for(int j=0; j<12 && !x.fe; j++) {
+            usleep(50);
+            CHECK(!ioctl(gate,RM10_LIVE,&x));
+        }
+        CHECK(!ioctl(gate,RM10_END,&r));
+        CHECK(x.sof && x.fe && x.seq>prev && x.cfg==0x33 && x.launch && x.launch<=544);
+        CHECK((x.actual & 0xffefff)==(0xd2100 | x.frame));
+        if(r.starts!=1 || r.held || r.unblock || r.errors || !(r.irq&1)) {
+            fprintf(stderr,"live fault seq=%u last=%u frame=%u line=%u slot=%u "
+                    "starts=%u irq=%08x errors=%08x final=%08x ctrl=%08x mid=%08x src=%08x\n",
+                    x.seq,prev,x.frame,x.launch,x.slot,r.starts,r.irq,r.errors,
+                    x.final,x.irq_ctrl,x.mid_isp,x.mid_src);
+            exit(1);
+        }
+        CHECK(x.sof<=r.start && r.start<x.fe && r.finish>r.start && r.finish<=(uint64_t)end);
+        CHECK(!pre.n || (uint64_t)pre.sof==x.sof);
+        prev=x.seq;
+        if(ended) break;
+        int key=!memcmp(out,sc,4) && out[4]==64;
+        CHECK(i || key);
+        printf("w %u %llu 0 %llu 0 %u 0 1\n",x.seq,
+               (unsigned long long)r.start,(unsigned long long)r.finish,r.irq);
+        printf("h %u %u %u %u %u %u %u %llu %u %u\n",
+               x.seq,x.frame,x.launch,x.actual,x.final,x.irq_ctrl,x.slot,
+               (unsigned long long)x.slice,x.mid_isp,x.mid_src);
+        printf("t %u %llu %llu %llu 0 %llu\n",x.seq,(unsigned long long)x.sof,
+               (unsigned long long)r.start,(unsigned long long)r.start,(unsigned long long)x.fe);
+        if(!local) {
+            publish(x.seq,x.sof,end,out,n,key,NULL,pre.n);
+            if(wire<0) ended=1;
+        }
+    }
+    if(local) {
+        isp_watch=0;
+        CHECK(!pthread_join(watcher,NULL));
+    }
+    ve_free(enc);
+    close(dma);
+    stop_wrap(fd);
+    free(out);
+    if(wire>=0)close(wire);
+    puts("done");
+    return 0;
+}

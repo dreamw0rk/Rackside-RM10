@@ -54,7 +54,9 @@ def probe(variant, phase=0, lead=0):
         fd = gate.fileno()
         args = [ROOT / "synth", str(fd), str(path), str(max(0, variant)), "0"]
         if phase:
-            args.extend([str(phase), str(lead)])
+            args.append(str(phase))
+            if lead is not None:
+                args.append(str(lead))
         r = sp.run(args,
                    pass_fds=(fd,), stdin=sp.DEVNULL, stdout=sp.PIPE,
                    timeout=7, text=True, **CHILD)
@@ -65,6 +67,24 @@ def probe(variant, phase=0, lead=0):
     check(len(v) == 16 and v[0] == path and v[1] == max(0, variant)
           and v[2] == 1 and (phase or v[-1] == 1) and v[4] & 1 and not v[5] and v[12] > 3,
           "Invalid VEPU reference or no hardware samples")
+
+
+def id_sweep(prev):
+    # Keep every invalid attempt in the log. Limit each capture so it
+    # cannot outlive the ISP source watchdog even if a job fails.
+    start = int(os.environ.get("RM10_ID_START", 4))
+    count = int(os.environ.get("RM10_ID_COUNT", 1))
+    check(4 <= start <= 68 and 1 <= count <= 16 and start + count <= 69,
+          "Invalid physical ID range")
+    check(all(v == 68 or 24 <= v <= 27 or 4 <= v <= 7 or 20 <= v <= 23
+              for v in range(start, start+count)), "Unsupported channel or source address")
+    check(Path("/sys/module/video_rkcif/parameters/rm10_wire").read_text().strip() == "2",
+          "Expected the physical byte route")
+    for variant in range(start, start + count):
+        for target in (64, 608, 640):
+            print("test", variant, target, flush=True)
+            probe(variant, target, None)
+        prev = delta(prev)
 
 
 def run(mode):
@@ -89,6 +109,8 @@ def run(mode):
             prev = counters()
             time.sleep(0.25)
             prev = delta(prev)
+            if mode == "ids":
+                return id_sweep(prev)
             groups = {"source": (), "monitor": (-1, 0, 1), "request": (2, 3),
                       "marker": (-1, 0, 1, 2, 3), "wrapid": (2, 3)}
             for v in groups[mode]:
@@ -110,6 +132,6 @@ def run(mode):
 
 
 if __name__ == "__main__":
-    check(len(sys.argv) == 2 and sys.argv[1] in ("idle", "source", "monitor", "request", "marker", "wrapid"),
-          "Choose idle, source, monitor, request, marker or wrapid")
+    check(len(sys.argv) == 2 and sys.argv[1] in ("idle", "source", "monitor", "request", "marker", "wrapid", "ids"),
+          "Choose idle, source, monitor, request, marker, wrapid or ids")
     run(sys.argv[1])

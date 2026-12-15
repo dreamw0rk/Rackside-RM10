@@ -24,8 +24,9 @@ RM10_PROBE=online-probe sh build-line-probe.sh synth
 RM10_PROBE=picture-probe sh build-line-probe.sh picture
 ```
 
-Use root-owned executables and the corresponding line_lab.py, picture_lab.py
-and isp_lab.py in /run/rm10-line on the isolated trial system. The camera and
+Use root-owned executables and the corresponding line_lab.py, picture_lab.py,
+isp_lab.py, isp_stats.py and ids_stats.py in /run/rm10-line on the isolated
+trial system. The camera and
 encoder run as kvmd. Stop competing camera users before the following tests.
 No lab programs install services, flash the device or change the HDMI mode.
 
@@ -60,8 +61,7 @@ python3 -B isp_lab.py wrapid > zero.txt
 The default rm10_packed must stay disabled. The other wire values are
 diagnostic only. Each measurement uses SET_WRAP before S_FMT, checks the
 full frame length via the owner's DMA-BUF export, and checks the active
-mainpath address against that allocation at every frame end. No live
-buffer is mapped by these probes or submitted to the encoder in wrap mode.
+mainpath address against that allocation at every frame end. The source-only probes above neither map nor submit this buffer to MPP.
 Only numerical counters are returned.
 
 ## Check the actual read boundary
@@ -90,7 +90,7 @@ Retry a missed window. The result can never authorize early live reads.
 
 On this RM10 both late sweeps failed, including both VINF variants.
 All ten early controls matched. The two frame-ID-zero checks also failed.
-The ISP signal reaches VEPU511, but gating remains unqualified.
+These original modes remain unqualified for live reads.
 
 ## Completed buffers through Moonlight
 
@@ -98,7 +98,7 @@ Run the usual native timing harness for mode 14 separately with
 RM10_LAB_SOURCE=isp and with the variable unset. In both cases a
 completed NV12 buffer goes directly from VIDIOC_EXPBUF to MPP without
 a CPU mapping. The two HEVC partitions are produced by one hardware job.
-The live path never uses the diagnostic wrap allocation. Restore the wire
+Mode 14 never uses the diagnostic wrap allocation. Restore the wire
 setting to 0 after stopping the streams, before leaving the trial.
 
 For replay keep the ISP and CIF labels in separate native_stats.py calls.
@@ -109,3 +109,123 @@ The timestamp runs from each driver's frame-start event to the Mac
 VideoToolbox callback. Network clock error and differences in the two
 interrupt positions limit sub-millisecond comparisons. The measurement
 excludes display refresh, HID and any upstream VDI delays.
+
+## Physical frame and source matching
+
+Set RM10_LAB_IDS=1 in addition to the lab flags above. This applies
+ids.patch to the pinned ISP build. Keep rm10_wire at 2 and rm10_packed
+disabled for qualification and for both ISP profiles. Use a fresh
+root-owned lab directory on each trial boot. Record the following as root.
+Keep the files on the same boot and stop if either command fails.
+
+~~~sh
+cd /run/rm10-line
+umask 077
+RM10_ID_START=68 RM10_ID_COUNT=1 python3 -B isp_lab.py ids >negative.test
+python3 -B ids_stats.py negative.test
+RM10_ID_START=27 RM10_ID_COUNT=1 python3 -B isp_lab.py ids >qualified.test
+python3 -B ids_stats.py negative.test qualified.test
+~~~
+
+Both triplets use the same active ISP phase and a private encoder input.
+In 68 the encoder is disconnected from the physical line source. Only
+the early repair at 64 must match. In 27, both late repairs (608 and
+640) must also match. Each trial in 27 needs at least 30 consumer line
+transitions, a selected consumer line of at least 1280 and no observed
+overrun. The scorer rejects missed repair windows, software release,
+inconsistent samples and errors. Only a qualified result enables profile
+23 in picture_lab.py. Retain rejected traces for diagnosis.
+
+The channel-0 tests saw no VPU progress. A channel-1 ISP-base experiment
+triggered an IOMMU fault. The lab kernel and launcher exclude this path,
+late attachment, and untested channels. The scorer can still replay old
+logs. The selected setting requests and returns frame information on
+channel 1 with both IDs checked. It selects the MPP-mapped source base
+(DVBM_CFG 0x33). The driver checks the actual ISP frame and source against
+the selected slot. The raw frame byte must match even on slot 3, where
+the MPP C bitfield exposes only one bit. The register layout helper
+checks the offsets and masks separately from the hardware experiment.
+
+## Live hardware overlap
+
+~~~sh
+RM10_LAB_SOURCE=isp python3 -B picture_lab.py 23 360 verify >local.rows
+# Start one at a time with the authenticated native measurement client
+RM10_LAB_SOURCE=isp python3 -B picture_lab.py 23 840 refresh >ispa23.rows
+RM10_LAB_SOURCE=isp python3 -B picture_lab.py 14 840 refresh >ispa14.rows
+~~~
+
+Use the same 11-second Moonlight harness as for mode 14. Omit refresh
+for normal HDMI. Refresh forces intra coding of the first 704 rows at
+QP 18 without modifying HDMI, HID or the remote desktop. Mode 23 imports
+one owner-exported full-height NV12 DMA-BUF into one two-slice HEVC job.
+No CPU mapping, software watermark, software ACK or band merge is used.
+C and Rust still handle the compressed bitstream. This is a bounded
+laboratory session. Stop the streams before restoring rm10_wire to 0.
+
+Variant 69 retains the connection across frames. The driver polls only
+before start, normally accepting lines 16–512, with a final readback
+bound of 544 and a 6.5 ms SOF age limit. It uses the dedicated DVBM clear
+while disconnected on a fresh attachment. An invalid source never
+receives a start command. Variant 70 reconnects on each job and waits for
+a new frame, which can halve the frame rate. Neither mode feeds synthetic
+lines to the running hardware. A failed job invalidates the trial.
+
+The h record contains the ISP sequence, frame byte, launch line, ENC_ID,
+final ISP and control words, slot, first slice IRQ time and two raw words.
+The last word contains simultaneous producer and consumer line counts.
+The w record carries the single hardware start and completion. The
+t record uses that same start in both time fields for mode 23. There is
+no DQBUF timestamp or software gate in this mode. The first UDP send may
+still wait for the full result on IDRs and small slices. Replaying the
+following on the Mac needs clock.txt, socket, tail and client records.
+
+~~~sh
+python3 -B native_stats.py . ispa23 ispa14 ispb14 ispb23 ispquietc23 ispquietc14
+python3 -B native_stats.py . --seconds 25 isplong23
+python3 -B native_stats.py . cifa14 cifquietc14
+python3 -B ids_baseline.py /path/to/ISP-DVBM-timings.zip
+python3 -B -m unittest discover
+~~~
+
+### RM10 validation
+
+In a 2304×1440, 59.94 Hz run using 6.12.69, Wi-Fi with AWDL disabled
+and a 60 Mbit/s HEVC target, two 8 s forced-refresh windows per mode
+gave these pooled results. Each window started two seconds after capture
+began. The Mac client required VideoToolbox hardware decoding.
+
+| ISP mode | Decoded | First / final send p50, ms | Decode callback p50 / p95, ms |
+|---|---:|---:|---:|
+| Completed buffer (14) | 960 | 25.10 / 30.08 | 33.58 / 36.82 |
+| Physical overlap (23) | 960 | 10.55 / 17.73 | 21.08 / 24.97 |
+
+The first batch preceded frame end for 944 of 960 pictures in mode 23.
+A separate 25 s window delivered all 1,499 frames at 59.944 FPS, with
+a median of 21.15 ms. At the first slice IRQ the median source line was
+774 and the median consumer line was 735. This samples one point per
+picture. The test cannot establish pixel equivalence on arbitrary live
+input or long-term stability. One mode 23 callback took 89.87 ms, of
+which 70.15 ms elapsed between the final send and client submission.
+
+The first ring trial exposed a persistent late-frame flag. The ordinary
+MPP reset did not clear it. The final build uses the dedicated disconnected
+DVBM clear above and retains status checks. The final test did not inject
+a new fault to validate recovery from arbitrary errors.
+
+### Offline layout check
+
+The original archive contains isolated snapshots without ENC_ID readback
+or VSP positions. To check the bitfield layout independently, compile
+ids-layout.c on Linux ARM64 using [the pinned MPP tree](https://github.com/rockchip-linux/mpp/blob/9b56348cc61393c84662e6d6dd78feae67773a36/mpp/hal/rkenc/common/vepu511_common.h).
+
+~~~sh
+lab=$PWD
+cd "$MPP_SRC"
+mapfile -t dirs < <(find . -name '*.h' -printf '-I%h\n' | sort -u)
+gcc -O2 -Wall -Wextra -std=gnu11 "${dirs[@]}" "$lab/ids-layout.c" -o /tmp/ids-layout
+/tmp/ids-layout
+~~~
+
+The layout check covers 256 frame IDs, two source IDs and 64 configurations.
+It does not establish how the silicon uses them.

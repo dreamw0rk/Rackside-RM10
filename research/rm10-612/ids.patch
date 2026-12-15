@@ -1,0 +1,324 @@
+--- a/include/soc/rockchip/rm10-gate.h
++++ b/include/soc/rockchip/rm10-gate.h
+@@ -36,0 +37,19 @@
++/* Launch readback and signal samples. No DMA addresses. */
++struct rm10_ids {
++	__u32 armed, isp, slot, ctrl, wanted, actual, cfg, wm;
++	__u32 final_id, final_cfg, final_wm;
++};
++struct rm10_progress {
++	struct rm10_meter meter;
++	__u32 vsp0, vsp1, vsp2, entropy;
++};
++#define RM10_PROGRESS _IOR('D', 0x7b, struct rm10_progress)
++#define RM10_IDS _IOR('D', 0x7a, struct rm10_ids)
++struct rm10_live {
++	__u64 sof, fe;
++	__u32 seq, frame, launch, cfg, actual, final, irq_ctrl;
++	__u32 slot;
++	__u64 slice;
++	__u32 mid_isp, mid_src;
++};
++#define RM10_LIVE _IOR('D', 0x7c, struct rm10_live)
+@@ -38,0 +58,4 @@
++void rm10_isp_edge(struct dma_buf *source, u32 seq, bool end);
++void rm10_mid(u32 token, void __iomem *base);
++bool rm10_keep_ids(u32 token);
++bool rm10_arm_ids(u32 token, void __iomem *base, u32 y);
+--- a/drivers/video/rockchip/dvbm/rm10-gate.inc
++++ b/drivers/video/rockchip/dvbm/rm10-gate.inc
+@@ -41,0 +42,3 @@
++#include <linux/iopoll.h>
++#define V511_ENC_CLR  0x14
++#define V511_INT_CLR  0x28
+@@ -56,0 +60,3 @@
++	struct rm10_ids ids;
++	struct rm10_live live;
++	bool last;
+@@ -61,0 +68,5 @@
++static struct {
++	struct dma_buf *cookie; /* identity only, never dereferenced */
++	u32 seq;
++	u64 sof;
++} producer;
+@@ -62,0 +74,30 @@
++void rm10_isp_edge(struct dma_buf *source, u32 seq, bool end)
++{
++	unsigned long flags;
++	u64 now = ktime_get_ns();
++
++	spin_lock_irqsave(&rm10_lock, flags);
++	if (!end) {
++		producer.cookie = source;
++		producer.seq = seq;
++		producer.sof = now;
++	} else if (source && source == online.buf && online.live.seq == seq &&
++		   online.live.sof && !online.live.fe) {
++		online.live.fe = now;
++	}
++	spin_unlock_irqrestore(&rm10_lock, flags);
++}
++EXPORT_SYMBOL_GPL(rm10_isp_edge);
++
++bool rm10_keep_ids(u32 token)
++{
++	unsigned long flags;
++	bool keep;
++
++	spin_lock_irqsave(&rm10_lock, flags);
++	keep = token == online.generation && online.buf && online.variant == 69;
++	spin_unlock_irqrestore(&rm10_lock, flags);
++	return keep;
++}
++EXPORT_SYMBOL_GPL(rm10_keep_ids);
++
+@@ -108,0 +150,3 @@
++	struct rm10_progress p = {};
++	struct rm10_ids ids = {};
++	struct rm10_live live = {};
+@@ -119 +163,4 @@
+-		if (variant > 3)
++		/* Channel 1 requires register base selection. Block the
++		 * faulting ISP address path and all untested channels. */
++		if (variant > 70 || (variant >= 8 && variant <= 19) ||
++		    (variant >= 28 && variant <= 67))
+@@ -158,0 +206,4 @@
++		if (online.variant >= 4 && q.path != RM10_OBSERVE) {
++			ret = -EINVAL;
++			goto unlock;
++		}
+@@ -170,0 +222,8 @@
++		if (online.variant >= 69 && (q.index > 1 || !producer.sof ||
++		    buf != producer.cookie)) {
++			ret = -ESTALE;
++			goto unlock;
++		}
++		online.last = q.index == 1;
++		online.live = (struct rm10_live){};
++		online.ids = (struct rm10_ids){};
+@@ -182,0 +242,19 @@
++	} else if (cmd == RM10_PROGRESS) {
++		void __iomem *base = online.regs;
++
++		if (online.path != RM10_OBSERVE || online.variant < 4) {
++			ret = -EINVAL;
++			goto unlock;
++		}
++		sample_locked();
++		p.meter = online.meter;
++		if (base) {
++			p.vsp0 = readl(base + 0x5000);
++			p.vsp1 = readl(base + 0x5004);
++			p.vsp2 = readl(base + 0x5008);
++			p.entropy = readl(base + 0x5028);
++		}
++	} else if (cmd == RM10_LIVE) {
++		live = online.live;
++	} else if (cmd == RM10_IDS) {
++		ids = online.ids;
+@@ -208,0 +287,6 @@
++	if (!ret && cmd == RM10_PROGRESS && copy_to_user(arg, &p, sizeof(p)))
++		return -EFAULT;
++	if (!ret && cmd == RM10_LIVE && copy_to_user(arg, &live, sizeof(live)))
++		return -EFAULT;
++	if (!ret && cmd == RM10_IDS && copy_to_user(arg, &ids, sizeof(ids)))
++		return -EFAULT;
+@@ -241,0 +326,136 @@
++/* Connect the physical producer before starting the hardware job
++ * and never supply lines or ACK from software. The
++ * wait selects a reproducible test phase before starting the encoder.
++ */
++bool rm10_arm_ids(u32 token, void __iomem *base, u32 y)
++{
++	unsigned long flags;
++	u32 v, cfg, first, value, index, slot, source;
++	struct rm10_ids ids = {};
++	bool live, ready = false, continuous, attached;
++	int ret;
++
++	spin_lock_irqsave(&rm10_lock, flags);
++	if (!online.buf || token != online.generation || online.regs)
++		goto out;
++	if (online.path != RM10_OBSERVE || online.variant < 4) {
++		ready = true;
++		goto out;
++	}
++	live = online.variant >= 69;
++	continuous = online.variant == 69;
++	v = live ? 23 : online.variant - 4;
++	cfg = BIT(4) | BIT(0) | ((v & BIT(4)) ? BIT(1) : 0);
++	/* A late submission must not leave a skipped producer in the
++	 * hardware FIFO. Reattach before a fresh SOF if we missed the
++	 * admission window. Never post a synthetic line or frame ID. */
++	attached = continuous && readl(base + V511_DVBM) == 0x33;
++	if (attached) {
++		value = readl(base + V511_ISP);
++		if ((value & BIT(27)) && (value & 0x3fff) > 512 &&
++		    (value & 0x3fff) <= 1440)
++			attached = false;
++	}
++	if (!attached) {
++		/* The encoder's normal safe clear leaves DVBM FIFO state
++		 * intact. Clear this block only between jobs, disconnected
++		 * and before any DMA start. Keep continuous jobs untouched. */
++		writel(0, base + V511_DVBM);
++		writel(BIT(2), base + V511_ENC_CLR);
++		readl(base + V511_ENC_CLR);
++		udelay(5);
++		writel(0, base + V511_ENC_CLR);
++		writel(BIT(15), base + V511_INT_CLR);
++		readl(base + V511_ST);
++	}
++	writel(0, base + V511_WM);
++	writel(0, base + V511_ENC_ID);
++	writel(y + V511_Y, base + V511_WINDOW);
++	writel(y + V511_NV12, base + V511_WINDOW + 4);
++	writel(y, base + V511_WINDOW + 8);
++	writel(y + V511_Y, base + V511_WINDOW + 12);
++	writel(cfg | ((v & (BIT(5) | BIT(6))) ? 0 : BIT(5)), base + V511_DVBM);
++	first = readl(base + V511_ISP);
++	spin_unlock_irqrestore(&rm10_lock, flags);
++
++	ret = readl_poll_timeout(base + V511_ISP, value,
++		(attached || ((first ^ value) & GENMASK(23, 16))) &&
++		(value & BIT(27)) &&
++		(value & 0x3fff) >= 16 && (value & 0x3fff) <= (continuous ? 512 : 88), 60, 41000);
++
++	spin_lock_irqsave(&rm10_lock, flags);
++	if (!online.buf || token != online.generation || online.regs) {
++		writel(0, base + V511_DVBM);
++		goto out;
++	}
++	ids.isp = readl(base + V511_ISP);
++	ids.ctrl = readl(base + V511_CTRL);
++	index = ids.ctrl & 3;
++	slot = readl(base + V511_BUFFER + index * 8);
++	ids.slot = slot;
++	/* Use the physical ISP frame counter for all slots. Even slot 3
++	 * must echo the full ID in raw bits 23:16 on this RM10. */
++	source = (slot >> 24) & 1;
++	if (!ret && (ids.isp & BIT(27)) && (ids.isp & 0x3fff) &&
++	    (ids.isp & 0x3fff) <= (continuous ? 544 : 112) &&
++	    !(slot & (BIT(14) | BIT(15))) &&
++	    (slot & BIT(30)) && !((slot ^ ids.isp) & GENMASK(23, 16))) {
++		ids.armed = 1;
++		/* Variant 68 observes the same phase with the consumer off. */
++		if (v == BIT(6))
++			goto capture;
++		ids.wanted = BIT(19) | BIT(18) | (((v >> 2) & 3) << 16) |
++			     ((v & BIT(1)) ? BIT(13) : 0) | (source << 12) |
++			     ((v & BIT(0)) ? BIT(8) : 0) | ((ids.isp >> 16) & 255);
++		writel(ids.wanted, base + V511_ENC_ID);
++		writel(cfg | BIT(5), base + V511_DVBM);
++	} else {
++		/* Invalid test phase. Allow only the complete private allocation. */
++		writel(0, base + V511_DVBM);
++	}
++capture:
++	ids.actual = readl(base + V511_ENC_ID);
++	ids.cfg = readl(base + V511_DVBM);
++	ids.wm = readl(base + V511_WM);
++	online.ids = ids;
++	ready = !live;
++	if (live && ids.armed && !ids.wm && ids.cfg == 0x33 &&
++	    ids.actual == ids.wanted && producer.cookie == online.buf &&
++	    ktime_get_ns() - producer.sof < 6500000ULL) {
++		online.live.sof = producer.sof;
++		online.live.seq = producer.seq;
++		online.live.frame = ids.wanted & 255;
++		online.live.launch = ids.isp & 0x3fff;
++		online.live.cfg = ids.cfg;
++		online.live.slot = index;
++		online.live.actual = ids.actual;
++		ready = true;
++	}
++	if (!ready) {
++		writel(0, base + V511_DVBM);
++		writel(0, base + V511_ENC_ID);
++		pr_warn_ratelimited("rm10-isp: no qualified source, skipping start\n");
++	}
++out:
++	spin_unlock_irqrestore(&rm10_lock, flags);
++	return ready;
++}
++EXPORT_SYMBOL_GPL(rm10_arm_ids);
++
++/* The slice IRQ only observes the two counters. No line is posted. */
++void rm10_mid(u32 token, void __iomem *base)
++{
++	unsigned long flags;
++	struct rm10_live *r = &online.live;
++
++	spin_lock_irqsave(&rm10_lock, flags);
++	if (online.generation == token && online.regs == base &&
++	    online.variant >= 69 && !r->slice) {
++		r->slice = ktime_get_ns();
++		r->mid_isp = readl(base + V511_ISP);
++		r->mid_src = readl(base + V511_BUFFER + r->slot * 8 + 4);
++	}
++	spin_unlock_irqrestore(&rm10_lock, flags);
++}
++EXPORT_SYMBOL_GPL(rm10_mid);
++
+@@ -268 +488 @@
+-	} else if (online.path == RM10_OBSERVE) {
++	} else if (online.path == RM10_OBSERVE && online.variant < 4) {
+@@ -302,0 +523,5 @@
++		if (online.path == RM10_OBSERVE && online.variant >= 4) {
++			online.ids.final_id = readl(base + V511_ENC_ID);
++			online.ids.final_cfg = readl(base + V511_DVBM);
++			online.ids.final_wm = readl(base + V511_WM);
++		}
+@@ -305,0 +531,4 @@
++		if (online.variant >= 69) {
++			online.live.final = online.meter.isp;
++			online.live.irq_ctrl = online.meter.ctrl;
++		}
+@@ -307 +536,3 @@
+-			writel(0, base + V511_DVBM);
++			if (online.variant != 69 || online.last || !(irq & 1) ||
++			    online.meter.errors)
++				writel(0, base + V511_DVBM);
+--- a/drivers/video/rockchip/mpp/mpp_rkvenc2.c
++++ b/drivers/video/rockchip/mpp/mpp_rkvenc2.c
+@@ -1639,0 +1640,3 @@
++
++	bool keep_ids = task->rm10_token && rm10_keep_ids(task->rm10_token);
++	bool safe_start = true;
+@@ -1675,0 +1679,2 @@
++			if (keep_ids && off == 0x60)
++				continue;
+@@ -1685,0 +1691,5 @@
++
++	/* May sleep. Do this before mpp_task_run_begin disables preemption. */
++	if (task->rm10_token)
++		safe_start = rm10_arm_ids(task->rm10_token, mpp->reg_base,
++			     ((u32 *)task->reg[RKVENC_CLASS_PIC].data)[4]);
+@@ -1723,0 +1734,7 @@
++	/* Withhold the start command on a stale or unverified live source.
++	 * The normal task timeout path owns cancellation and reset. */
++	if (!safe_start) {
++		mpp_task_run_end(mpp_task, timing_en);
++		mod_delayed_work(system_wq, &mpp_task->timeout_work, 1);
++		return 0;
++	}
+@@ -1883,0 +1901,7 @@
++	    (irq_status & INT_STA_SLC_DONE_STA)) {
++		struct rkvenc_task *mid = to_rkvenc_task(mpp->cur_task);
++
++		if (mid->rm10_token)
++			rm10_mid(mid->rm10_token, mpp->reg_base);
++	}
++	if (hw->vepu_type == RKVENC_VEPU_511 && mpp->cur_task &&
+--- a/drivers/media/platform/rockchip/isp/isp_dvbm.c
++++ b/drivers/media/platform/rockchip/isp/isp_dvbm.c
+@@ -10,0 +11 @@
++#include <soc/rockchip/rm10-gate.h>
+@@ -74,0 +76 @@
++	rm10_isp_edge(NULL, 0, false);
+@@ -90,0 +93,2 @@
++		rm10_isp_edge(dev->cap_dev.stream[RKISP_STREAM_MP].dummy_buf.dbuf,
++			      rm10_start, false);
+@@ -101,0 +106,2 @@
++		rm10_isp_edge(y == mp->dummy_buf.dma_addr ? mp->dummy_buf.dbuf : NULL,
++			      rm10_start, true);

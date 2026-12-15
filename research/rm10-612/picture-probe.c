@@ -8,7 +8,8 @@
 #define VE_LAB_STAGED 1
 #include "line-common.h"
 #include "inter-pair.h"
-#include "rm10-online.h"
+#include "rm10-ids.h"
+#include "isp-wrap.h"
 #include "line-native.h"
 #include <sys/stat.h>
 #include <signal.h>
@@ -100,6 +101,7 @@ static void publish(unsigned seq,int64_t sof,int64_t end,const uint8_t *p,int n,
     if (wire>=0) printf("u %u %" PRId64 " %" PRId64 " %" PRId64 " %d %d\n",
                         seq,end,packed,ns(),n,key);
 }
+#include "isp-live.h"
 struct pair_job {
     Encoder *lo;
     pthread_t tid;
@@ -162,6 +164,7 @@ int main(int argc,char **argv) {
     int refresh=argc==5 && !strcmp(argv[4],"refresh");
     CHECK(argc==4 || refresh);
     profile=number(argv[1]);
+    if (profile==23) return isp_live(number(argv[2]),argv[3],refresh);
     CHECK(profile<=DMA_BANDS);
     int wm=profile==WATERMARK,direct=profile==DMA_BANDS;
     int native=profile>=HW_PART;

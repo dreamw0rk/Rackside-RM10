@@ -34,11 +34,11 @@ def reader():
 
 
 def run(mode, count, refresh=False, oracle=False):
-    check(mode in range(23) and 60 <= count <= 2000, "Test configuration")
+    check(mode in range(24) and 60 <= count <= 2000, "Test configuration")
     check(os.geteuid() == 0, "Need root for the capture controls")
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    check(not oracle or (mode == 22 and not refresh), "Invalid oracle")
+    check(not oracle or (mode in (22,23) and not refresh), "Invalid oracle")
     idle()
     native = mode >= 14
     check(not refresh or native, "Refresh requires native mode")
@@ -66,7 +66,7 @@ def run(mode, count, refresh=False, oracle=False):
         check=True,
         timeout=8 + count / 35,
     )
-    if mode >= 2 and mode not in (14, 19, 21):
+    if mode >= 2 and mode not in (14, 19, 21, 23):
         sp.run([PROBE, "crop"], **child, env={})
     if mode == 21:
         from online_lab import qualify
@@ -90,13 +90,21 @@ def run(mode, count, refresh=False, oracle=False):
                 )
                 if os.environ.get("RM10_LAB_SOURCE") == "isp":
                     from isp_lab import mainpath
-                    check(mode == 14, "ISP requires a completed DMA-BUF")
+                    check(mode in (14,23), "Unsupported ISP mode")
                     knobs = Path("/sys/module")
                     check((knobs / "video_rkcif/parameters/rm10_wire").read_text().strip() == "2"
                           and (knobs / "video_rkisp/parameters/rm10_packed").read_text().strip() == "N",
                           "Need the validated 8-bit UYVY input")
                     env["RM10_ISP_MAINPATH"] = mainpath()
-                if gated:
+                if mode == 23:
+                    check("RM10_ISP_MAINPATH" in env, "Physical ISP required")
+                    from ids_stats import audit
+                    proof = audit([ROOT / "negative.test", ROOT / "qualified.test"])
+                    check(proof["qualified"], "Missing phase-matched VEPU qualification")
+                    v = os.environ.get("RM10_LIVE_MODE", "69")
+                    check(v in ("69","70"), "Unqualified live setting")
+                    env["RM10_LIVE_MODE"] = v
+                if gated or mode == 23:
                     node = Path("/dev/rm10-dvbm")
                     check(stat.S_ISCHR(node.lstat().st_mode), "DVBM gate missing")
                     g = gate.enter_context(node.open("rb", buffering=0))

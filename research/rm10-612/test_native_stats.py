@@ -88,3 +88,36 @@ class DirectDmaTrace(TestCase):
     def test_no_continuous_path_without_proof(self):
         with self.assertRaises(ValueError):
             self.parse(self.trace, 21)
+
+
+class PhysicalIspTrace(TestCase):
+    def parse(self, frames, *, irq=140, src=772, read=735, held=0, tag=0):
+        rows = []
+        for i, frame in enumerate(frames, 1):
+            epoch = 100 * i
+            isp = (1 << 27) | (((frame + tag) & 255) << 16) | src
+            counters = (read << 16) | src
+            rows.extend([
+                f"w {i} {epoch+5} 0 {epoch+80} {held} 9 0 1",
+                f"h {i} {frame} 22 {0xd2100 | frame} 0 0 {i%4} {epoch+irq-100} {isp} {counters}",
+                f"t {i} {epoch} {epoch+5} {epoch+5} 0 {epoch+78}",
+            ])
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "physical.rows"
+            path.write_text("\n".join(rows + ["done"]))
+            return read_probe(path, 23, local=True)
+
+    def test_wrap(self):
+        self.assertEqual(len(self.parse([254, 255, 0, 1])[0]), 4)
+        with self.assertRaisesRegex(ValueError, "discontinuity"):
+            self.parse([254, 255, 1])
+
+    def test_no_software_gate(self):
+        with self.assertRaisesRegex(ValueError, "overlap"):
+            self.parse([1], held=1)
+
+    def test_midframe(self):
+        for params in (dict(irq=179), dict(tag=1), dict(read=801), dict(read=16383),
+                       dict(src=16383), dict(read=0)):
+            with self.subTest(params=params), self.assertRaises(ValueError):
+                self.parse([1], **params)

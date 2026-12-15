@@ -80,6 +80,18 @@ tar xzf "$tarball" -C linux --strip-components=1 "kernel-$id"
         after=$(cat "${isp[@]}" | sha256sum)
         test "${after%% *}" = a9396fee37feb9654b73dec7c1f16226505aed1dfa361ae28678c17cbc2f0aa4
     fi
+    if [[ ${RM10_LAB_IDS:-0} == 1 ]]; then
+        test "${RM10_LAB_ISP:-0}" = 1
+        ids=(include/soc/rockchip/rm10-gate.h
+             drivers/video/rockchip/dvbm/rm10-gate.inc
+             drivers/video/rockchip/mpp/mpp_rkvenc2.c
+             drivers/media/platform/rockchip/isp/isp_dvbm.c)
+        before=$(cat "${ids[@]}" | sha256sum)
+        test "${before%% *}" = 6188df465249d1bcd3cf3a41fd5fafd51898e02e71ac16dc61cfcbfcfbd682e9
+        git apply --unidiff-zero --whitespace=error --no-index "$lab/ids.patch"
+        after=$(cat "${ids[@]}" | sha256sum)
+        test "${after%% *}" = 255e9a0d2afcce21abcb86d4a08e7ef05652e407461d38615b127891f4ad687c
+    fi
     export ARCH=arm64 LOCALVERSION=-rm10-slice1
     make rv1126bp_gl_rm10_defconfig
     printf 'CONFIG_IKCONFIG=y\nCONFIG_IKCONFIG_PROC=y\n' > ../extra.config

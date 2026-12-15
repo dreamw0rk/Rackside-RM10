@@ -1,9 +1,9 @@
 """Replay the bounded 6.12 native picture trials. Input is numeric metadata only."""
 
+import argparse
 import bisect
 import json
 import re
-import sys
 from pathlib import Path
 
 from inter_stats import GATE, check_gate
@@ -12,10 +12,10 @@ from picture_stats import describe, numbers, offset, verify
 
 GATED = {15, 16, 17, 20}
 PAIR = GATED | {18, 22}
-MONITOR = {21, 22}
+MONITOR = {21, 22, 23}
 
 
-def read_probe(path, mode, hardware=None):
+def read_probe(path, mode, hardware=None, *, local=False, live=None):
     records = {"t": {}, "u": {}, "v": {}}
     lines = path.read_text().splitlines()
     verify(lines and lines.pop() == "done", "Incomplete capture")
@@ -26,7 +26,7 @@ def read_probe(path, mode, hardware=None):
             verify(f[0] == "proof" and len(f) == 17 and f[1] == "2", "Missing proof")
             verify(f[3:7] == ["1", "1", "1", "0"] and f[-1] == "1" and
                    int(f[7]) + hold * 1000000 <= int(f[8]) < int(f[9]), "Unsafe gate")
-    w = {}
+    w, isp = {}, {}
     if mode in PAIR:
         verify(lines and lines.pop(0) == "crop 448 5 OK", "DMA crop test")
     refresh = lines[0:1] == ["refresh 704 18"]
@@ -35,6 +35,13 @@ def read_probe(path, mode, hardware=None):
     for line in lines:
         name, *fields = line.split()
         seq, *data = map(int, fields)
+        if name == "h":
+            verify(mode == 23 and seq not in isp and len(data) in (5, 9), "Unknown ISP job")
+            frame, line, actual, final, ctrl = data[:5]
+            verify(0 <= frame < 256 and 0 < line <= 544 and
+                   (actual & 0xffefff) == (0xd2100 | frame), "ISP channel mismatch")
+            isp[seq] = data
+            continue
         if name == "w":
             verify(len(data) == 7 and seq not in w, "Meter record")
             w[seq] = data
@@ -44,11 +51,18 @@ def read_probe(path, mode, hardware=None):
         table[seq] = data
     t, u, v = records.values()
     verify(t and sorted(t) == list(t) and set(u) <= set(t), "Frame IDs")
-    verify(list(u) in (list(t), list(t)[:-1]), "Missing interior access unit")
+    if local:
+        verify(mode == 23 and not u, "Unexpected local transport")
+    else:
+        verify(list(u) in (list(t), list(t)[:-1]), "Missing interior access unit")
+    verify(set(isp) == (set(t) if mode == 23 else set()), "Missing ISP launch")
     verify(set(w) == (set(t) if mode in MONITOR else set()), "Missing hardware timing")
+    if live is not None:
+        live.update(isp)
     if hardware is not None:
         hardware.update(w)
     verify(set(v) == (set(t) if mode in PAIR else set()), "Missing validation")
+    previous = None
     for i, (sof, dq, start, top, fence) in t.items():
         verify(0 < sof <= dq <= start, "Capture timeline")
         verify((fence > sof if mode in GATED | MONITOR else not fence), "Unexpected FE")
@@ -56,7 +70,24 @@ def read_probe(path, mode, hardware=None):
             hw, release, finished, held, irq, errors, starts = w[i]
             verify(start <= hw < finished and starts == 1 and irq & 1 and not errors,
                    "Invalid hardware timing")
-            if mode == 22:
+            if mode == 23:
+                if len(isp[i]) == 9:
+                    slot, mid, source, progress = isp[i][5:]
+                    frame = isp[i][0]
+                    if previous is not None:
+                        prev, fid = previous
+                        verify((frame - fid) % 256 == (i - prev) % 256, "ISP frame discontinuity")
+                    previous = i, frame
+                    verify(slot in range(4) and hw < mid < fence and mid <= finished,
+                           "Invalid mid-frame IRQ")
+                    verify(source & (1 << 27) and ((source >> 16) & 255) == frame,
+                           "Stale slice frame")
+                    # Both line positions are read in a single register transaction.
+                    producer, consumer = progress & 16383, (progress >> 16) & 16383
+                    verify(0 < consumer <= producer <= 1440, "Invalid line progress")
+                verify(not held and not release and start == hw < fence and
+                       (i not in u or finished <= u[i][0]), "Invalid physical overlap")
+            elif mode == 22:
                 verify(not held and not release and finished <= top, "Invalid DMA band")
             else:
                 verify(hw <= release < finished and finished >= fence, "Early full read")
@@ -72,7 +103,7 @@ def read_probe(path, mode, hardware=None):
             valid = prefix = 0
         if i in u:
             end, packed, wrote, size, key = u[i]
-            verify(max(start, top, fence) <= end <= packed <= wrote, "HEVC timeline")
+            verify(max(start, top, 0 if mode == 23 else fence) <= end <= packed <= wrote, "HEVC timeline")
             verify(valid <= packed and size > prefix >= 0, "Publication order")
             verify(key in (0, 1) and not (prefix and key), "Invalid IDR")
     return t, u, v, refresh
@@ -90,10 +121,10 @@ def udp_times(sent, tails):
     return final
 
 
-def analyze(root, label, pooled=None):
-    mode = int(re.fullmatch(r"[a-z]+(1[4-9]|2[0-2])", label)[1])
-    hardware = {}
-    t, u, v, refresh = read_probe(root / (label + ".rows"), mode, hardware)
+def analyze(root, label, pooled=None, *, duration=8):
+    mode = int(re.fullmatch(r"[a-z]+(1[4-9]|2[0-3])", label)[1])
+    hardware, live = {}, {}
+    t, u, v, refresh = read_probe(root / (label + ".rows"), mode, hardware, live=live)
     sent = list(numbers(root / (label + ".socket"), 5))
     tails = list(numbers(root / (label + ".tail"), 5))
     final = udp_times(sent, tails)
@@ -111,9 +142,9 @@ def analyze(root, label, pooled=None):
             verify(v[frames[stamp]][3] > 0, "Unverified prefix")
     verify(all(c[0] in ids and c[1] <= c[2] <= c[3] for c in client), "Decode order")
     verify(len(set(c[0] for c in client)) == len(client), "Duplicate decode")
-    # Exactly 8 s from capture, independent of client and network behavior.
+    # Fixed window from capture, independent of client and network behavior.
     lo = min(frames) + 2_000_000
-    duration = 8
+    verify(isinstance(duration, int) and duration > 0, "Bad window")
     hi = lo + duration * 1_000_000
     verify(max(frames) >= hi, "Short trial")
     keep = [i for s, i in frames.items() if lo <= s < hi]
@@ -137,6 +168,27 @@ def analyze(root, label, pooled=None):
     before = [s for s in batches if s[3]]
     sizes = [u[frames[s[1]]][3] for s in batches]
     group = ("refresh" if refresh else "hdmi") + str(mode)
+    physical = {}
+    if mode == 23 and any(len(row) == 9 for row in live.values()):
+        verify(all(len(row) == 9 for row in live.values()), "Mixed ISP telemetry")
+        worst = mac.index(max(mac))
+        fid, submitted, start, done, _, _ = decoded[worst]
+        physical = dict(
+            # Only the endpoints of this interval are observable. It
+            # includes both the network and any client scheduling delay.
+            worst_frame=dict(
+                frame=fid, mac_ms=round(mac[worst] / 1000, 3),
+                last_udp_ms=round(final[fid] / 1000, 3),
+                after_send_to_submit_ms=round((mac[worst] - (done - submitted) - final[fid]) / 1000, 3),
+                prepare_ms=round((start - submitted) / 1000, 3),
+                decode_ms=round((done - start) / 1000, 3)),
+            slots=[sum(live[i][5] == s for i in keep) for s in range(4)],
+            max_launch=max(live[i][1] for i in keep),
+            producer_line=median(live[i][8] & 16383 for i in keep),
+            consumer_line=median((live[i][8] >> 16) & 16383 for i in keep),
+            slice_lead=describe((t[i][4] - live[i][6]) / 1000 for i in keep),
+            udp_before_fe=sum(s[1] + s[2] < t[frames[s[1]]][4] // 1000 for s in batches),
+        )
     if pooled is not None:
         bank = pooled.setdefault(group, {})
         samples = dict(
@@ -145,7 +197,7 @@ def analyze(root, label, pooled=None):
             udp=[final[s[0]] for s in batches],
             result=[(u[i][0] - t[i][0]) / 1000 for i in allowed],
             lead=[(s[4] - s[2]) / 1000 for s in gated],
-            margin=[(s[4] - s[3]) / 1000 for s in gated],
+            margin=[(s[4] - s[3]) / 1000 for s in gated if s[3]],
             copy=[v[i][0] / 1000 for i in keep if i in v],
             check=[v[i][1] / 1000 for i in keep if i in v],
             rtt=rtt,
@@ -153,7 +205,7 @@ def analyze(root, label, pooled=None):
         for name, values in samples.items():
             bank.setdefault(name, []).extend(values)
     return dict(
-        mode=mode, refresh=refresh, total=len(t), all_decoded=len(client),
+        mode=mode, refresh=refresh, total=len(t), all_decoded=len(client), **physical,
         group=group,
         captures=len(keep), sent=len(batches), decoded=len(decoded),
         sequence_gaps=keep[-1] - keep[0] + 1 - len(keep),
@@ -165,10 +217,10 @@ def analyze(root, label, pooled=None):
         hw_finished_early=sum(x > 0 for x in hw_margin),
         started_early=sum(s[2] < s[4] for s in gated),
         finished_early=sum(0 < s[3] < s[4] for s in gated),
-        dq=describe((t[i][1] - t[i][0]) / 1000 for i in keep),
+        dq=None if mode == 23 else describe((t[i][1] - t[i][0]) / 1000 for i in keep),
         fe=describe((s[4] - s[0]) / 1000 for s in gated),
         lead=describe((s[4] - s[2]) / 1000 for s in gated),
-        upper_margin=describe((s[4] - s[3]) / 1000 for s in gated),
+        upper_margin=describe((s[4] - s[3]) / 1000 for s in gated if s[3]),
         copy=describe(v[i][0] / 1000 for i in keep if i in v),
         check=describe(v[i][1] / 1000 for i in keep if i in v),
         result=describe((u[i][0] - t[i][0]) / 1000 for i in allowed),
@@ -202,10 +254,10 @@ def packet_cost(root):
     return results
 
 
-def evaluate(root, labels):
+def evaluate(root, labels, *, duration=8):
     verify(labels and len(set(labels)) == len(labels), "Need unique session labels")
     pooled = {}
-    runs = {s: analyze(root, s, pooled) for s in labels}
+    runs = {s: analyze(root, s, pooled, duration=duration) for s in labels}
     journal = root / "journal.log"
     if journal.exists():
         gates = re.findall(GATE, journal.read_text())
@@ -238,4 +290,9 @@ def evaluate(root, labels):
 
 
 if __name__ == "__main__":
-    print(json.dumps(evaluate(Path(sys.argv[1]), sys.argv[2:]), indent=2))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path)
+    parser.add_argument("labels", nargs="+")
+    parser.add_argument("--seconds", type=int, default=8, help="Capture window after warmup")
+    args = parser.parse_args()
+    print(json.dumps(evaluate(args.root, args.labels, duration=args.seconds), indent=2))
