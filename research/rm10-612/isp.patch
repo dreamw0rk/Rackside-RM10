@@ -1,0 +1,338 @@
+--- a/arch/arm64/boot/dts/rockchip/rv1126bp-gl-rm10.dts
++++ b/arch/arm64/boot/dts/rockchip/rv1126bp-gl-rm10.dts
+@@ -613,6 +613,5 @@
+-/* HDMI uses the CIF stream directly. Do not enumerate the unrelated ISP
+- * graph on this experimental kernel (rkisp_runtime_resume at udev probe). */
+-&rkcif_mipi_lvds_sditf { status = "disabled"; };
+-&rkisp { status = "disabled"; };
+-&rkisp_mmu { status = "disabled"; };
+-&rkisp_vir0 { status = "disabled"; };
++/* One HDMI input, one physical ISP and no downstream VPSS. */
++&rkcif_mipi_lvds_sditf { status = "okay"; };
++&rkisp { status = "okay"; };
++&rkisp_mmu { status = "okay"; };
++&rkisp_vir0 { status = "okay"; };
+--- a/drivers/media/platform/rockchip/isp/common.c
++++ b/drivers/media/platform/rockchip/isp/common.c
+@@ -392,0 +393 @@
++	put_device(&pdev->dev);
+@@ -403,3 +404,2 @@
+-	isp->dev_id = hw->dev_num;
+-	hw->isp[hw->dev_num] = isp;
+-	hw->dev_num++;
++	/* RM10 single ISP. Publish only after allocating both register shadows. */
++	isp->dev_id = 0;
+--- a/drivers/media/platform/rockchip/isp/dev.c
++++ b/drivers/media/platform/rockchip/isp/dev.c
+@@ -942,0 +943,14 @@
++/* Called before devres frees the shadow registers, including probe failure. */
++static void rm10_isp_detach(void *data)
++{
++	struct rkisp_device *isp = data;
++	struct rkisp_hw_dev *hw = isp->hw_dev;
++
++	mutex_lock(&hw->dev_lock);
++	if (hw->isp[0] == isp) {
++		hw->dev_num = 0;
++		hw->isp[0] = NULL;
++	}
++	mutex_unlock(&hw->dev_lock);
++}
++
+@@ -980,0 +995,12 @@
++	mutex_lock(&isp_dev->hw_dev->dev_lock);
++	if (isp_dev->hw_dev->dev_num || isp_dev->hw_dev->isp[0]) {
++		mutex_unlock(&isp_dev->hw_dev->dev_lock);
++		return -EBUSY;
++	}
++	isp_dev->hw_dev->isp[0] = isp_dev;
++	isp_dev->hw_dev->dev_num = 1;
++	mutex_unlock(&isp_dev->hw_dev->dev_lock);
++	ret = devm_add_action_or_reset(dev, rm10_isp_detach, isp_dev);
++	if (ret)
++		return ret;
++
+@@ -1057,0 +1084 @@
++	pm_runtime_disable(dev);
+@@ -1069 +1096 @@
+-	isp_dev->hw_dev->isp[isp_dev->dev_id] = NULL;
++	rm10_isp_detach(isp_dev);
+--- a/drivers/media/platform/rockchip/isp/isp_dvbm.c
++++ b/drivers/media/platform/rockchip/isp/isp_dvbm.c
+@@ -12,0 +13,9 @@
++/* IRQ telemetry only. Never feed a line count or a frame ID to VEPU. */
++static unsigned int rm10_start, rm10_end, rm10_route, rm10_y_match;
++static unsigned int rm10_enc_id;
++module_param(rm10_enc_id, uint, 0444);
++module_param(rm10_start, uint, 0444);
++module_param(rm10_end, uint, 0444);
++module_param(rm10_route, uint, 0444);
++module_param(rm10_y_match, uint, 0444);
++
+@@ -15,3 +24,2 @@
+-	struct device_node *np = dev->dev->of_node;
+-	struct device_node *np_dvbm = of_parse_phandle(np, "dvbm", 0);
+-	int ret = -EINVAL;
++	struct device_node *np = of_parse_phandle(dev->dev->of_node, "dvbm", 0);
++	struct platform_device *pdev = NULL;
+@@ -19,12 +27,8 @@
+-	g_dvbm = NULL;
+-
+-	if (!np_dvbm || !of_device_is_available(np_dvbm)) {
+-		dev_warn(dev->dev, "failed to get dvbm node\n");
+-	} else {
+-		struct platform_device *p_dvbm = of_find_device_by_node(np_dvbm);
+-
+-		g_dvbm = rk_dvbm_get_port(p_dvbm, DVBM_ISP_PORT);
+-		of_node_put(np_dvbm);
+-	}
+-
+-	return ret;
++	if (np && of_device_is_available(np))
++		pdev = of_find_device_by_node(np);
++	of_node_put(np);
++	if (!pdev)
++		return -ENODEV;
++	g_dvbm = rk_dvbm_get_port(pdev, DVBM_ISP_PORT);
++	put_device(&pdev->dev);
++	return g_dvbm ? 0 : -EPROBE_DEFER;
+@@ -37 +41 @@
+-	struct dvbm_isp_cfg_t dvbm_cfg;
++	struct dvbm_isp_cfg_t dvbm_cfg = {};
+@@ -40,2 +44,4 @@
+-	if (!g_dvbm)
+-		return -EINVAL;
++	if (!g_dvbm && rkisp_dvbm_get(dev))
++		return -ENODEV;
++	if (!buf->dbuf || buf->size < 2304U * 1440 * 3 / 2)
++		return -EMSGSIZE;
+@@ -58,3 +64,3 @@
+-	rk_dvbm_ctrl(g_dvbm, DVBM_ISP_SET_CFG, &dvbm_cfg);
+-	rk_dvbm_link(g_dvbm, dev->dev_id);
+-	return 0;
++	if (rk_dvbm_ctrl(g_dvbm, DVBM_ISP_SET_CFG, &dvbm_cfg))
++		return -EINVAL;
++	return rk_dvbm_link(g_dvbm, dev->dev_id);
+@@ -83,0 +90 @@
++		WRITE_ONCE(rm10_start, rm10_start + 1);
+@@ -86 +93,10 @@
+-	case CIF_MI_MP_FRAME:
++	case CIF_MI_MP_FRAME: {
++		struct rkisp_stream *mp = &dev->cap_dev.stream[RKISP_STREAM_MP];
++		u32 y = rkisp_read(dev, mp->config->mi.y_base_ad_shd, true);
++
++		WRITE_ONCE(rm10_route, rkisp_read(dev, CTRL_SWS_CFG, true));
++		WRITE_ONCE(rm10_enc_id,
++			   ISP33_ISP2ENC_FRM_CNT(rkisp_read(dev, ISP3X_ISP_DEBUG1, true)));
++		if (mp->dummy_buf.mem_priv && y == mp->dummy_buf.dma_addr)
++			WRITE_ONCE(rm10_y_match, rm10_y_match + 1);
++		WRITE_ONCE(rm10_end, rm10_end + 1);
+@@ -88,0 +105 @@
++	}
+--- a/drivers/media/platform/rockchip/isp/capture_v35.c
++++ b/drivers/media/platform/rockchip/isp/capture_v35.c
+@@ -734 +734,3 @@
+-	if (stream->next_buf) {
++	/* V4L2 queued buffers are not the buffer exported to DVBM. */
++	if (stream->next_buf && !(stream->id == RKISP_STREAM_MP &&
++				 dev->cap_dev.wrap_line && dummy_buf->mem_priv)) {
+@@ -1391,0 +1394,7 @@
++	/* Only allow a full NV12 frame. Never wrap onto unread rows. */
++	if (dev->cap_dev.wrap_width != 2304 || dev->cap_dev.wrap_line != 1440 ||
++	    stream->out_fmt.width != 2304 || stream->out_fmt.height != 1440 ||
++	    stream->out_fmt.plane_fmt[0].bytesperline != 2304 ||
++	    stream->out_fmt.pixelformat != V4L2_PIX_FMT_NV12)
++		return -EINVAL;
++
+--- a/drivers/video/rockchip/dvbm/rockchip_dvbm.c
++++ b/drivers/video/rockchip/dvbm/rockchip_dvbm.c
+@@ -96 +96 @@
+-		dvbm_err("vepu callback is null\n");
++		pr_info_once("RM10: no software VEPU callback registered\n");
+@@ -142 +142,2 @@
+-	WARN_ON(!ctx);
++	if (!ctx)
++		return NULL;
+--- a/drivers/video/rockchip/dvbm/rm10-gate.inc
++++ b/drivers/video/rockchip/dvbm/rm10-gate.inc
+@@ -269,2 +269,20 @@
+-		/* Listen on the ISP input. Keep VINF_REQ_EN clear. */
+-		writel(BIT(4) | BIT(0), base + V511_DVBM);
++		/* Always use the physical input, never the software watermark.
++		 * 0 listens, 1 connects both ends, 2/3 request frame info
++		 * with either source selector. Only the validated job IOVA
++		 * may be used for the two linear NV12 windows.
++		 */
++		u32 cfg = BIT(4) | BIT(0);
++
++		writel(0, base + V511_WM);
++		if (online.variant) {
++			writel(y + V511_Y, base + V511_WINDOW);
++			writel(y + V511_NV12, base + V511_WINDOW + 4);
++			writel(y, base + V511_WINDOW + 8);
++			writel(y + V511_Y, base + V511_WINDOW + 12);
++			cfg |= BIT(5);
++		}
++		if (online.variant >= 2)
++			writel(BIT(19) | BIT(18), base + V511_ENC_ID);
++		if (online.variant == 3)
++			cfg |= BIT(1);
++		writel(cfg, base + V511_DVBM);
+@@ -290,0 +309 @@
++			writel(0, base + V511_ENC_ID);
+--- a/drivers/media/platform/rockchip/cif/capture.c
++++ b/drivers/media/platform/rockchip/cif/capture.c
+@@ -5748,0 +5749,14 @@
++	/* Two samples per pixel on the ISP 8-bit acquisition port.
++	 * Preserve CSI-2 DT=YUV422. Byte parsing is limited to online,
++	 * single-channel, non-HDR capture without any CIF DDR writes.
++	 */
++	if (mode == RKCIF_STREAM_MODE_TOISP && priv && priv->rm10_wire >= 2) {
++		if (stream->dma_en || stream->id || channel->crop_st_x || channel->crop_st_y ||
++		    channel->width != 2304 || channel->height != 1440 ||
++		    channel->data_type != 0x1e || dev->hdr.hdr_mode != NO_HDR ||
++		    stream->cif_fmt_in->mbus_code != MEDIA_BUS_FMT_UYVY8_2X8)
++			return -EINVAL;
++		if (priv->rm10_wire == 2)
++			channel->width *= 2;
++		channel->csi_fmt_val = CSI_WRDDR_TYPE_RAW8;
++	}
+@@ -5885,2 +5899,6 @@
+-	val |= rkcif_csi_get_output_type_mask_rk3576(stream);
+-	val |= stream->cif_fmt_in->csi_yuv_order >> 4;
++	if (mode == RKCIF_STREAM_MODE_TOISP && priv && priv->rm10_wire >= 2) {
++		val |= CSI_WRDDR_TYPE_RAW_COMPACT << 3;
++	} else {
++		val |= rkcif_csi_get_output_type_mask_rk3576(stream);
++		val |= stream->cif_fmt_in->csi_yuv_order >> 4;
++	}
+@@ -6019 +6037,7 @@
+-	rkcif_csi_channel_init(stream, channel);
++	/* An SDITF-only stream need never have had a video-node S_FMT. */
++	if (!stream->cif_fmt_out || !stream->cif_fmt_in ||
++	    !stream->pixm.width || !stream->pixm.height)
++		return -EINVAL;
++	ret = rkcif_csi_channel_init(stream, channel);
++	if (ret)
++		return ret;
+@@ -6061,2 +6085,6 @@
+-					else
+-						rkcif_csi_channel_set_rv1126b(stream, channel, mbus_type, mode, 0);
++					else {
++						ret = rkcif_csi_channel_set_rv1126b(stream, channel,
++										   mbus_type, mode, 0);
++						if (ret)
++							return ret;
++					}
+@@ -14316,0 +14345,3 @@
++	case MEDIA_BUS_FMT_UYVY8_2X8:
++		pixelformat = V4L2_PIX_FMT_UYVY;
++		break;
+--- a/drivers/media/platform/rockchip/cif/subdev-itf.c
++++ b/drivers/media/platform/rockchip/cif/subdev-itf.c
+@@ -178 +178 @@
+-	struct v4l2_pix_format_mplane pixm;
++	struct v4l2_pix_format_mplane pixm = {};
+@@ -241,0 +242,2 @@
++		if (!out_fmt)
++			return -EINVAL;
+@@ -265 +267,3 @@
+-			rkcif_set_fmt(&cif_dev->stream[i], &pixm, false);
++			ret = rkcif_set_fmt(&cif_dev->stream[i], &pixm, false);
++			if (ret)
++				return ret;
+@@ -759,0 +764,6 @@
++/* 0 = stock pixels, 1 = byte count at TOISP only,
++ * 2 = parse bytes and preserve YUV422 DT, 3 = parse bytes with YUV size.
++ */
++static unsigned int rm10_wire;
++module_param(rm10_wire, uint, 0600);
++
+@@ -855,0 +866,4 @@
++		if (priv->rm10_wire) {
++			width *= 2;
++			offset_x *= 2;
++		}
+@@ -1152 +1166 @@
+-	struct v4l2_subdev_format fmt;
++	struct v4l2_subdev_format fmt = {};
+@@ -1156,2 +1170,15 @@
+-
+-	sditf_get_set_fmt(&priv->sd, NULL, &fmt);
++	int ret;
++
++	ret = sditf_get_set_fmt(&priv->sd, NULL, &fmt);
++	if (ret)
++		return ret;
++	priv->rm10_wire = READ_ONCE(rm10_wire);
++	if (priv->rm10_wire &&
++	    (priv->rm10_wire > 3 || cif_dev->chip_id != CHIP_RV1126B_CIF ||
++	     priv->toisp_inf.link_mode != TOISP0 || priv->hdr_cfg.hdr_mode != NO_HDR ||
++	     priv->mode.rdbk_mode != RKISP_VICAP_ONLINE ||
++	     fmt.format.code != MEDIA_BUS_FMT_UYVY8_2X8 ||
++	     priv->cap_info.width != 2304 || priv->cap_info.height != 1440 ||
++	     priv->cap_info.offset_x || priv->cap_info.offset_y ||
++	     atomic_read(&cif_dev->pipe.stream_cnt)))
++		return -EINVAL;
+@@ -1174,2 +1201,10 @@
+-	for (i = 0; i < stream_cnt; i++)
+-		rkcif_do_start_stream(&cif_dev->stream[i], mode);
++	for (i = 0; i < stream_cnt; i++) {
++		ret = rkcif_do_start_stream(&cif_dev->stream[i], mode);
++		if (ret) {
++			while (i > 0)
++				rkcif_do_stop_stream(&cif_dev->stream[--i], mode);
++			if (priv->mode.rdbk_mode == RKISP_VICAP_ONLINE)
++				sditf_disable_immediately(priv);
++			return ret;
++		}
++	}
+--- a/drivers/media/platform/rockchip/cif/subdev-itf.h
++++ b/drivers/media/platform/rockchip/cif/subdev-itf.h
+@@ -96,0 +97 @@
++	u32 rm10_wire; /* latched at SDITF stream-on, never for CIF capture */
+--- a/drivers/media/platform/rockchip/isp/rkisp.c
++++ b/drivers/media/platform/rockchip/isp/rkisp.c
+@@ -89,0 +90,3 @@
++static bool rm10_packed;
++module_param(rm10_packed, bool, 0600);
++
+@@ -2102,0 +2106,4 @@
++		if (rm10_packed && dev->isp_ver == ISP_V35 &&
++		    dev->isp_inp == INP_CIF && in_crop->width == 2304 &&
++		    in_crop->height == 1440 && in_fmt->mbus_code == MEDIA_BUS_FMT_UYVY8_2X8)
++			acq_mult = 1;
+--- a/drivers/media/platform/rockchip/isp/capture.c
++++ b/drivers/media/platform/rockchip/isp/capture.c
+@@ -4,0 +5 @@
++#include <linux/dma-buf.h>
+@@ -1427,0 +1429,29 @@
++	case _IOR('R', 0xe6, __s32): {
++		/* Single-owner temporary RM10 image. Export the exact ISP
++		 * allocation for the encoder IOMMU, never an ISP IOVA.
++		 */
++		struct vb2_queue *q = stream->vnode.vdev.queue;
++		struct dma_buf *buf;
++		int fd;
++
++		if (!q || q->owner != file->private_data ||
++		    !vb2_is_streaming(q) || !stream->streaming ||
++		    stream->id != RKISP_STREAM_MP ||
++		    stream->ispdev->cap_dev.wrap_line != 1440 ||
++		    stream->ispdev->cap_dev.wrap_width != 2304)
++			return -EPERM;
++		mutex_lock(&stream->ispdev->buf_lock);
++		buf = stream->dummy_buf.dbuf;
++		if (buf)
++			get_dma_buf(buf);
++		mutex_unlock(&stream->ispdev->buf_lock);
++		if (!buf)
++			return -ENODATA;
++		fd = dma_buf_fd(buf, O_CLOEXEC);
++		if (fd < 0) {
++			dma_buf_put(buf);
++			return fd;
++		}
++		*(__s32 *)arg = fd;
++		break;
++	}

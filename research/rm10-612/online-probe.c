@@ -8,8 +8,46 @@
 #include "rm10-online.h"
 #include <stdatomic.h>
 
-static int gate;
+static int gate, phase;
+static unsigned marker, marker_done, lead;
+static unsigned char valid_y[W*64], valid_uv[W*64];
+static uint64_t marker_ns;
+
+// Start a private synthetic job near the physical ISP frame boundary.
+// No software line, ACK, or release is written in these tests.
+static unsigned sof(int fd) {
+    char text[32] = {0};
+    CHECK(pread(fd,text,sizeof(text)-1,0)>0);
+    return (unsigned)strtoul(text,NULL,10);
+}
+static void align_sof(void) {
+    int fd=open("/sys/module/video_rkisp/parameters/rm10_start",O_RDONLY|O_CLOEXEC);
+    CHECK(fd>=0);
+    // FE reports the last completed ISP frame. Select the period just
+    // before the 8-bit ID wraps to zero, the ENC_ID default.
+    if (lead==1) {
+        int id=open("/sys/module/video_rkisp/parameters/rm10_enc_id",O_RDONLY|O_CLOEXEC);
+        CHECK(id>=0);
+        int64_t limit=ns()+4800000000LL;
+        while (sof(id)!=255) {
+            CHECK(ns()<limit);
+            usleep(350);
+        }
+        close(id);
+        lead=12500;
+    }
+    unsigned before=sof(fd);
+    int64_t expiry=ns()+100000000;
+    do {
+        CHECK(ns()<expiry);
+        usleep(45);
+    } while (sof(fd)==before);
+    close(fd);
+    if (lead)
+        usleep(lead);
+}
 static _Atomic int running;
+static unsigned seen, flips, ctrl, first_isp, last_isp;
 static unsigned hold_us, peak, changes, active, reads, different;
 static void *watch(void *opaque) {
     struct rm10_meter r;
@@ -21,6 +59,11 @@ static void *watch(void *opaque) {
             break;
         if (r.start) {
             unsigned lines = r.isp & 0x3fff;
+            if (!reads) first_isp = r.isp;
+            flips |= first_isp ^ r.isp;
+            seen |= r.isp;
+            ctrl |= r.ctrl;
+            last_isp = r.isp;
             reads++;
             if (lines > peak) peak = lines;
             if (lines && lines != last) changes++;
@@ -31,7 +74,8 @@ static void *watch(void *opaque) {
                 unsigned v = (r.source[k] >> 16) & 0x3fff;
                 if (l || v) different++;
             }
-            if (hold_us && ns() - (int64_t)r.start >= (int64_t)hold_us * 1000) {
+            int stamp = phase && !marker && lines >= (unsigned)phase && lines <= 1100;
+            if (stamp || (hold_us && ns() - (int64_t)r.start >= (int64_t)hold_us * 1000)) {
                 printf("hold %u %u %u %u %u %u %u %u %u %u\n",
                        r.isp,r.ctrl,r.buffers[0],r.buffers[1],r.buffers[2],r.buffers[3],
                        r.source[0],r.source[1],r.source[2],r.source[3]);
@@ -39,18 +83,30 @@ static void *watch(void *opaque) {
                 // A premature reader cannot match the complete reference.
                 uint8_t *src=mpp_buffer_get_ptr(dma);
                 CHECK(!mpp_buffer_sync_begin(dma));
-                for(int i=0;i<W*64;i++) {
-                    int j=W*768+i;
-                    src[j]=(j/W*7+j%W/16*9+j/13) & 255;
-                    j=UV+W*384+i;
-                    src[j]=(j/W*7+j%W/16*9+j/13) & 255;
+                if (phase) {
+                    memcpy(src + W*768, valid_y, sizeof(valid_y));
+                    memcpy(src + UV + W*384, valid_uv, sizeof(valid_uv));
+                } else {
+                    for(int i=0;i<W*64;i++) {
+                        int j=W*768+i;
+                        src[j]=(j/W*7+j%W/16*9+j/13) & 255;
+                        j=UV+W*384+i;
+                        src[j]=(j/W*7+j%W/16*9+j/13) & 255;
+                    }
                 }
                 CHECK(!mpp_buffer_sync_end(dma));
-                if (ioctl(gate, RM10_ADVANCE)) CHECK(errno == EPROTO);
-                break;
+                if (phase) {
+                    marker=r.isp;
+                    CHECK(!ioctl(gate, RM10_METER, &r));
+                    marker_done=r.isp;
+                    marker_ns=ns();
+                } else {
+                    if (ioctl(gate, RM10_ADVANCE)) CHECK(errno == EPROTO);
+                    break;
+                }
             }
         }
-        usleep(140);
+        usleep(phase ? 55 : 140);
     }
     return NULL;
 }
@@ -63,7 +119,7 @@ static int encode(Encoder *e, MppBuffer in, uint8_t *out) {
 int main(int argc,char **argv) {
     struct rlimit limit={0,0};
     struct utsname os;
-    CHECK(argc==5 && getuid()!=0 && !setrlimit(RLIMIT_CORE,&limit));
+    CHECK((argc>=5 && argc<=7) && getuid()!=0 && !setrlimit(RLIMIT_CORE,&limit));
     CHECK(!uname(&os) && !strcmp(os.release,"6.12.69-rm10-slice1"));
     gate=number(argv[1]);
     int path=number(argv[2]);
@@ -71,6 +127,18 @@ int main(int argc,char **argv) {
     hold_us=number(argv[4])*1000;
     CHECK(gate>2 && (path==RM10_PASSIVE || path==RM10_OBSERVE || path==RM10_TEST));
     CHECK(variant<=3 && (path==RM10_TEST ? hold_us>=16000 && hold_us<=26000 : !hold_us));
+    if (argc>=6) {
+        if (argc==7) {
+            char *end;
+            long delay=strtol(argv[6],&end,10);
+            CHECK(*argv[6] && !*end && delay>=0 && delay<=15500);
+            lead=(unsigned)delay;
+        }
+        CHECK(lead==0 || lead==1 || (lead>=12500 && lead<=15500));
+        phase=number(argv[5]);
+        CHECK((path==RM10_OBSERVE || path==RM10_PASSIVE) &&
+              (phase==64 || phase==608 || phase==640));
+    }
     setvbuf(stdout,NULL,_IOLBF,0);
     Encoder *a=ve_create(W,H,265,LAB_RATE,60), *b=ve_create(W,H,265,LAB_RATE,60);
     MppBuffer in=NULL;
@@ -81,8 +149,12 @@ int main(int argc,char **argv) {
     for(int i=0;i<FULL;i++) src[i]=(i/W*7+i%W/16*9+(i/W>480 ? i/13 : 0)) & 255;
     CHECK(!mpp_buffer_sync_end(in));
     int ref=encode(a,in,first);
-    if (hold_us) {
+    if (hold_us || phase) {
         CHECK(!mpp_buffer_sync_begin(in));
+        if (phase) {
+            memcpy(valid_y, src + W*768, sizeof(valid_y));
+            memcpy(valid_uv, src + UV + W*384, sizeof(valid_uv));
+        }
         memset(src+W*768,0,W*64);
         memset(src+UV+W*384,255,W*64);
         CHECK(!mpp_buffer_sync_end(in));
@@ -93,17 +165,25 @@ int main(int argc,char **argv) {
     pthread_t t;
     running=1;
     CHECK(!pthread_create(&t,NULL,watch,in));
+    if (phase) align_sof();
     int n=encode(b,in,second);
     running=0;
     CHECK(!pthread_join(t,NULL));
     struct rm10_meter r;
     CHECK(!ioctl(gate,RM10_END,&r));
     int same=ref==n && !memcmp(first,second,n);
+    if (path == RM10_OBSERVE || path == RM10_PASSIVE)
+        printf("input %u %u %u %u %u\n", first_isp, last_isp, seen, flips, ctrl);
     printf("proof %d %u %u %u %u %u %llu %llu %llu %u %u %u %u %u %u %d\n",
            path,variant,r.starts,r.held,r.irq,r.errors,
            (unsigned long long)r.start,(unsigned long long)r.unblock,(unsigned long long)r.finish,
            peak,changes,active,reads,different,r.sampled,same);
-    CHECK(r.starts==1 && r.finish>r.start && (r.irq&1) && !r.errors && same);
+    if (phase) {
+        printf("marker %d %u %u %llu\n", phase,marker,marker_done,
+               (unsigned long long)marker_ns);
+        CHECK(marker && marker_ns>r.start && r.finish>marker_ns);
+    }
+    CHECK(r.starts==1 && r.finish>r.start && (r.irq&1) && !r.errors && (same || phase));
     if(path==RM10_TEST)
         CHECK(r.held && r.unblock>=r.start+(uint64_t)hold_us*1000 && r.finish>r.unblock);
     mpp_buffer_put(in);

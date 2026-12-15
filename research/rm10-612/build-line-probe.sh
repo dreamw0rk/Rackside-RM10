@@ -2,9 +2,13 @@
 # Build only, no hardware access.
 set -eu
 lab=$(cd "$(dirname "$0")" && pwd)
+: "${ZIG:=zig}"
+if [ "${RM10_PROBE:-}" = isp-source ]; then
+    exec "$ZIG" cc -target aarch64-linux-gnu.2.31 -O2 -Wall -Wextra -Werror \
+        "$lab/isp-source.c" -o "${1:-isp-source}"
+fi
 : "${MPP_SRC:?set MPP_SRC to the matching Rockchip MPP source}"
 : "${RM10_LIB:?set RM10_LIB to the ARM64 library directory}"
-: "${ZIG:=zig}"
 test -f "$MPP_SRC/inc/rk_mpi.h"
 test -f "$RM10_LIB/librockchip_mpp.so"
 case "${RM10_PROBE:-line-probe}" in

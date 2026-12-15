@@ -164,10 +164,25 @@ static OSStatus configure(const uint8_t **ps, size_t *lens) {
       kCFBooleanTrue);
   s = VTDecompressionSessionCreate(NULL, fmt, hw, NULL, &cb, &vt);
   CFRelease(hw);
-  if (!s)
-    VTSessionSetProperty(vt, kVTDecompressionPropertyKey_RealTime,
-                         kCFBooleanTrue);
-  return s;
+  if (s)
+    return s;
+  CFTypeRef accelerated = NULL;
+  s = VTSessionCopyProperty(
+      vt, kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder,
+      NULL, &accelerated);
+  int confirmed = !s && accelerated && CFEqual(accelerated, kCFBooleanTrue);
+  if (accelerated)
+    CFRelease(accelerated);
+  fprintf(stderr, "HEVC VideoToolbox hardware=%d status=%d\n", confirmed, s);
+  if (!confirmed) {
+    VTDecompressionSessionInvalidate(vt);
+    CFRelease(vt);
+    vt = NULL;
+    return s ? s : kVTVideoDecoderNotAvailableNowErr;
+  }
+  VTSessionSetProperty(vt, kVTDecompressionPropertyKey_RealTime,
+                       kCFBooleanTrue);
+  return 0;
 }
 static int process(const uint8_t *au, int size, int num, uint64_t arrived,
                    int host) {

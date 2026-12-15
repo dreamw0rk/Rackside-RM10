@@ -203,8 +203,15 @@ int main(int argc,char **argv) {
     CHECK(!uname(&u) && !strcmp(u.release,"6.12.69-rm10-slice1"));
     CHECK(setting("RM10_DUMMY_FD")==early && setting("RM10_LOW_FD")==early);
     CHECK(setting("RM10_WAIT_FD")==early*LINE);
-    int fd=open("/dev/kvmd-video",O_NONBLOCK|O_RDWR|O_CLOEXEC);
+    const char *isp=getenv("RM10_ISP_MAINPATH");
+    CHECK(!isp || profile==HW_PART);
+    int fd=open(isp ? isp : "/dev/kvmd-video",O_NONBLOCK|O_RDWR|O_CLOEXEC|(isp?O_NOFOLLOW:0));
     CHECK(fd>=0);
+    if (isp) {
+        struct v4l2_capability cap={0};
+        CHECK(!ioctl(fd,VIDIOC_QUERYCAP,&cap) &&
+              !strcmp((const char *)cap.card,"rkisp_mainpath"));
+    }
     const enum v4l2_buf_type type=V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
     struct v4l2_format format={.type=type};
     struct v4l2_pix_format_mplane *pix=&format.fmt.pix_mp;
@@ -280,7 +287,7 @@ int main(int argc,char **argv) {
         CHECK(!ioctl(fd,VIDIOC_EXPBUF,&ex));
         dma[i]=ex.fd;
         sizes[i]=plane.length;
-        if (direct || wm) {
+        if (direct || wm || profile==HW_PART) {
             map[i]=NULL;
             requeue(fd,i,map,0);
             continue;

@@ -88,6 +88,14 @@ def run(mode, count, refresh=False, oracle=False):
                     RM10_LOW_FD=str(lf.fileno()),
                     RM10_DUMMY_FD=str(df.fileno()),
                 )
+                if os.environ.get("RM10_LAB_SOURCE") == "isp":
+                    from isp_lab import mainpath
+                    check(mode == 14, "ISP requires a completed DMA-BUF")
+                    knobs = Path("/sys/module")
+                    check((knobs / "video_rkcif/parameters/rm10_wire").read_text().strip() == "2"
+                          and (knobs / "video_rkisp/parameters/rm10_packed").read_text().strip() == "N",
+                          "Need the validated 8-bit UYVY input")
+                    env["RM10_ISP_MAINPATH"] = mainpath()
                 if gated:
                     node = Path("/dev/rm10-dvbm")
                     check(stat.S_ISCHR(node.lstat().st_mode), "DVBM gate missing")

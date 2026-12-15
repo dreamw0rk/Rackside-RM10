@@ -60,6 +60,26 @@ tar xzf "$tarball" -C linux --strip-components=1 "kernel-$id"
         test "${after%% *}" = d016d81abc48f727a2e4a5ace0fee0dcf82fa3ea98ff19a1c05384fe72b4ec0d
         cmp "$lab/rm10-online.h" include/soc/rockchip/rm10-gate.h
     fi
+    if [[ ${RM10_LAB_ISP:-0} == 1 ]]; then
+        test "${RM10_LAB_ONLINE:-0}" = 1
+        isp=(arch/arm64/boot/dts/rockchip/rv1126bp-gl-rm10.dts
+             drivers/media/platform/rockchip/isp/common.c
+             drivers/media/platform/rockchip/isp/dev.c
+             drivers/media/platform/rockchip/isp/isp_dvbm.c
+             drivers/media/platform/rockchip/isp/capture_v35.c
+             drivers/video/rockchip/dvbm/rockchip_dvbm.c
+             drivers/video/rockchip/dvbm/rm10-gate.inc
+             drivers/media/platform/rockchip/cif/capture.c
+             drivers/media/platform/rockchip/cif/subdev-itf.c
+             drivers/media/platform/rockchip/cif/subdev-itf.h
+             drivers/media/platform/rockchip/isp/rkisp.c
+             drivers/media/platform/rockchip/isp/capture.c)
+        before=$(cat "${isp[@]}" | sha256sum)
+        test "${before%% *}" = cbcccacdf237dd2376d88f5bcd571d2ad3653d7edcb929efbed745d1a861d1ce
+        git apply --unidiff-zero --whitespace=error --no-index "$lab/isp.patch"
+        after=$(cat "${isp[@]}" | sha256sum)
+        test "${after%% *}" = a9396fee37feb9654b73dec7c1f16226505aed1dfa361ae28678c17cbc2f0aa4
+    fi
     export ARCH=arm64 LOCALVERSION=-rm10-slice1
     make rv1126bp_gl_rm10_defconfig
     printf 'CONFIG_IKCONFIG=y\nCONFIG_IKCONFIG_PROC=y\n' > ../extra.config
