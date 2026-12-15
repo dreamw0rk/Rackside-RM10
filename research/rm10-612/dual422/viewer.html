@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RM10 · Цвет мелкого текста</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6fa;color:#152839;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{max-width:1270px;margin:auto;padding:32px 24px 60px}p{max-width:830px;margin:.5rem 0 1.3rem;color:#405368}
+header{letter-spacing:.13em;font-weight:750;color:#256369;font-size:12px}h1{font-size:clamp(29px,4vw,43px);margin:.2em 0;letter-spacing:-.04em;line-height:1.18}
+h2{letter-spacing:-.025em;margin:0;font-size:23px}section{padding:22px 0;border-top:1px solid #ccd7e1}
+.actions,.key{display:flex;gap:9px 15px;align-items:center;flex-wrap:wrap;margin:12px 0 16px}
+label{font-size:13px;font-weight:600;color:#445467;display:flex;align-items:baseline;gap:6px}
+select{background:white;max-width:100%;padding:8px 10px;font-size:15px;border-radius:8px;border:1px solid #bbc9da;color:#16283a}
+.split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}figure{margin:0;min-width:0}
+figcaption{font-weight:650;display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;align-items:baseline;margin:0 0 8px}
+small{color:#536578;font-size:14px;font-weight:450}canvas{display:block;max-width:100%;height:auto}
+.pic{width:100%;image-rendering:pixelated;outline:1px solid #ccd7e1}b{font-variant-numeric:tabular-nums}
+.a{color:#96500d}.b{color:#08716d}#chart{width:100%;border-radius:10px;background:white}#numbers{font-variant-numeric:tabular-nums}
+.key{gap:15px;font-size:14px}.key b:before{content:"";display:inline-block;background:currentColor;width:17px;height:3px;vertical-align:middle;margin-right:6px}
+#info{font-size:14px;margin:15px 0 0}#legend{margin-bottom:0}
+@media(max-width:760px){main{padding:22px 15px}.split{grid-template-columns:1fr}section{padding:17px 0}.actions{gap:8px}label{flex-wrap:wrap}}
+</style>
+<main>
+<header>RM10 &nbsp; / &nbsp; VEPU511 &nbsp; / &nbsp; 2304 × 1440</header>
+<h1>Цвет мелкого текста</h1>
+<p>Одну синтетическую сцену закодировали на RM10 и декодировали аппаратно на Mac. Дополнительный поток передаёт разницу цвета между соседними строками. На тонких горизонтальных штрихах эффект заметнее всего.</p>
+<section>
+<h2>Фрагмент после декодирования</h2>
+<div class="actions">
+<label>Сцена <select id="scene"><option value="moving">Прокрутка</option><option value="static">Статика</option></select></label>
+<label>Вид <select id="view"><option>Цвет</option><option>Ошибка цвета × 5</option><option>Эталон слева</option></select></label>
+<label>4:2:0 <select id="filter"><option>Повтор строк</option><option>Интерполяция</option></select></label>
+<label>Область <select id="zoom"><option>Весь фрагмент</option><option>Буквы крупно</option><option>Цифры крупно</option></select></label>
+</div>
+<div class="split">
+<figure><figcaption><span class="a" id="left"></span><small id="q0"></small></figcaption><canvas class="pic" id="before"></canvas></figure>
+<figure><figcaption><span class="b">Два потока · 4:2:2</span><small id="q1"></small></figcaption><canvas class="pic" id="after"></canvas></figure>
+</div>
+<p id="info"></p>
+</section>
+<section>
+<h2>Время до готового кадра на Mac</h2>
+<p>В обоих режимах кадры уже лежат в DMA-буферах. Время включает MPP, пересылку по SSH через Wi-Fi, VideoToolbox и сборку цвета. Захват HDMI и вывод на экран сюда не входят.</p>
+<div class="key">
+<label>Прогон <select id="trial"><option>Первый</option><option>Повторный</option></select></label>
+<b class="a">Один поток</b><b class="b">Два потока</b>
+</div>
+<canvas id="chart" aria-label="Задержка по порядковому номеру кадра для двух независимых запусков"></canvas>
+<p id="numbers"></p><small>Каждая линия соответствует отдельному запуску. Номера кадров отсчитываются после прогрева. Из-за раздельных часов границы задержки приблизительны.</small>
+</section>
+</main>
+<script>
+const data=/*DATA*/null;
+const el=id=>document.getElementById(id),idx=id=>el(id).selectedIndex;
+const plane=x=>Uint8Array.from(atob(x),c=>c.charCodeAt(0)),ref=plane(data.reference);
+const num=n=>n.toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2});
+function paint(id,src,filter,heat){
+ const [left,top,w,h]=[[0,0,296,260],[1,22,122,107],[180,22,116,102]][idx('zoom')];
+ const c=el(id);c.width=w;c.height=h;
+ const ctx=c.getContext('2d'),pix=ctx.createImageData(w,h),N=296*260;
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+  const i=(top+y)*296+x+left,uv=N+(i&~1),p=(y*w+x)*4;
+  const Y=(src[i]-16)*255/219,U=src[uv+N*filter]-128,V=src[uv+N*filter+1]-128;
+  if(heat){
+   const e=Math.hypot(U+128-ref[uv],V+128-ref[uv+1])*5;
+   pix.data.set([12+e,23+.68*e,38+.23*e,255],p);
+  }else{
+   pix.data.set([Y+1.79274*V,Y-.21325*U-.53291*V,Y+2.1124*U,255],p);
+  }
+ }
+ ctx.putImageData(pix,0,0);
+}
+function update(){
+ const mode=el('scene').value,v=idx('view'),f=idx('filter'),[a,b]=data.cases[mode].map(plane);
+ const q=data.score[mode],error=f?q[1]:q[0];
+ el('left').textContent=v===2?'Эталон · NV16':'Один поток · 4:2:0';
+ el('q0').textContent=v===2?'До сжатия':'Ошибка '+num(error);
+ el('q1').textContent='Ошибка '+num(q[2]);
+ el('filter').disabled=v===2;
+ paint('before',v===2?ref:a,v===2?0:f,v===1);
+ paint('after',b,0,v===1);
+ el('info').textContent=(v===1?'Светлые штрихи показывают отклонение Cb и Cr от эталона. ':'')+
+ 'Числа показывают среднеквадратичную ошибку двух цветовых каналов на цветных буквах и цифрах по всей выборке. Меньше — лучше. Для просмотра применена одна матрица BT.709.';
+}
+function draw(){
+ const c=el('chart'),w=c.getBoundingClientRect().width,h=240,k=window.devicePixelRatio||1;
+ c.width=Math.round(w*k);c.height=Math.round(h*k);c.style.height=h+'px';
+ const ctx=c.getContext('2d');ctx.scale(k,k);
+ const suffix=idx('trial')?'b':'',series=[data.times['ring0'+suffix],data.times['ring2'+suffix]];
+ const max=Math.ceil(Math.max(...series.flat())/40)*40;
+ const X=i=>48+(w-70)*i/(series[0].length-1),Y=v=>h-38-v*(h-63)/max;
+ ctx.font='12px system-ui';ctx.fillStyle='#405368';ctx.textAlign='right';
+ for(let i=0;i<=4;i++){
+  const v=i*max/4;ctx.beginPath();ctx.moveTo(48,Y(v));ctx.lineTo(w-22,Y(v));ctx.strokeStyle='#e1e8f0';ctx.stroke();
+  ctx.fillText(v+(i===4?' мс':''),41,Y(v)+4);
+ }
+ ctx.textAlign='center';
+ for(let i=0;i<=4;i++){const n=Math.round(i*(series[0].length-1)/4);ctx.fillText(String(n+1),X(n),h-15)}
+ const p=(a,q)=>{const b=a.slice().sort((x,y)=>x-y),i=(b.length-1)*q,j=Math.floor(i);return b[j]+(i-j)*(b[j+1]-b[j])};
+ series.forEach((a,j)=>{
+  ctx.lineWidth=1.6;ctx.strokeStyle=j?'#08716d':'#b16115';ctx.beginPath();
+  a.forEach((v,i)=>ctx.lineTo(X(i),Y(v)));ctx.stroke();
+ });
+ el('numbers').textContent='Медиана '+series.map(a=>num(p(a,.5))).join(' и ')+' мс. У 95% кадров задержка не превысила '+series.map(a=>num(p(a,.95))).join(' и ')+' мс соответственно.';
+}
+for(const e of document.querySelectorAll('select'))e.onchange=()=>{update();draw()};
+window.addEventListener('resize',draw);update();draw();
+</script>
+</html>

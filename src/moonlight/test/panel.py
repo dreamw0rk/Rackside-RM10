@@ -8,7 +8,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 
-def make(font):
+def make(font, *, nv16=False):
     w, h = 1200, 780
     bg = Image.new("RGB", (w, h), "#f8fafc")
     draw = ImageDraw.Draw(bg)
@@ -56,7 +56,8 @@ def make(font):
         ),
         axis=-1,
     )
-    uv = uv.reshape(h // 2, 2, w // 2, 2, 2).mean(axis=(1, 3))
+    rows = 1 if nv16 else 2
+    uv = uv.reshape(h // rows, rows, w // 2, 2, 2).mean(axis=(1, 3))
     return np.rint(yy).astype("u1").tobytes() + np.rint(uv).astype("u1").tobytes()
 
 
