@@ -79,12 +79,17 @@ def image(args):
             put(key, None if path.is_dir() else path.read_bytes())
         require(sorted(modules) == ["aic8800_bsp.ko", "aic8800_btlpm.ko", "aic8800_fdrv.ko",
                                     "bcmdhd.ko"], "Unexpected kernel module set")
+        splitter = (args.fit / "lt86102d").read_bytes()
+        require(all(flag in splitter for flag in (b"-Q|-M [-F]|-W|-H", b"/dev/gpiochip4", b"/hdmi.lease")),
+                "Rebuild lt86102d with EDID options, RM10_GPIO_CDEV and RM10_MOONLIGHT")
         arm("usr/bin/lt86102d", args.fit / "lt86102d", replace=True)
         service = "usr/lib/systemd/system/lt86102d.service"
-        cmd = b"ExecStart=/usr/sbin/lt86102d -p "
+        cmd = b"ExecStart=/usr/sbin/lt86102d -p /userdata/system/kvmd/privacy -w /run/kvmd/ustreamer.sock\n"
         data = files[service][2]
         require(data.count(cmd) == 1, "Unknown HDMI daemon options")
-        put(service, data.replace(cmd, b"ExecStart=/usr/sbin/lt86102d -F -M -p "), replace=True)
+        require(data.count(b"[Unit]\n") == 1, "Unexpected HDMI unit")
+        data = data.replace(b"[Unit]\n", b"[Unit]\nRequiresMountsFor=/userdata\nAfter=kvmd-state.service\n")
+        put(service, data.replace(cmd, b"ExecStart=/usr/libexec/rm10/hevc/moonlight display\n"), replace=True)
         rc = HERE / "rc2"
         units = "usr/lib/systemd/system/"
         services = {"rm10-hevc-setup", "rm10-moonlight", "rm10-ml-demand", "rm10-isp"}
@@ -102,12 +107,17 @@ def image(args):
         put(target, None)
         arm(target + "/rm10-moonlight", ML / "build/rm10-moonlight-arm-crypto")
         arm(target + "/ustreamer", ML / "build/native/ustreamer")
-        put(target + "/moonlight", (rc / "control.py").read_bytes(), "755")
+        control = (rc / "control.py").read_bytes()
+        compile(control, "moonlight", "exec")
+        put(target + "/moonlight", control, "755")
         put(target + "/session.py", (rc / "session.py").read_bytes())
         for name in ["deploy.py", "demand.py", "source.py"]:
             put(target + "/" + name, (ML / name).read_bytes())
         probe = target + "/dvbm"
         put(probe, None)
+        picture = (args.probes / "picture").read_bytes()
+        require(b"NV16 applied=" in picture and b"/run/rm10-moonlight/video" in picture,
+                "Rebuild picture-probe with RM10_HEVC_ADAPTIVE=1")
         for name in ["synth", "picture", "isp-source"]:
             arm(probe + "/" + name, args.probes / name)
         for name in ["line_lab", "picture_lab", "online_lab", "isp_lab", "ids_stats", "isp_stats"]:
@@ -131,9 +141,9 @@ def image(args):
             put(dest, video_ui.render(page, files[dest][2]), files[dest][1][1], replace=True)
             changes_allowed.add(dest)
         os_id = "usr/lib/os-release"
-        release = files[os_id][2].replace(b"local Direct Hybrid 2.1.2", b"local 6.12 HEVC RC2.2")
-        release = release.replace(b"hybrid212", b"hevc612rc22")
-        require(b"VARIANT_ID=hevc612rc22" in release, "Missing release identifier")
+        release = files[os_id][2].replace(b"local Direct Hybrid 2.1.2", b"local 6.12 HEVC RC2.3")
+        release = release.replace(b"hybrid212", b"hevc612rc23")
+        require(b"VARIANT_ID=hevc612rc23" in release, "Missing release identifier")
         put(os_id, release, replace=True)
         # Only the specified modules, boot, identity and applications may differ from Hybrid.
         changes = {k for k in files.keys() | original.keys() if files.get(k) != original.get(k)}

@@ -560,7 +560,8 @@ function moonlightPanel() {
 		const warning = !dvbm ? "Adaptive color needs DVBM and 2304 × 1440. Full frame uses 4:2:0." :
 			adaptive.value === "1" ? "In Moonlight RM10, press F9 to toggle extra color on still areas. Standard clients show the 4:2:0 base." :
 			"Standard Moonlight uses H.265 at 4:2:0. Choose Adaptive for finer color on still text in Moonlight RM10.";
-		$("ml-warning").textContent = warning + (res === s.video.resolution ? "" :
+		const recovery = s.videoFallback ? "The saved profile could not be read. Defaults are in use. Edit and apply to save a new profile. " : "";
+		$("ml-warning").textContent = recovery + warning + (res === s.video.resolution ? "" :
 			" Changing resolution interrupts HDMI. Your remote desktop may need to reconnect.");
 		$("ml-save").disabled = $("ml-revert").disabled = locked || !dirty;
 	}
@@ -629,7 +630,7 @@ function moonlightPanel() {
 			if (token !== generation) return;
 			if (action === "video") {
 				dirty = false;
-				$("ml-saved").textContent = "Applied until reboot";
+				$("ml-saved").textContent = "Saved on RM10";
 			}
 			const followLink = !supported && location.hash === "#moonlight";
 			supported = true;

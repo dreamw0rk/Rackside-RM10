@@ -1,4 +1,4 @@
-# RM10 6.12 HEVC RC2.2
+# RM10 6.12 HEVC RC2.3
 
 This is an unsigned local Rackside OS 0.27.0 derivative. Keep the working
 6.1.172 slot, the original boot and recovery images, and an independently
@@ -38,10 +38,12 @@ bash "$lab/build.sh" kernel.tgz
 mkdir stage slot-fit
 bash "$lab/slot-modules.sh" linux "$aic_archive" stage
 bash "$lab/slot-fit.sh" linux slot-fit
+RM10_HEVC_ADAPTIVE=1 RM10_PROBE=picture-probe \
+  sh "$lab/build-line-probe.sh" "$probes/picture"
 python3 -B "$lab/slot-image.py" "$base" "$manifest" "$signature" \
-  slot-fit stage/system "$probes" rm10-6.12-hevc-rc2.2.squashfs
-sha256sum -c rm10-6.12-hevc-rc2.2.squashfs.sha256
-python3 -B "$lab/check-slots.py" "$base" rm10-6.12-hevc-rc2.2.squashfs
+  slot-fit stage/system "$probes" rm10-6.12-hevc-rc2.3.squashfs
+sha256sum -c rm10-6.12-hevc-rc2.3.squashfs.sha256
+python3 -B "$lab/check-slots.py" "$base" rm10-6.12-hevc-rc2.3.squashfs
 ```
 
 The last test runs unprivileged on Linux. It uses the actual slot code
@@ -68,6 +70,40 @@ been confirmed, check that A is still the previous image, run
 `/usr/libexec/rm10/os-slot try` from B and reboot to try A. Verify the
 active and booted slots, kernel, recovery hash, service state and HDMI.
 Preserve the pairing state separately from the system images.
+
+## RC2.3 persistent video settings
+
+RC2.3 retains the RC2.2 FIT. It packages the [adaptive encoder](dual422/ADAPTIVE.md),
+the four EDID preferences, the System video controls and the Moonlight links
+on the home and KVM pages. Keep both RM10_GPIO_CDEV and RM10_MOONLIGHT in
+the splitter build for kernel 6.12 and the loop-out privacy policy.
+
+The root controller saves a validated profile in
+**/userdata/system/rm10-hevc/video** (0600) on Apply. Its one ASCII line holds
+adaptive enabled, main cap, text boost, auxiliary bitrate, idle time, repeat
+time, maximum wait and preferred resolution. The last three numbers use
+milliseconds, milliseconds and microseconds. The main cap of zero follows
+the client up to 60 Mbps. A resolution change only commits after the HDMI
+signal matches. The HDMI unit reads the preference on startup even when
+the Moonlight server is off. The setup unit recreates the encoder's read-only
+view in **/run/rm10-moonlight/video** on boot. Missing settings use defaults.
+A malformed profile is preserved for diagnosis and reported in System.
+The OS image contains no per-board video profile, client keys or pairings.
+
+Before rebooting an older RAM overlay, save its validated profile on that
+board or record all eight values to reapply after the upgrade. The new slot
+cannot recover a previous boot's tmpfs. Check both files, actual HDMI timing,
+requested and ready modes, and client identity after boot. The F9 display
+toggle belongs to the separate Mac client.
+
+On the test RM10 the controller restored a 2304×1440 adaptive profile on
+the trial and on the following confirmed boot. The web API changed the
+repeat interval from 5000 to 4900 ms and back before the second boot.
+Both copies matched the API after each change and the restart. The trial
+discarded two ISP boundary samples and then qualified DVBM. The confirmed
+boot qualified on its first attempt. The original A and recovery digests
+and the paired client identity matched. This check measured readiness and
+profile restoration only. Frame rate and latency were not benchmarked again.
 
 ## Slot qualification on RM10
 

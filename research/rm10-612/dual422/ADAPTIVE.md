@@ -2,7 +2,8 @@
 
 This is a live companion to the [synthetic dual encoder bench](README.md).
 The first hardware trial used the 6.12 RC2.2 image with DVBM at 2304×1440.
-All changes applied on the board were temporary RAM overlays.
+That trial used temporary RAM overlays. [RC2.3](../SLOT.md) integrates the
+server, adaptive encoder and web controls into the board image.
 
 ## Pipeline
 
@@ -42,8 +43,9 @@ RM10_PROBE=picture-probe RM10_HEVC_ADAPTIVE=1 \
 ```
 
 The picture binary, rc2/control.py, lt86102d, the sys-apply helper, system API
-and system web assets must be deployed together. The controller keeps runtime
-preferences under /run. The target resolution is an HDMI EDID preference.
+and system web assets must be deployed together. RC2.3 stores the settings in
+**/userdata/system/rm10-hevc/video** and rebuilds the encoder's runtime copy
+under /run on startup. The target resolution is an HDMI EDID preference.
 Changing it interrupts HDMI and can require a remote desktop reconnect.
 The controller checks for a matching signal and restores the old preference
 if the check fails. The other three timings use the full-frame path. The

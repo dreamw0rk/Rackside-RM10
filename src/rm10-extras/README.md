@@ -67,11 +67,14 @@ stdin; Discard runs `sys-apply install-cancel`), and the front screen's own unsi
 
 When the installed HEVC controller is present, the authenticated System
 page also serves GET and POST `/api/extras/system/moonlight`. GET reports
-state without disclosing endpoints or pairing secrets. POST accepts exactly
-one JSON field `action` with one of `enable`, `disable`, `normal`, `dvbm`
-or `retry`. The system helper forwards only these actions and the read-only
-status command to the installed controller. There is no new sudo rule,
-port, PIN entry or front-screen route.
+state without disclosing endpoints or pairing secrets. For service control
+POST takes an action of enable, disable, normal, dvbm or retry. For a video
+change send action **video** with a **video** object containing exactly the
+eight settings returned by GET. The controller validates the complete profile
+and checks for an idle session. RC2.3 persists the accepted profile on the
+board and reports **videoFallback** when it cannot read the saved settings.
+See [slot startup and rollback](../../research/rm10-612/SLOT.md).
+The helper never accepts arbitrary command lines, addresses or PINs.
 
 ## Setup by phone
 

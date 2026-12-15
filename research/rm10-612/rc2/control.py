@@ -30,12 +30,23 @@ def addresses(value):
     return pair
 
 
-def write(path, text):
-    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as f:
-        f.write(text)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(f.name, path)
+def write(path, text, mode=0o600):
+    f = tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False)
+    try:
+        with f:
+            f.write(text)
+            f.flush()
+            os.fchmod(f.fileno(), mode)
+            os.fsync(f.fileno())
+        os.replace(f.name, path)
+    finally:
+        Path(f.name).unlink(missing_ok=True)
+    if path.parent == CONFIG:
+        fd = os.open(CONFIG, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
 
 def directory(path, uid, gid, mode):
@@ -84,7 +95,7 @@ def configured():
         return False
 
 
-# This build is volatile. Never take arbitrary systemd arguments from the web.
+# Only these flags may reach the HDMI daemon, including during early startup.
 TIMINGS = {"2304x1440": "-F -M", "1920x1200": "-W", "2560x1440": "-Q", "1920x1080": "-H"}
 OVERRIDE = Path("/run/systemd/system/lt86102d.service.d/90-rm10-display.conf")
 DEFAULT = "video.2304x1440.0.0.9.20.150.5000.0"
@@ -92,28 +103,64 @@ FIELDS = ("adaptive", "cap", "boost", "aux", "idle", "repeat", "wait")
 
 
 def parse_video(action):
+    try:
+        return validate_video(action)
+    except ValueError as error:
+        refuse(str(error))
+
+
+def validate_video(action):
     parts = action.split(".")
     if (len(parts)!=9 or parts[0]!="video" or parts[1] not in TIMINGS or
             not all(p.isascii() and p.isdecimal() and 1<=len(p)<=5 for p in parts[2:])):
-        refuse("Invalid video settings.")
+        raise ValueError("Invalid video settings.")
     nums = list(map(int,parts[2:]))
     adaptive, cap, boost, aux, idle, repeat, wait = nums
     if (adaptive not in (0,1) or cap not in (0,10,20,30,40,50,60) or
             boost not in (0,3,6,9,12) or aux not in (5,10,15,20,25,30) or
             not 150<=idle<=2000 or not 500<=repeat<=10000 or not 0<=wait<=3500 or
             (adaptive and parts[1]!="2304x1440")):
-        refuse("Unsupported video settings.")
+        raise ValueError("Unsupported video settings.")
     return dict(zip(FIELDS,nums),resolution=parts[1])
 
 
-def video_settings():
+def video_line(q):
+    return " ".join(str(q[k]) for k in (*FIELDS, "resolution")) + "\n"
+
+
+def read_video(path):
+    st = path.lstat()
+    if not stat.S_ISREG(st.st_mode) or not 0 < st.st_size <= 96:
+        raise ValueError("Invalid video profile")
+    line = path.read_text(encoding="ascii")
+    fields = line.split()
+    if len(fields) != 8:
+        raise ValueError("Incomplete video profile")
+    q = validate_video("video." + fields[-1] + "." + ".".join(fields[:-1]))
+    if line != video_line(q):
+        raise ValueError("Noncanonical video profile")
+    return q
+
+
+def saved_video():
     try:
-        fields=(RUN/"video").read_text().split()
+        return read_video(CONFIG / "video"), False
     except FileNotFoundError:
-        return parse_video(DEFAULT)
-    if len(fields)!=8:
-        refuse("Invalid video configuration.")
-    return parse_video("video."+fields[-1]+"."+".".join(fields[:-1]))
+        return parse_video(DEFAULT), False
+    except (OSError, ValueError):
+        # Keep HDMI and the recovery UI usable. Never rewrite a damaged profile on boot.
+        return parse_video(DEFAULT), True
+
+
+def video_settings():
+    return saved_video()[0]
+
+
+def restore_video():
+    q, invalid = saved_video()
+    if invalid:
+        print("Unreadable Moonlight video profile, using defaults", file=sys.stderr)
+    write(RUN / "video", video_line(q), 0o644)
 
 
 def timing():
@@ -127,13 +174,32 @@ def timing():
 
 
 def store_video(q):
-    write(RUN/"video"," ".join(str(q[k]) for k in (*FIELDS,"resolution"))+"\n")
-    (RUN/"video").chmod(0o644)
+    # All writers hold the controller lock with the viewer disconnected.
+    # Publish a complete projection for the non-root encoder before committing.
+    line = video_line(q)
+    previous, invalid = saved_video()
+    write(RUN / "video", line, 0o644)
+    try:
+        if invalid or q != previous or not (CONFIG / "video").exists():
+            write(CONFIG / "video", line)
+    except OSError:
+        # A directory sync can fail after rename. Restore the previous EDID
+        # preference as well as the runtime projection in that case.
+        try:
+            if previous != q and saved_video() == (q, False):
+                write(CONFIG / "video", video_line(previous))
+        finally:
+            restore_video()
+        raise
+
+
+def display_args(resolution):
+    return ["/usr/sbin/lt86102d", *TIMINGS[resolution].split(),
+            "-p", "/userdata/system/kvmd/privacy", "-w", "/run/kvmd/ustreamer.sock"]
 
 
 def display_override(resolution):
-    return ("[Service]\nExecStart=\nExecStart=/usr/sbin/lt86102d "+TIMINGS[resolution]+
-            " -p /userdata/system/kvmd/privacy -w /run/kvmd/ustreamer.sock\n")
+    return "[Service]\nExecStart=\nExecStart=" + " ".join(display_args(resolution)) + "\n"
 
 
 def apply_video(action,info):
@@ -141,6 +207,8 @@ def apply_video(action,info):
     old = video_settings()
     if target["adaptive"] and info["requested"]!="dvbm":
         refuse("Select DVBM before enabling adaptive color.")
+    if not RUN.is_dir() or not CONFIG.is_dir():
+        setup()
     if target["resolution"]==old["resolution"]:
         store_video(target)
         return
@@ -176,7 +244,6 @@ def apply_video(action,info):
             OVERRIDE.unlink(missing_ok=True)
         else:
             write(OVERRIDE,previous)
-        store_video(old)
         restart()
         time.sleep(6)
         refuse("Could not verify the requested HDMI timing. Restored the previous preference.")
@@ -206,7 +273,8 @@ def status():
         hdmi = "unknown"
     if hdmi not in {"bt709", "bt601", "bt2020", "srgb"}:
         hdmi = "unknown"
-    return dict(video=video_settings(), signal=timing(), hdmi=hdmi, configured=configured(), enabled=ENABLED.exists(), running=running,
+    video, invalid = saved_video()
+    return dict(video=video, videoFallback=invalid, signal=timing(), hdmi=hdmi, configured=configured(), enabled=ENABLED.exists(), running=running,
                 busy=active in {"activating", "deactivating", "reloading"} or reason == "checking",
                 session=session, requested=requested,
                 ready=("dvbm" if ready else "normal") if running else "off", reason=reason)
@@ -250,6 +318,12 @@ def main(args):
         raise SystemExit("Requires root on RM10 6.12")
     if args == ["prepare"]:
         setup()
+        restore_video()
+        return
+    if args == ["display"]:
+        # Also runs when the Moonlight server is disabled. Do not hotplug twice.
+        argv = display_args(video_settings()["resolution"])
+        os.execv(argv[0], argv)
         return
     if args[:1] == ["web"]:
         if len(args) != 2 or (args[1] not in ("status", "enable", "disable", "normal", "dvbm", "retry")
