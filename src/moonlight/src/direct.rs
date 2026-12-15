@@ -161,7 +161,7 @@ pub(super) fn run(
     mode: Arc<AtomicU8>,
 ) -> io::Result<()> {
     let mut lease = Lease::acquire(Path::new("."), kbps)?;
-    while !stop.load(Ordering::Acquire) {
+    watch_capture(&stop, || {
         let stream = lease.accept(&stop)?;
         let control = stream.try_clone()?;
         let reader = Reader {
@@ -169,18 +169,29 @@ pub(super) fn run(
             lease: &mut lease,
             stop: &stop,
         };
-        match forward(
+        forward(
             reader,
             control,
             tx.clone(),
             cmd.clone(),
             stop.clone(),
             mode.clone(),
-        ) {
+        )
+    })
+}
+
+// A timing change can stall the ISP before it closes the AU socket. Retain
+// the authenticated session's lease so the replacement full-frame worker
+// can attach. A fresh forward() discards partial data and requires an IDR.
+// accept and read both check stop while waiting and use bounded timeouts.
+fn watch_capture(stop: &AtomicBool, mut attach: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    while !stop.load(Ordering::Acquire) {
+        match attach() {
             Err(e)
                 if matches!(
                     e.kind(),
                     io::ErrorKind::UnexpectedEof
+                        | io::ErrorKind::TimedOut
                         | io::ErrorKind::ConnectionReset
                         | io::ErrorKind::BrokenPipe
                 ) =>
@@ -196,6 +207,40 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stalled_capture_can_rejoin_but_never_after_session_stop() {
+        let stop = AtomicBool::new(false);
+        let mut attempts = 0;
+        watch_capture(&stop, || {
+            attempts += 1;
+            match attempts {
+                1 => Err(io::ErrorKind::TimedOut.into()), // stalled ISP
+                2 => Err(io::ErrorKind::TimedOut.into()), // waiting for signal
+                3 => Err(io::ErrorKind::UnexpectedEof.into()),
+                4 => {
+                    stop.store(true, Ordering::Release);
+                    Err(io::ErrorKind::TimedOut.into())
+                }
+                _ => panic!("session already closed"),
+            }
+        })
+        .unwrap();
+        assert_eq!(attempts, 4);
+    }
+
+    #[test]
+    fn capture_protocol_and_peer_errors_still_end_the_worker() {
+        for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::Other] {
+            let mut called = false;
+            let result = watch_capture(&AtomicBool::new(false), || {
+                assert!(!called);
+                called = true;
+                Err(kind.into())
+            });
+            assert_eq!(result.unwrap_err().kind(), kind);
+        }
+    }
+
     #[test]
     fn lease_publishes_bound_socket_and_only_removes_own_files() {
         let dir = PathBuf::from(format!("/tmp/au-{}-{}", std::process::id(), now_us()));
