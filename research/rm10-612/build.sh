@@ -92,6 +92,11 @@ tar xzf "$tarball" -C linux --strip-components=1 "kernel-$id"
         after=$(cat "${ids[@]}" | sha256sum)
         test "${after%% *}" = 255e9a0d2afcce21abcb86d4a08e7ef05652e407461d38615b127891f4ad687c
     fi
+    if [[ ${RM10_LAB_ISP_RETAIN:-0} == 1 ]]; then
+        test "${RM10_LAB_IDS:-0}" = 1
+        git apply --unidiff-zero --whitespace=error --no-index "$lab/isp-retain.patch"
+        echo "593bf86bf5fbd7f665b1c956ec61789c0126cb0f2f8d706524bf2809090e7073  drivers/video/rockchip/dvbm/rm10-gate.inc" | sha256sum -c -
+    fi
     export ARCH=arm64 LOCALVERSION=-rm10-slice1
     make rv1126bp_gl_rm10_defconfig
     printf 'CONFIG_IKCONFIG=y\nCONFIG_IKCONFIG_PROC=y\n' > ../extra.config

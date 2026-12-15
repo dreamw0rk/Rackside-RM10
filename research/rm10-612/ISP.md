@@ -246,7 +246,7 @@ start and IRQ 0x09. The masked final error was 0x00100000. Two other
 trials near a frame boundary hit source rejection and an MPP timeout.
 Count these separately. Neither timeout proves a final ST_ENC value.
 
-The new profile 23 code guards the *age at submission* using CLOCK_MONOTONIC.
+The first guard (1f39f4d) checked the *age at submission* using CLOCK_MONOTONIC.
 Use only the qualified 59.90–60.00 Hz timing. Rebase on every accepted
 SOF. Below 21.5 ms the normal path submits immediately. For late jobs
 up to 250 ms, aim for 8.5–13 ms into a scan. This leaves room beyond
@@ -295,3 +295,19 @@ gcc -O2 -Wall -Wextra -std=gnu11 "${dirs[@]}" "$lab/ids-layout.c" -o /tmp/ids-la
 
 The layout check covers ST_ENC bit 20, 256 frame IDs, two source IDs and 64 configurations.
 It does not establish how the silicon uses them.
+
+### Forced disconnection after an overdue submission
+
+A subsequent uncached NPU trial crossed sequence 14675 to 14677 and
+reported bit 20 despite the phase heuristic. Profile 23 now requests
+mode 70 for **every** job at least 21.5 ms late relative to the previous
+accepted SOF. Waiting until midscan is only a hint. Never forward an
+unverified prefix after a discontinuity. Keep the existing fault exit.
+
+Two local campaigns on the installed kernel covered 6660 submissions in
+28 runs with 284 injected gaps. All injected jobs used 70 and none
+released a prefix or reported bit 20. The 285 mode-70 jobs, including
+one natural delay, were each followed by a skipped source picture.
+This tradeoff motivates a driver-side counter check. The optional
+RM10_LAB_ISP_RETAIN kernel patch was built separately and was **not**
+used for these runs. See [GRID.md](npu-roi/GRID.md) for the lab setup.

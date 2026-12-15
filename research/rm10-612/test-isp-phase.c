@@ -7,6 +7,7 @@ int main(void) {
     for(uint64_t age=0; age<21500; ++age)
         assert(isp_rearm_delay(age)==0);
     for(uint64_t age=21500; age<=250000; ++age) {
+        assert(isp_must_disconnect(age));
         int wait=isp_rearm_delay(age);
         assert(wait>=0 && wait<16683);
         uint64_t after=age+(unsigned)wait;
@@ -21,6 +22,7 @@ int main(void) {
         for(unsigned period=16666; period<=16695; ++period)
             assert(after%period>=8000 && after%period<13500);
     }
+    assert(!isp_must_disconnect(21499) && isp_must_disconnect(250001));
     assert(isp_rearm_delay(32481)==9385);
     assert(isp_rearm_delay(34500)==7366);
     assert(isp_rearm_delay(250001)==-1 && isp_rearm_delay(UINT64_MAX)==-1);

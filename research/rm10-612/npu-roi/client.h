@@ -12,7 +12,13 @@
 #ifndef ROI_DIR
 #define ROI_DIR "/run/rm10-roi"
 #endif
+#ifdef VE_ROI_RGA
+#include "rga-scale.h"
+#endif
 struct text_client {
+#ifdef VE_ROI_RGA
+    struct scaler scale;
+#endif
     int fd,busy;
     int64_t last,checked;
     uint8_t *pixels;
@@ -20,6 +26,9 @@ struct text_client {
 };
 
 static void text_stop(struct text_client *c) {
+#ifdef VE_ROI_RGA
+    scale_close(&c->scale);
+#endif
     if(c->fd>=0) close(c->fd);
     if(c->pixels && c->pixels!=MAP_FAILED) munmap(c->pixels,PIX);
     *c=(struct text_client){.fd=-1};
@@ -30,11 +39,18 @@ static void text_start(struct text_client *c) {
     if(socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,pair)) return;
     c->fd=pair[0];
     int conn=-1,ok=0;
+#ifdef VE_ROI_RGA
+    int mem=scale_open(&c->scale);
+    if(mem<0) goto fail;
+    c->pixels=mmap(NULL,PIX,PROT_READ,MAP_SHARED,mem,0);
+    if(c->pixels==MAP_FAILED) goto fail;
+#else
     int mem=memfd_create("rm10-luma",MFD_CLOEXEC|MFD_ALLOW_SEALING);
     if(mem<0 || ftruncate(mem,PIX)) goto fail;
     c->pixels=mmap(NULL,PIX,PROT_READ|PROT_WRITE,MAP_SHARED,mem,0);
     if(c->pixels==MAP_FAILED) goto fail;
     if(fcntl(mem,F_ADD_SEALS,F_SEAL_SHRINK|F_SEAL_GROW|F_SEAL_SEAL)<0) goto fail;
+#endif
     conn=socket(AF_UNIX,SOCK_SEQPACKET|SOCK_NONBLOCK|SOCK_CLOEXEC,0);
     struct sockaddr_un addr={.sun_family=AF_UNIX,.sun_path=ROI_DIR "/roi.sock"};
     if(conn<0 || connect(conn,(struct sockaddr*)&addr,sizeof(addr))) goto fail;
@@ -49,10 +65,13 @@ static void text_start(struct text_client *c) {
 fail:
     if(conn>=0) close(conn);
     close(pair[1]);
+#ifndef VE_ROI_RGA
     if(mem>=0) close(mem);
+#endif
     if(!ok) text_stop(c);
 }
 
+#ifndef VE_ROI_RGA
 static inline int half_luma(uint8_t *out,const uint8_t *src) {
     uint8x8_t changed=vdup_n_u8(0);
     for(int y=0;y<IN_H;y++,src+=4*IN_W,out+=IN_W) {
@@ -67,6 +86,9 @@ static inline int half_luma(uint8_t *out,const uint8_t *src) {
     return vmaxv_u8(changed)!=0;
 }
 static void text_tick(struct text_client *c,int64_t sof,const uint8_t *pic) {
+#else
+static void text_tick_dma(struct text_client *c,int64_t sof,int capture,unsigned index) {
+#endif
     if(c->fd<0) return;
     if(c->busy) {
         struct text_map update;
@@ -83,7 +105,13 @@ static void text_tick(struct text_client *c,int64_t sof,const uint8_t *pic) {
     c->checked=sof;
     // A full match of the model input allows reuse. Force a fresh
     // inference at least once a second to notice a lost worker.
-    if(!half_luma(c->pixels,pic) && c->map.sof && sof>=c->last &&
+#ifdef VE_ROI_RGA
+    int changed=scale_luma(&c->scale,capture,index,c->pixels,c->map.sof!=0);
+    if(changed<0) { text_stop(c);return; }
+#else
+    int changed=half_luma(c->pixels,pic);
+#endif
+    if(!changed && c->map.sof && sof>=c->last &&
        sof-c->last<1000000000LL) {
         c->map.sof=sof;
         c->map.infer_us=0;

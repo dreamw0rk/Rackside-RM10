@@ -53,7 +53,13 @@ def serve():
         try:
             if tag!=b'R' or flags or len(files)!=2:continue
             src,mem=files
-            if not stat.S_ISSOCK(os.fstat(src).st_mode) or not stat.S_ISREG(os.fstat(mem).st_mode):continue
+            if not stat.S_ISSOCK(os.fstat(src).st_mode):continue
+            # Unlike memfd, an exported Linux DMA-BUF has no S_IFREG bits.
+            info=os.fstat(mem)
+            link=os.readlink(f"/proc/self/fd/{mem}")
+            if not ((stat.S_ISREG(info.st_mode) and info.st_size==1152*720 and
+                     link.startswith('/memfd:rm10-luma')) or
+                    (link=='/dmabuf:' and info.st_size==831488)):continue
             pid=os.fork()
             if not pid:
                 try:

@@ -6,6 +6,10 @@
 #include "residual.h"
 #include "selfpath.h"
 #include "extension.h"
+#ifdef VE_BLOCK422
+#include "blocks.h"
+_Static_assert(W==2304 && H==1440 && AH==480,"block profile");
+#endif
 #include <sys/prctl.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -35,6 +39,10 @@ struct decision {
 #ifdef VE_NPU_ROI
     struct text_map text;
 #endif
+#ifdef VE_BLOCK422
+    uint8_t mask[GRID_BYTES];
+    uint8_t partial;
+#endif
     uint32_t generation;
     uint32_t bytes;
     uint8_t data[DETAIL_LIMIT];
@@ -43,9 +51,11 @@ struct decision {
 
 // UV must match in full. Luma-only edits require no chroma refresh.
 // Nothing derived from the desktop is persisted or logged by this worker.
+#ifndef VE_BLOCK422
 static int same_scene(const uint8_t *a, const uint8_t *b) {
     return memcmp(a+P,b+P,P)==0;
 }
+#endif
 static void side_worker(int sock,struct tuning t) {
     char go;
     if(recv(sock,&go,1,0)!=1 || go!='G') return;
@@ -63,7 +73,11 @@ static void side_worker(int sock,struct tuning t) {
     uint8_t *prior=malloc(2*P),*out=malloc(P);
     if(!enc || !mapped || !note || !prior || !out) goto done;
     uint32_t generation=0,valid=0;
+#ifdef VE_BLOCK422
+    struct grid g={0};
+#else
     int64_t since=0,attempt=0;
+#endif
     int produced=0;
     for(;;) {
         struct pollfd p[2]={{cam.fd,POLLIN,0},{sock,POLLIN,0}};
@@ -80,9 +94,23 @@ static void side_worker(int sock,struct tuning t) {
             started=1;
             text_start(&client);
         }
+#ifdef VE_ROI_RGA
+        text_tick_dma(&client,sof,cam.fd,b.index);
+#else
         text_tick(&client,sof,pic);
+#endif
         note->text=client.map;
 #endif
+#ifdef VE_BLOCK422
+        grid_observe(&g,prior+P,pic+P,sof,(int64_t)t.settle*1000000);
+        if(side_queue(&cam,b.index)) break;
+        note->sof=sof;
+        note->generation=g.usable?valid:0;
+        note->partial=g.usable<GRID_COUNT;
+        memcpy(note->mask,g.valid,GRID_BYTES);
+        if(!g.usable) produced=0;
+        note->bytes=produced;
+#else
         int same=since && same_scene(pic,prior);
         if(!same) {
             since=sof;
@@ -95,14 +123,23 @@ static void side_worker(int sock,struct tuning t) {
         note->sof=sof;
         note->generation=settled ? valid : 0;
         note->bytes=settled ? produced : 0;
+#endif
         ssize_t sent=send(sock,note,DECISION+note->bytes,MSG_DONTWAIT|MSG_NOSIGNAL);
         if(sent<0 && errno!=EAGAIN) break;
         if(sent>0) produced=0;
+#ifdef VE_BLOCK422
+        if(produced || !grid_due(&g,(int64_t)t.repeat*1000000)) continue;
+        g.attempt=sof;
+#else
         if(!settled || produced || (valid && sof-attempt<(int64_t)t.repeat*1000000) ||
            sof-attempt<500000000) continue;
         attempt=sof;
+#endif
         if(mpp_buffer_sync_begin(enc->buffer)) break;
         split_uv(prior+P,NULL,mapped);
+#ifdef VE_BLOCK422
+        if(g.stable<GRID_COUNT) grid_neutral(mapped,g.steady);
+#endif
         if(mpp_buffer_sync_end(enc->buffer)) break;
         int n=ve_frame(enc,mapped,P/2,out,P,1);
         if(n<6) break;
@@ -110,6 +147,10 @@ static void side_worker(int sock,struct tuning t) {
         memcpy(note->data,out,(size_t)n);
         produced=n;
         valid=++generation;
+#ifdef VE_BLOCK422
+        if(valid>=0x40000000u) break;
+        memcpy(g.valid,g.steady,GRID_BYTES);
+#endif
     }
 done:
 #ifdef VE_NPU_ROI
@@ -134,6 +175,11 @@ struct enhancement {
     struct decision note;
     uint8_t encoded[SEI_LIMIT];
     size_t len;
+#ifdef VE_BLOCK422
+    uint8_t payload[DETAIL_LIMIT];
+    size_t payload_size;
+    uint64_t partial;
+#endif
 };
 
 static struct enhancement *side_start(struct tuning t) {
@@ -166,6 +212,9 @@ static void side_finish(struct enhancement *s) {
     fprintf(stderr,"ROI frames=%" PRIu64 " used=%" PRIu64 " boxes=%" PRIu64
             " updates=%" PRIu64 " infer_us=%" PRIu64 "\n",
             s->frames,s->used,s->boxes,s->updates,s->infer_us);
+#endif
+#ifdef VE_BLOCK422
+    fprintf(stderr,"GRID partial=%" PRIu64 "\n",s->partial);
 #endif
     if(s->sock>=0) close(s->sock);
     for(int i=0;i<50;i++) {
@@ -216,6 +265,10 @@ static int augment(struct enhancement *s,int64_t sof,int64_t end,uint8_t *out,in
         s->waiting=d->generation!=0;
         if(d->bytes && d->generation) {
             s->len=detail_sei(s->encoded,sizeof(s->encoded),d->generation | (!s->deadline_us ? 0x80000000u : 0),d->data,d->bytes);
+#ifdef VE_BLOCK422
+            memcpy(s->payload,d->data,d->bytes);
+            s->payload_size=d->bytes;
+#endif
             s->cache_id=d->generation;
         }
         // Zero-wait mode can use the previous capture only if the receiver
@@ -226,6 +279,19 @@ static int augment(struct enhancement *s,int64_t sof,int64_t end,uint8_t *out,in
         if(d->sof>sof+250000) break;
         if(!d->generation) { s->moving++;return n; }
         if(!s->len || s->cache_id!=d->generation) break;
+#ifdef VE_BLOCK422
+        if(d->partial) {
+            int send_all=key || s->published!=d->generation;
+            size_t bytes=grid_sei(out+n,FULL-n,d->generation |
+                (!s->deadline_us?0x80000000u:0),s->payload,
+                send_all?s->payload_size:0,d->mask);
+            if(!bytes) break;
+            if(send_all) { s->full++; s->published=d->generation; }
+            s->partial++;
+            s->applied++;
+            return n+(int)bytes;
+        }
+#endif
         if(key || s->published!=d->generation) {
             if((size_t)n+s->len>FULL) break;
             memcpy(out+n,s->encoded,s->len);

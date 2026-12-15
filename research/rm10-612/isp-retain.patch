@@ -1,0 +1,35 @@
+--- a/drivers/video/rockchip/dvbm/rm10-gate.inc
++++ b/drivers/video/rockchip/dvbm/rm10-gate.inc
+@@ -61,0 +62,4 @@
++	/* Only a successfully completed continuous job may retain the FIFO. */
++	bool retained;
++	u32 retained_seq;
++	u8 retained_id;
+@@ -352 +356,4 @@
+-	attached = continuous && readl(base + V511_DVBM) == 0x33;
++	attached = continuous && online.retained &&
++		   (u32)(producer.seq - online.retained_seq) <= 1 &&
++		   readl(base + V511_DVBM) == 0x33;
++	online.retained = false;
+@@ -358,0 +366 @@
++rearm:
+@@ -391,0 +400,9 @@
++	/* ISP can advance during the unlocked poll, even when userspace
++	 * submitted on time. Never start a retained FIFO across an ID gap.
++	 * No job has been armed. Retry exactly once, disconnected. */
++	if (attached && !ret &&
++	    ((u32)(producer.seq - online.retained_seq) != 1 ||
++	     (u8)(ids.isp >> 16) != (u8)(online.retained_id + 1))) {
++		attached = false;
++		goto rearm;
++	}
+@@ -533,0 +551,5 @@
++			online.retained = online.variant == 69 && !online.last &&
++					  (irq & 1) && !online.meter.errors &&
++					  online.meter.starts == 1 && online.live.sof;
++			online.retained_seq = online.live.seq;
++			online.retained_id = online.live.frame;
+@@ -536,2 +558 @@
+-			if (online.variant != 69 || online.last || !(irq & 1) ||
+-			    online.meter.errors)
++			if (!online.retained || online.variant != 69)

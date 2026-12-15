@@ -59,7 +59,8 @@ static void RM10Restore(CVPixelBufferRef frame, const uint8_t *dirty, uint8_t *o
     Decoder *_decoder;
     CVPixelBufferPoolRef _pool;
     CVPixelBufferRef _last, _detail;
-    uint32_t _lastNumber, _cache;
+    uint32_t _lastNumber, _cache, _serial;
+    struct { uint32_t token,gen; uint8_t mask[GRID_BYTES]; } _masks[64];
     BOOL _pending;
     uint8_t *_scratch;
 }
@@ -95,10 +96,20 @@ static void RM10Restore(CVPixelBufferRef frame, const uint8_t *dirty, uint8_t *o
         if (data[i-1]!=1 || data[i-2] || data[i-3]) continue;
         uint32_t gen=0;
         size_t bytes=0;
-        if (!read_detail(data+i,end-i,&gen,_scratch,&bytes)) return 0;
-        if (!bytes) return gen;
+        uint8_t mask[GRID_BYTES];
+        int partial=0;
+        if (!read_grid(data+i,end-i,&gen,_scratch,&bytes,mask,&partial) ||
+            (gen&0x40000000u)) return 0;
+        uint32_t ticket=gen;
         @synchronized(self) {
-            if (_cache==gen || _pending) return gen;
+            if (partial) {
+                ticket=(++_serial&0x3fffffffu)|0x40000000u;
+                unsigned slot=ticket%64;
+                _masks[slot].token=ticket;
+                _masks[slot].gen=gen;
+                memcpy(_masks[slot].mask,mask,GRID_BYTES);
+            }
+            if (!bytes || _cache==gen || _pending) return ticket;
             _pending=YES;
         }
         NSData *packet=[NSData dataWithBytes:_scratch length:bytes];
@@ -114,7 +125,7 @@ static void RM10Restore(CVPixelBufferRef frame, const uint8_t *dirty, uint8_t *o
                 self->_pending=NO;
             }
         });
-        return gen;
+        return ticket;
     }
     return 0;
 }
@@ -131,11 +142,20 @@ static void RM10Restore(CVPixelBufferRef frame, const uint8_t *dirty, uint8_t *o
         CVPixelBufferGetPlaneCount(frame)!=2 || STRIDE(frame,1)<W) return NO;
     CVPixelBufferRef previous=NULL,side=NULL;
     uint32_t last;
+    uint8_t mask[GRID_BYTES];
+    BOOL partial=(generation&0x40000000u)!=0;
     @synchronized(self) {
         previous=_last;
         last=_lastNumber;
         _last=CVPixelBufferRetain(frame);
         _lastNumber=n;
+        if (partial) {
+            unsigned slot=generation%64;
+            if (_masks[slot].token==generation) {
+                generation=_masks[slot].gen;
+                memcpy(mask,_masks[slot].mask,GRID_BYTES);
+            } else generation=0;
+        }
         if (generation && generation==_cache && _detail) side=CVPixelBufferRetain(_detail);
     }
     BOOL delayed=(generation&0x80000000u)!=0;
@@ -154,6 +174,12 @@ static void RM10Restore(CVPixelBufferRef frame, const uint8_t *dirty, uint8_t *o
             if (!CVPixelBufferLockBaseAddress(frame,kCVPixelBufferLock_ReadOnly)) {
                 uint8_t dirty[Tiles]={0};
                 unsigned good=delayed ? RM10Match(previous,frame,dirty) : Tiles;
+                if (partial && good) {
+                    for (unsigned i=0;i<Tiles;i++) if (!dirty[i] && !grid_has(mask,i)) {
+                        dirty[i]=1;
+                        good--;
+                    }
+                }
                 // Preserve the whole-frame contract for the original overlay.
                 if (good && (good==Tiles || count) &&
                     !CVPixelBufferLockBaseAddress(side,kCVPixelBufferLock_ReadOnly)) {

@@ -1,5 +1,8 @@
 # RM10 asynchronous text ROI experiment
 
+See [the tiled RGA experiment](GRID.md) for the opt-in DMA-BUF build.
+The instructions below cover the original memfd build.
+
 This opt-in experiment adds a server-side priority map to HEVC in the 2304×1440
 ISP DVBM path with Adaptive 4:2:2 enabled. The production build does not set
 `VE_NPU_ROI`. The Moonlight protocol and decoder stay unchanged.

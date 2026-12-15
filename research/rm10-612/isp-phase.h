@@ -4,14 +4,17 @@
 
 // Profile 23 only, qualified for 2304x1440p at 59.90-60.00 Hz.
 // Age is measured from the last *accepted* ISP SOF, never from an
-// estimated clock that accumulates drift. Return a delay in us, or -1
-// to use the existing single-job disconnected mode (70).
+// estimated clock that accumulates drift. A late job must disconnect even
+// if the phase heuristic recommends zero additional sleep.
+static inline int isp_must_disconnect(uint64_t age_us) {
+    return age_us>=21500;
+}
+
 static inline int isp_rearm_delay(uint64_t age_us) {
     if(age_us<21500) return 0;
     if(age_us>250000) return -1;
-    // Submit well beyond line 512 but before blanking. This makes the
-    // driver's mode 69 detach, clear the DVBM FIFO and wait for a new ID.
-    // Only the driver can accept the real source and slot at launch.
+    // Aim beyond line 512 and before blanking. Mode 70 forces a reset
+    // independently of the estimated phase. Negative means skip the sleep.
     const int period=16683, first=8500, last=13000;
     int phase=(int)(age_us%period);
     if(phase<first) return first-phase;

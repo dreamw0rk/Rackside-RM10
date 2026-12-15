@@ -1,5 +1,7 @@
 # Adaptive 4:2:2 over Moonlight
 
+For the opt-in per-tile SEI and DMA-BUF variant see [GRID.md](../npu-roi/GRID.md).
+
 This is a live companion to the [synthetic dual encoder bench](README.md).
 The first hardware trial used the 6.12 RC2.2 image with DVBM at 2304×1440.
 That trial used temporary RAM overlays. [RC2.3](../SLOT.md) integrates the

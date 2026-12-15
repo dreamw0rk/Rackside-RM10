@@ -29,11 +29,13 @@ static void live_prefix(void *opaque,const void *data,size_t n) {
 
 static unsigned live_mode(unsigned requested,uint64_t previous_sof) {
     if(requested!=69 || !previous_sof) return requested;
-    int delay=isp_rearm_delay(((uint64_t)ns()-previous_sof)/1000);
-    if(!delay) return requested;
-    if(delay<0 || usleep((unsigned)delay)) return 70;
-    // An interrupted or late wakeup must not start another wait loop.
-    return isp_rearm_delay(((uint64_t)ns()-previous_sof)/1000) ? 70 : requested;
+    uint64_t age=((uint64_t)ns()-previous_sof)/1000;
+    if(!isp_must_disconnect(age)) return requested;
+    // A phase estimate cannot guarantee when the HAL reaches the gate.
+    // Aim away from blanking but require an actual FIFO reset for this job.
+    int delay=isp_rearm_delay(age);
+    if(delay>0) usleep((unsigned)delay);
+    return 70;
 }
 
 static _Atomic int isp_watch;

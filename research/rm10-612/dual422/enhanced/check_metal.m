@@ -106,6 +106,20 @@ int main(void) {
         assert(![bridge attach:b number:n+8 generation:gen matched:&matched] && matched==0);
         printf("VT to Metal: %zu x %zu UV, first two rows %d %d, all %d rows passed\n",
                (size_t)chroma.width,(size_t)chroma.height,rows[1],rows[5],H);
+        uint8_t mask[GRID_BYTES]={0};
+        grid_set(mask,1,1); grid_set(mask,2,1);
+        bytes=grid_sei(wire,sizeof(wire),gen,NULL,0,mask);
+        uint32_t ticket=[bridge prepare:wire length:(int)bytes];
+        assert(ticket && ticket!=gen);
+        grid_set(mask,2,0);
+        bytes=grid_sei(wire,sizeof(wire),gen,NULL,0,mask);
+        uint32_t second=[bridge prepare:wire length:(int)bytes];
+        assert(second!=ticket);
+        assert([bridge attach:a number:n+9 generation:ticket matched:&matched] && matched==2);
+        assert([bridge attach:b number:n+10 generation:second matched:&matched] && matched==1);
+        assert(![bridge attach:a number:n+12 generation:second matched:&matched]);
+        for(int j=0;j<64;j++) assert([bridge prepare:wire length:(int)bytes]);
+        assert(![bridge attach:b number:n+13 generation:ticket matched:&matched]);
         CFRelease(y);
         CFRelease(cache);
         CVPixelBufferRelease(a);
