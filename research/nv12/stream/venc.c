@@ -208,9 +208,15 @@ int ve_frame_parts(Encoder *v, const void *src, size_t len, void *out, size_t ca
         if (!src || stride_h!=v->h) return -1;
         void *mapped = mpp_buffer_get_ptr(v->buffer);
         if (!mapped) return -1;
-        TRY(mpp_buffer_sync_begin(v->buffer));
-        memcpy(mapped,src,len);
-        TRY(mpp_buffer_sync_end(v->buffer));
+#ifdef VE_LAB_STAGED
+        // Private input already populated and sync_end'ed by picture-probe.
+        if (src != mapped)
+#endif
+        {
+            TRY(mpp_buffer_sync_begin(v->buffer));
+            memcpy(mapped,src,len);
+            TRY(mpp_buffer_sync_end(v->buffer));
+        }
     }
     if (key || !v->index) TRY(v->api->control(v->ctx,MPP_ENC_SET_IDR_FRAME,NULL));
     TRY(mpp_frame_init(&f));

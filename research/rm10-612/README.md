@@ -252,3 +252,10 @@ The two HEVC outputs are independent coded pictures. They cannot be
 concatenated into one HEVC frame or used by an unmodified Moonlight client.
 This is a capture-to-encoder experiment, with no network, decode, display,
 or visual quality measurement.
+
+## One HEVC picture with an early upper slice
+
+See [PICTURE.md](PICTURE.md) for the dedicated Moonlight test. It uses
+the same 6.12 line/fence patch, a new guarded capture executable, two
+VEPU511 contexts and an IDR-only HEVC slice adapter. It leaves the ordinary
+live server and normal full-frame capture unchanged.

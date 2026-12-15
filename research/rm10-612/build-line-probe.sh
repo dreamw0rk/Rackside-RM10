@@ -7,6 +7,10 @@ lab=$(cd "$(dirname "$0")" && pwd)
 : "${ZIG:=zig}"
 test -f "$MPP_SRC/inc/rk_mpi.h"
 test -f "$RM10_LIB/librockchip_mpp.so"
+case "${RM10_PROBE:-line-probe}" in
+    line-probe|picture-probe|picture-fixture) name="${RM10_PROBE:-line-probe}" ;;
+    *) echo "Unknown RM10 probe" >&2; exit 2 ;;
+esac
 "$ZIG" cc -target aarch64-linux-gnu.2.31 -O3 -Wall -Wextra -Werror \
-    -I"$MPP_SRC/inc" "$lab/line-probe.c" -L"$RM10_LIB" -lrockchip_mpp -lpthread \
-    -o "${1:-line-probe}"
+    -I"$MPP_SRC/inc" "$lab/$name.c" -L"$RM10_LIB" -lrockchip_mpp -lpthread \
+    -o "${1:-$name}"
