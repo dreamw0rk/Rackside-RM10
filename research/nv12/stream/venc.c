@@ -149,6 +149,14 @@ Encoder *ve_create_parts(int w, int h, int codec, int kbps, int gop, int rows) {
     SET("rc:fps_out_flex", 0); SET("rc:fps_out_num", fps); SET("rc:fps_out_denom", 1);
     SET("rc:gop", gop);
     SET("codec:type", type);
+#ifdef VE_HEVC_TEXT
+    // Tested on the RM10 two-slice desktop path. Spend more bits on Cb/Cr
+    // without raising keyframe quality for the entire picture.
+    if (codec==265 && w==2304 && h==1440 && rows==23 && kbps==60000) {
+        SET("h265:cb_qp_offset", -9);
+        SET("h265:cr_qp_offset", -9);
+    }
+#endif
     if (rows) {
         SET("rc:max_reenc_times", 0);
         SET("split:mode", MPP_ENC_SPLIT_BY_CTU);

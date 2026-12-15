@@ -12,9 +12,14 @@ fi
 test -f "$MPP_SRC/inc/rk_mpi.h"
 test -f "$RM10_LIB/librockchip_mpp.so"
 case "${RM10_PROBE:-line-probe}" in
-    line-probe|online-probe|picture-probe|picture-fixture|inter-fixture) name="${RM10_PROBE:-line-probe}" ;;
+    line-probe|online-probe|picture-probe|picture-fixture|text-fixture|inter-fixture) name="${RM10_PROBE:-line-probe}" ;;
     *) echo "Unknown RM10 probe" >&2; exit 2 ;;
 esac
+case "${RM10_HEVC_TEXT:-0}:$name" in
+    0:*) text_flag= ;;
+    1:picture-probe|1:text-fixture) text_flag=-DVE_HEVC_TEXT=1 ;;
+    *) echo "RM10_HEVC_TEXT=1 requires picture-probe or text-fixture" >&2; exit 2 ;;
+esac
 "$ZIG" cc -target aarch64-linux-gnu.2.31 -O3 -Wall -Wextra -Werror \
-    -I"$MPP_SRC/inc" "$lab/$name.c" -L"$RM10_LIB" -lrockchip_mpp -lpthread \
+    $text_flag -I"$MPP_SRC/inc" "$lab/$name.c" -L"$RM10_LIB" -lrockchip_mpp -lpthread \
     -o "${1:-$name}"
