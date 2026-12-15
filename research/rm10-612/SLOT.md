@@ -117,8 +117,24 @@ are available. Pairing and binding changes stay on SSH.
 
 When B is already confirmed, installing directly from B replaces A. To
 retain signed A, boot and confirm A before installing a new B. Verify both
-image hashes, recovery and pairing identity after an update. Until physical
-qualification, treat RC2.2 as an offline-tested candidate.
+image hashes, recovery and pairing identity after an update.
+
+The local RC2.2 trial on RM10 confirmed B and qualified DVBM on both
+the initial boot and one subsequent reboot. The accepted pairs on both
+boots recorded 44 transitions per positive phase. Seven full qualifications
+passed in total, including two that rejected a boundary read and repeated
+both controls. The web API refused changes while viewing and successfully
+re-armed after a controlled idle stop of the ISP service. The original A,
+recovery and client identity hashes matched after the trial.
+
+Two independent HDMI sessions at 2304×1440, 59.94 Hz and a 60 Mbps target
+decoded 6868 and 6269 frames with zero decoder errors. The
+capture worker counted 4 and 3 skipped frames.
+This is short-run evidence only. The late-frame fault was not deliberately
+injected. The connector reported sRGB. The HEVC format description omitted
+primaries, transfer and matrix in both capture modes. On this Mac the
+decoder returned 420v with BT.709 tags. These tags do not establish the
+actual matrix or range of the HDMI conversion. No live chart was sampled.
 
 ## Installed service
 
