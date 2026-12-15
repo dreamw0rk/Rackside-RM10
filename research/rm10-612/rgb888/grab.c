@@ -21,7 +21,14 @@ int main(int argc, char **argv) {
     int rgb=!strcmp(argv[1],"rgb");
     const unsigned fourcc=rgb?V4L2_PIX_FMT_RGB24:V4L2_PIX_FMT_UYVY;
     const unsigned stride=1920U*(rgb?3:2), bytes=stride*1080U;
+#ifdef RM10_MARKERS
+    REQUIRE(rgb);
+    const int count=368;
+    alarm(12);
+#else
+    const int count=17;
     alarm(5);
+#endif
     int fd=open("/dev/video0",O_RDWR|O_NONBLOCK|O_CLOEXEC);
     REQUIRE(fd>=0);
     enum v4l2_buf_type type=V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
@@ -51,7 +58,7 @@ int main(int argc, char **argv) {
     unsigned start_seq=0,last_seq=0;
     int64_t start_ts=0,end_ts=0;
     uint8_t *frame=NULL;
-    for(int i=0;i<17;i++) {
+    for(int i=0;i<count;i++) {
         struct v4l2_plane pl={0};
         struct v4l2_buffer b={.type=type,.memory=req.memory,.length=1,.m.planes=&pl};
         struct pollfd poller={.fd=fd,.events=POLLIN};
@@ -62,15 +69,25 @@ int main(int argc, char **argv) {
         if(i==4){start_ts=end_ts;start_seq=b.sequence;}
         if(i>4) REQUIRE(b.sequence==last_seq+1);
         last_seq=b.sequence;
-        if(i==16){frame=map[b.index];break;}
+#ifdef RM10_MARKERS
+        inspect(map[b.index],i);
+#endif
+        if(i==count-1){frame=map[b.index];break;}
         REQUIRE(!ioctl(fd,VIDIOC_QBUF,&b));
     }
     REQUIRE(!ioctl(fd,VIDIOC_STREAMOFF,&type));
-    REQUIRE(frame && last_seq-start_seq==12 && end_ts>start_ts);
-    double fps=12e6/(double)(end_ts-start_ts);
+    REQUIRE(frame && last_seq-start_seq==(unsigned)(count-5) && end_ts>start_ts);
+    double fps=(count-5)*1e6/(double)(end_ts-start_ts);
     fprintf(stderr,"sequence=%u..%u fps=%.3f\n",start_seq,last_seq,fps);
     REQUIRE(fps>59 && fps<61);
+#ifdef RM10_MARKERS
+    fprintf(stderr,"qualified=%d rejected=%d counter_changes=%d\n",passes,failures,changes);
+    fprintf(stderr,"separate_geometry_only=%d\n",obscured);
+    if(obscured==count-8 && changes>30) return 42;
+    REQUIRE(passes==count-8 && failures==0 && changes>30);
+#else
     REQUIRE(fwrite(frame,1,bytes,stdout)==bytes && !fflush(stdout));
+#endif
     for(unsigned i=0;i<req.count;i++) munmap(map[i],size[i]);
     close(fd);
     return 0;

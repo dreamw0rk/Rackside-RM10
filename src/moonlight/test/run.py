@@ -71,11 +71,11 @@ args = p.parse_args()
 if (args.toggle or args.external_receiver) and not args.enhanced:
     p.error("--toggle and --external-receiver require --enhanced")
 if args.enhanced:
-    if (args.display or args.modes != ["live"] or args.mac != 2304 or args.mbps != 60
+    if (args.display or args.modes != ["live"] or args.mac not in (None,2304) or args.qhd or args.mbps != 60
             or args.color_chart or args.resume_from or args.pointer_timing or args.pointer_check
             or args.synthetic_quality or not float(args.seconds).is_integer()
             or not 3 <= args.seconds <= 90 or not args.enhanced.is_file()):
-        p.error("--enhanced needs one live --mac 2304 --mbps 60 run for 3 to 90 seconds")
+        p.error("--enhanced needs one live 1080p or --mac 2304 --mbps 60 run for 3 to 90 seconds")
 elif args.display:
     if (args.modes != ["live"] or args.mac != 2304 or args.color_chart or args.resume_from
             or args.pointer_timing or args.pointer_check or args.synthetic_quality):

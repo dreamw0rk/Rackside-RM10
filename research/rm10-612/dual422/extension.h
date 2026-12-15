@@ -17,8 +17,8 @@ static inline void grid_set(uint8_t *mask,unsigned i,int on) {
     unsigned bit=1u<<(i&7);
     mask[i>>3]=(mask[i>>3]&~bit)|(on?bit:0);
 }
-static inline size_t grid_sei(uint8_t *out,size_t cap,uint32_t generation,
-                                const uint8_t *data,size_t n,const uint8_t *mask) {
+static inline size_t grid_sei_version(uint8_t *out,size_t cap,uint32_t generation,
+                                const uint8_t *data,size_t n,const uint8_t *mask,unsigned version) {
     size_t extra=mask?GRID_BYTES:0;
     if(n>DETAIL_LIMIT || (mask && (mask[GRID_BYTES-1]&0xf0))) return 0;
     size_t raw=n; n+=extra;
@@ -30,7 +30,7 @@ static inline size_t grid_sei(uint8_t *out,size_t cap,uint32_t generation,
     while(sz>=255) { *p++=255; sz-=255; }
     *p++=(uint8_t)sz;
     memcpy(p,detail_id,16); p+=16;
-    if(mask) p[-1]=2;
+    if(mask) p[-1]=(uint8_t)version;
     for(size_t i=0;i<4+n;i++){
         uint8_t b=i<4?(uint8_t)(generation>>(24-8*i)):(i<4+extra ? mask[i-4] : data[i-4-extra]);
         if(b<=3 && !p[-1] && !p[-2]) *p++=3;
@@ -39,19 +39,24 @@ static inline size_t grid_sei(uint8_t *out,size_t cap,uint32_t generation,
     *p++=128;
     return (size_t)(p-out);
 }
+static inline size_t grid_sei(uint8_t *out,size_t cap,uint32_t generation,
+                              const uint8_t *data,size_t n,const uint8_t *mask) {
+    return grid_sei_version(out,cap,generation,data,n,mask,2);
+}
 // Legacy clients accept only the original UUID and never apply a partial update.
 static inline size_t detail_sei(uint8_t *out,size_t cap,uint32_t generation,
                                 const uint8_t *data,size_t n) {
     return grid_sei(out,cap,generation,data,n,NULL);
 }
-static inline int read_grid(const uint8_t *p,size_t len,uint32_t *gen,uint8_t *dst,size_t *size,uint8_t *mask,int *partial) {
+static inline int read_grid_version(const uint8_t *p,size_t len,uint32_t *gen,uint8_t *dst,size_t *size,uint8_t *mask,int *partial,unsigned version) {
     if(len<24 || p[0]!=80 || p[1]!=1 || p[2]!=5) return 0;
     size_t i=3,sz=0;
     while(i<len && p[i]==255 && sz<=DETAIL_LIMIT+20+GRID_BYTES) { sz+=255; ++i; }
     if(i==len) return 0;
     sz+=p[i++];
     if(sz<20 || sz>=len-i || memcmp(p+i,detail_id,15)) return 0;
-    size_t extra=p[i+15]==2 ? GRID_BYTES : 0;
+    if(version==3 && p[i+15]!=3) return 0;
+    size_t extra=p[i+15]==version ? GRID_BYTES : 0;
     if((!extra && p[i+15]!=1) || (extra && !mask) ||
        sz<20+extra || sz>DETAIL_LIMIT+20+extra) return 0;
     i+=16;
@@ -71,6 +76,9 @@ static inline int read_grid(const uint8_t *p,size_t len,uint32_t *gen,uint8_t *d
     if(partial) *partial=!!extra;
     *gen=g; *size=sz-20-extra;
     return 1;
+}
+static inline int read_grid(const uint8_t *p,size_t len,uint32_t *gen,uint8_t *dst,size_t *size,uint8_t *mask,int *partial) {
+    return read_grid_version(p,len,gen,dst,size,mask,partial,2);
 }
 static inline int read_detail(const uint8_t *p,size_t len,uint32_t *gen,uint8_t *dst,size_t *size) {
     return read_grid(p,len,gen,dst,size,NULL,NULL);

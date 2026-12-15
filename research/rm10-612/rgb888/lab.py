@@ -279,7 +279,35 @@ def display():
     ctl("restart", "lt86102d")
 
 
+def release_capture():
+    import pwd
+    import stat
+
+    lease = RUN / "state/hdmi.lease"
+    for _ in range(30):
+        if ready():
+            return
+        time.sleep(0.6)
+        if not lease.exists():
+            continue
+        st = lease.lstat()
+        if time.time() - st.st_mtime > 2:
+            require(
+                stat.S_ISREG(st.st_mode)
+                and st.st_uid == pwd.getpwnam("kvmd").pw_uid
+                and st.st_size == 4
+                and ctl("show", MOON, "-p", "ActiveState", "--value").strip()
+                == "inactive",
+                "not an expired Moonlight lease",
+            )
+            lease.rename(P("expired-" + str(st.st_ino)))
+
+
 def delayed_restore():
+    if P("lab-server").exists():
+        import sync444
+
+        sync444.stop(sys.modules[__name__])
     if LOADED.exists():
         if MOD.exists():
             call("rmmod", "rm10_rgb")
@@ -329,7 +357,11 @@ def delayed_restore():
         event("services-restored", early=(RUN / "early").exists())
 
 
+edge_mask = 0
+
+
 def capture(rgb):
+    global edge_mask
     require(ready(), "CIF busy")
     for attempt in range(2):
         log = sp.run(
@@ -364,8 +396,27 @@ def capture(rgb):
                 first=runs[:12],
                 last=runs[-3:],
             )
-    score = chart.check(log.stdout, rgb)
+    score = (
+        chart.validate(log.stdout, rgb, rails=True)
+        if P("rail-profile").exists()
+        else chart.check(log.stdout, rgb)
+    )
     event("chart", **score)
+    if not rgb and P("rail-profile").exists():
+        # Count luma exceptions in the same small area *before* RGB enable.
+        anomalies = []
+        for y in range(1077, 1080):
+            for x in range(874, 883):
+                row = y * 3840
+                if (
+                    abs(
+                        log.stdout[row + 2 * x + 1] - log.stdout[row + 2 * (x - 64) + 1]
+                    )
+                    > 4
+                ):
+                    anomalies.append((x, y))
+        edge_mask = sum(1 << ((y - 1077) * 9 + x - 874) for x, y in anomalies)
+        event("uyvy-edge", mismatches=anomalies)
     if rgb:
         # A later autonomous PLL reset is a stability failure, separate from
         # the identity of the already acquired and fully validated chart.
@@ -452,9 +503,11 @@ def switch_on_chart(restart_tx):
     raise RuntimeError("relock limit")
 
 
-def run(edid, restart_tx=False):
+def run(edid, restart_tx=False, marker_test=False):
     require(
-        ctl("is-active", MOON).strip() == "active" and ready() and not MOD.exists(),
+        ctl("is-active", MOON).strip() == "active"
+        and (marker_test or ready())
+        and not MOD.exists(),
         "active viewer or server off",
     )
     require(
@@ -478,6 +531,8 @@ def run(edid, restart_tx=False):
     ACTIVE.touch()
     try:
         ctl("stop", MOON)
+        if marker_test:
+            release_capture()
         require(
             ready()
             and P("/sys/module/video_rkcif/parameters/rm10_wire").read_text().strip()
@@ -496,6 +551,11 @@ def run(edid, restart_tx=False):
         formats = call("v4l2-ctl", "-d", "/dev/video0", "--list-formats")
         event("cif", rgb3="'RGB3'" in formats)
         require("'RGB3'" in formats, "missing RGB3")
+        if marker_test:
+            import sync444
+
+            sync444.verify(sys.modules[__name__])
+            return
         for i in range(3):
             try:
                 capture(True)
@@ -530,7 +590,7 @@ def main():
     )
     require(
         len(sys.argv) == 2
-        and sys.argv[1] in ("restore", "edid", "manual", "edid-relock"),
+        and sys.argv[1] in ("restore", "edid", "manual", "edid-relock", "markers"),
         "choose action",
     )
     with P("lock").open("a") as lock:
@@ -538,7 +598,20 @@ def main():
         if sys.argv[1] == "restore":
             delayed_restore()
         else:
-            run(sys.argv[1] != "manual", sys.argv[1] == "edid-relock")
+            marker_test = sys.argv[1] == "markers"
+            if marker_test:
+                global TARGET
+                profile = P("rail-profile").read_text().strip()
+                require(profile in ("23", "22", "21"), "unknown lab TX multiplier")
+                TARGET = (int(profile, 16), *TARGET[1:])
+                event("multiplier", value=profile)
+            else:
+                require(not P("rail-profile").exists(), "marker mode required")
+            run(
+                sys.argv[1] != "manual",
+                sys.argv[1] in ("edid-relock", "markers"),
+                marker_test,
+            )
 
 
 if __name__ == "__main__":

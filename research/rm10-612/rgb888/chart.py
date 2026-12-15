@@ -72,7 +72,7 @@ def check(raw, rgb):
     raise ValueError(reason)
 
 
-def validate(raw, rgb):
+def validate(raw, rgb, *, rails=False):
     n = 3 if rgb else 2
     if len(raw) != W * H * n:
         raise ValueError("wrong byte count")
@@ -85,6 +85,8 @@ def validate(raw, rgb):
         samples = []
         for y in range(max(y0 + 8, 94), min(y0 + 270 - 8, H - 94), 14):
             for x in range(x0 + 8, x0 + 320 - 8, 16):
+                if rails and (x < 24 or x >= W - 24):
+                    continue
                 a = (
                     sample(raw, x, y, n)
                     if rgb

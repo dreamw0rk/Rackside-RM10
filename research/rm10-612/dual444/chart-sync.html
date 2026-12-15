@@ -1,0 +1,28 @@
+<!doctype html><html lang="ru"><meta charset="utf-8">
+<title>RM10 · Проверка HDMI</title>
+<style>body{margin:0;overflow:hidden;background:#111}canvas{display:block;width:100vw;height:100vh;image-rendering:pixelated}</style>
+<canvas width="1920" height="1080"></canvas>
+<script>
+"use strict";
+const c=document.querySelector('canvas').getContext('2d',{alpha:false});
+const rgb=[0,255,32,224,96,160,8,16,64,128,235,247].map(n=>[n,n,n]);
+for (const [h,l] of [[255,0],[200,50]]) rgb.push([h,l,l],[l,h,l],[l,l,h],[l,h,h],[h,l,h],[h,h,l]);
+rgb.forEach((p,i)=>{c.fillStyle='rgb('+p.join(',')+')';c.fillRect(i%6*320,Math.floor(i/6)*270,320,270)});
+for(let x=0;x<1920;x++){
+ c.fillStyle=(x&2)?'#f0f':'#0f0';c.fillRect(x,0,1,86);
+ c.fillStyle=(x&1)?'#00f':'#f00';c.fillRect(x,994,1,86);
+}
+// Binary framing, unique row ID, 7-bit vsync counter. Never use content from the desktop.
+const image=c.createImageData(24,1080), v=new Uint32Array(image.data.buffer);
+let n=0;
+function draw(){
+ for(let y=0;y<1080;y++){
+  const code=0x2d|(y<<6)|(n<<17);
+  for(let b=0;b<24;b++) v[y*24+b]=(code>>b)&1?0xffffffff:0xff000000;
+ }
+ c.putImageData(image,0,0);c.putImageData(image,1896,0);
+ n=(n+1)&127;
+ requestAnimationFrame(draw);
+}
+draw();
+</script></html>

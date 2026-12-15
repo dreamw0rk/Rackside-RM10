@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0
 // macOS lab client for synthetic Annex B pairs. Require hardware on both tracks.
 #pragma once
+#ifdef RM10_444
+enum { W=FW4, H=FH4, P=FP4, AH=FH4 };
+#else
 #include "residual.h"
+#endif
 #include <CoreMedia/CoreMedia.h>
 #include <VideoToolbox/VideoToolbox.h>
 #include <arpa/inet.h>

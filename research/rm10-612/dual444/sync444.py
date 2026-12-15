@@ -1,0 +1,130 @@
+"""Strict qualification and optional short, authenticated Moonlight lab session."""
+
+from pathlib import Path
+import subprocess as sp
+import time
+import os
+
+UNIT = "rm10-rgb444-stream.service"
+ARMED = Path("lab-server")
+CHILD = dict(
+    user="kvmd",
+    group="kvmd",
+    extra_groups=["video"],
+    stdin=sp.DEVNULL,
+    stdout=sp.DEVNULL,
+)
+
+
+def stop(lab):
+    if not ARMED.exists():
+        return
+    sp.run(
+        ["systemctl", "stop", UNIT], stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=10
+    )
+    lab.require(
+        lab.ctl("show", UNIT, "-p", "ActiveState", "--value").strip()
+        in ("inactive", "failed"),
+        "lab server still active",
+    )
+    lab.release_capture()
+    lab.require(lab.ready(), "lab worker busy")
+    import shutil
+
+    if Path("bench-home").exists():
+        shutil.rmtree("bench-home")
+    ARMED.unlink()
+
+
+def session(lab):
+    """Use the same paired Moonlight binary. Do not run ISP, input or web capture."""
+    lab.require(
+        lab.ready()
+        and lab.ctl("show", lab.MOON, "-p", "ActiveState", "--value").strip()
+        == "inactive",
+        "capture not exclusive",
+    )
+    ARMED.touch(exist_ok=False)
+    try:
+        lab.call("cp", "-a", "/userdata/system/rm10-hevc/home", "bench-home")
+        lab.call("chmod", "0700", "bench-home")
+        lab.call(
+            "systemd-run",
+            "--quiet",
+            "--collect",
+            "--unit=" + UNIT,
+            "--uid=kvmd",
+            "--gid=kvmd",
+            "--property=WorkingDirectory=/run/rm10-moonlight/state",
+            "--property=EnvironmentFile=/userdata/system/rm10-hevc/address",
+            "--setenv=RM10_SOURCE=hdmi",
+            "--setenv=RM10_VIDEO=direct",
+            "--setenv=RM10_UDP=segments",
+            "--setenv=HOME=/run/rm10-rgb-lab/bench-home",
+            "--property=LimitCORE=0",
+            "--property=UMask=0077",
+            "--property=NoNewPrivileges=yes",
+            "--property=ProtectSystem=strict",
+            "--property=PrivateTmp=yes",
+            "--property=ProtectHome=yes",
+            "--property=ReadWritePaths=/run/rm10-moonlight/state /run/rm10-rgb-lab/bench-home /dev/shm",
+            "--property=RuntimeMaxSec=37",
+            "/usr/libexec/rm10/hevc/rm10-moonlight",
+        )
+        time.sleep(1)
+        lab.ctl("is-active", "--quiet", UNIT)
+        lab.event("moonlight-444-ready")
+        lease = lab.RUN / "state/hdmi.lease"
+        until = time.monotonic() + 12
+        while time.monotonic() < until and not lease.exists():
+            time.sleep(0.025)
+        lab.require(lease.exists(), "no paired measurement client")
+        with sp.Popen([str(lab.HERE / "sender"), "moonlight"], **CHILD) as worker:
+            try:
+                until = time.monotonic() + 21
+                while worker.poll() is None:
+                    time.sleep(0.8)
+                    if worker.poll() is not None:
+                        break
+                    # Do not touch the bridge's I2C gate during pixel transfer.
+                    # The encoder validates both rails before sending every picture.
+                    lab.require(time.monotonic() < until, "stream deadline")
+            finally:
+                if worker.poll() is None:
+                    worker.kill()
+                worker.wait(timeout=3)
+            lab.event("sender-exit", code=worker.returncode)
+            lab.require(not worker.returncode, "sender failed")
+    finally:
+        stop(lab)
+
+
+def verify(lab):
+    CHILD["env"] = dict(os.environ, RM10_CONTROL_BITS=str(lab.edge_mask))
+    lab.require(
+        lab.ready() and lab.hardware("before-markers") == lab.TARGET, "profile drift"
+    )
+    if Path("single-open").exists() and Path("measure-moonlight").exists():
+        lab.event("live-inline-markers")
+        session(lab)
+        lab.require(
+            lab.hardware("after-native") == lab.TARGET, "bridge drift after native"
+        )
+        return
+    started = time.monotonic()
+    probe = sp.run([str(lab.HERE / "probe"), "rgb"], timeout=14, **CHILD)
+    lab.event(
+        "marker-result",
+        result=probe.returncode,
+        elapsed=round(time.monotonic() - started, 3),
+    )
+    stable = lab.hardware("after-markers") == lab.TARGET and lab.verified(
+        lab.snapshot("after-probe"), (1920, 1080)
+    )
+    if probe.returncode == 42 and Path("measure-moonlight").is_file():
+        lab.event("geometry-only", strict=False, occluded_pixels=6)
+        lab.require(stable, "unstable bridge")
+    else:
+        lab.require(stable and not probe.returncode, "RGB sync qualification failed")
+    if Path("measure-moonlight").is_file():
+        session(lab)
