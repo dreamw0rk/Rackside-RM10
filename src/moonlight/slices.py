@@ -83,7 +83,7 @@ def prepare_slices(root, patch):
         buf,
         "pub struct ShardBatch {",
         """pub struct ShardBatch {
-    pub(super) rm10_trace: Option<(u32, std::time::Instant, u64, bool)>,""",
+    pub(super) rm10_trace: Option<(u32, std::time::Instant, u64, u8)>,""",
     )
     patch(
         buf,
@@ -111,7 +111,8 @@ def prepare_slices(root, patch):
             && std::fs::read_to_string("/proc/sys/kernel/osrelease")
                 .is_ok_and(|s| matches!(s.trim(), "6.12.69-rm10-slice1" | "6.1.172")) {
             std::fs::File::create_new("live.socket").ok()
-        } else { None };""",
+        } else { None };
+        let mut rm10_tail_log=None;""",
     )
     patch(
         mod,
@@ -120,10 +121,16 @@ def prepare_slices(root, patch):
                                     if let (Some(log), Some((number, start, stamp, split))) = (&mut rm10_log, batch.rm10_trace) {
                                         use std::io::Write;
                                         let elapsed = start.elapsed().as_micros();
-                                        if fixture {
+                                        if split == 2 {
+                                            if !fixture && number<=75000 {
+                                                if let Some(f)=rm10_tail_log.get_or_insert_with(||std::fs::File::create_new("live.tail").ok()){
+                                                    let _=writeln!(f,"{number} {stamp} {elapsed} 2 {failed_chunks}");
+                                                }
+                                            }
+                                        } else if fixture {
                                             let _ = writeln!(log, "{number} {elapsed} {failed_chunks}");
                                         } else if number <= 75000 {
-                                            let _ = writeln!(log, "{number} {stamp} {elapsed} {} {failed_chunks}", u8::from(split));
+                                            let _ = writeln!(log, "{number} {stamp} {elapsed} {} {failed_chunks}", split);
                                         }
                                     }""",
     )
@@ -152,9 +159,8 @@ def prepare_slices(root, patch):
             )?;
             let done = Instant::now();
             packetize_dur += done - start;
-            if part != Some(1) {
-                batch.rm10_trace = Some((frame_number, frame.capture_ts, frame.rm10_capture_us, part == Some(0)));
-            }
+            batch.rm10_trace = Some((frame_number, frame.capture_ts, frame.rm10_capture_us,
+                part.map_or(0, |v| v+1)));
             packet_tx.blocking_send(batch).map_err(|_| ())?;
             let sent = Instant::now();
             send_dur += sent - done;

@@ -58,6 +58,7 @@ typedef struct {
 #ifdef VE_DIRECT_AU
     // Synchronous callback. A nonzero result means no legacy output is needed.
     int (*on_au)(void *opaque,const void *bytes,size_t len);
+    int (*on_split)(void *opaque,const void *bytes,size_t len,int first,int last);
     void *au_context;
 #endif
 #ifdef VE_LAB_TIMING
@@ -269,7 +270,8 @@ int ve_frame_parts(Encoder *v, const void *src, size_t len, void *out, size_t ca
         const void *pos=mpp_packet_get_pos(p);
         if (!pos || !count || count>cap-n || (i && !last)) goto fail;
 #ifdef VE_DIRECT_AU
-        if (!part && v->on_au && v->on_au(v->au_context,pos,count)) {
+        if ((!part && v->on_au && v->on_au(v->au_context,pos,count)) ||
+            (part && v->on_split && v->on_split(v->au_context,pos,count,i==0,last))) {
             // Direct sink consumed the borrowed packet before MPP releases it.
         } else
 #endif

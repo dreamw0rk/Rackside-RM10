@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-// Whole-frame Moonlight handoff. The only writer is the MPP capture thread.
+// Moonlight HEVC handoff. The only writer is the MPP capture thread.
 #pragma once
 #include <errno.h>
 #include <fcntl.h>
@@ -43,7 +43,7 @@ static inline int au_demand(void) {
 }
 
 typedef struct {
-    int fd, enabled, mirror;
+    int fd, enabled, mirror, partial;
     uint64_t stamp, ready;
     uint8_t flags;
 } AuLink;
@@ -57,6 +57,7 @@ static inline void au_close(AuLink *link) {
 static inline void au_begin(AuLink *link, ino_t ino, int *key, uint64_t stamp, int w, int h) {
     link->stamp = stamp;
     link->ready = 0;
+    link->partial = 0;
     if (!link->enabled)
         return;
     if (link->fd >= 0) {
@@ -98,7 +99,7 @@ static inline uint64_t au_clock(void) {
 // The borrowed packet remains valid through sendmsg. On a partial write,
 // either finish that AU within the deadline or close this byte stream. A new
 // connection always starts with IDR. Never block capture behind a slow reader.
-static inline int au_send(AuLink *link, const void *data, size_t count) {
+static inline int au_send(AuLink *link, const void *data, size_t count, uint64_t ready) {
     uint8_t header[13];
     uint32_t size = (uint32_t)count;
     if (count < 5 || count > (8U << 20))
@@ -108,7 +109,7 @@ static inline int au_send(AuLink *link, const void *data, size_t count) {
     header[12] = link->flags;
     struct iovec v[] = {{header, sizeof(header)}, {(void *)data, count}};
     struct msghdr msg = {.msg_iov = v, .msg_iovlen = 2};
-    uint64_t until = link->ready + 8000;
+    uint64_t until = ready + 8000;
     while (msg.msg_iovlen) {
         ssize_t bytes = sendmsg(link->fd, &msg, MSG_NOSIGNAL | MSG_DONTWAIT);
         if (bytes > 0) {
@@ -138,7 +139,29 @@ static inline int au_send(AuLink *link, const void *data, size_t count) {
 static inline int au_packet(void *opaque, const void *data, size_t count) {
     AuLink *link = opaque;
     link->ready = au_clock();
-    if (link->enabled && link->fd >= 0 && au_send(link, data, count))
+    if (link->enabled && link->fd >= 0 && au_send(link, data, count, link->ready))
         au_close(link);
     return link->enabled && !link->mirror;
+}
+
+// Native split HEVC only. IDRs and small or one-piece frames use the
+// complete legacy output for a single send after EOI. Never resubmit the
+// first bytes after committing a prefix, even on a writer timeout.
+static inline int au_split(void *opaque, const void *data, size_t count, int first, int last) {
+    AuLink *link = opaque;
+    uint64_t ready = au_clock();
+    if (first) {
+        if (last || (link->flags & 1) || count < 4096 || count > 163840)
+            return 0;
+        link->partial = 1;
+        link->ready = ready;
+        link->flags |= 0x80;
+    } else {
+        if (!link->partial)
+            return 0;
+        link->flags ^= 0xc0;
+    }
+    if (link->fd >= 0 && au_send(link, data, count, ready))
+        au_close(link);
+    return !link->mirror;
 }

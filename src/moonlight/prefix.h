@@ -14,12 +14,14 @@ static int lab_marker(const char *name) {
     return !lstat(name, &info) && S_ISREG(info.st_mode);
 }
 
-static enum split_mode split_mode_for_lease(int w, int h) {
+static enum split_mode split_mode_for_lease(int w, int h, int direct) {
     struct utsname kernel;
     struct stat peer;
     if (w != 2304 || h != 1440 || uname(&kernel) ||
         strcmp(kernel.release, "6.12.69-rm10-slice1")) return FRAME_WHOLE;
 
+    if (direct)
+        return lab_marker(ML_STATE "live-native-slices") ? FRAME_EARLY : FRAME_WHOLE;
     // A killed source may leave an owned socket on disk. Only split
     // when the new session explicitly requests it.
     if (lab_marker(ML_STATE "live-slices")) {

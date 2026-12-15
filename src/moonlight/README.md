@@ -10,7 +10,7 @@ This video, keyboard and mouse prototype pairs one Mac with a RAM-only service o
 * The transport is bound to the SSH destination. The peer must match the SSH source IP. The pinned build restricts TCP and stream peers, disables network PIN entry and discovery, requests encrypted video and requires HEVC 1080p60, 1200p60 or 1440p60 before starting the source. Pairing is separate from Rackside web authentication. PINs go over the pinned SSH connection. The synthetic comparison listener only runs in bench mode.
 * This is a prototype with no security audit. The trusted computer's IP must remain stable. Use the Mac's local connection to the board, with no SSH proxy or forwarding. Session credentials on the board are ephemeral under /run. The client and benchmark credentials in build/private must stay local.
 
-## Native whole-frame HDMI transport
+## Native HDMI transport
 
 `run_board live` selects `--video direct`. The authenticated Rust session
 binds a private Unix stream socket before publishing the lease. The socket
@@ -29,9 +29,62 @@ made while uStreamer sees demand, including its client-expiry interval.
 Capture can run with no memsink reader.
 
 Use `run_board live --video python` for the previous bridge or the
-experimental 6.12 slice protocol. The default direct backend sends whole
+older Python-based 6.12 slice protocol. The default direct backend sends whole
 frames. The synthetic `bench` service retains its original Python source.
 Reinstalling a live service interrupts viewing and preserves pairing.
+
+### Packetizer and UDP backends
+
+On AArch64 the video packetizer caches Moonlight's nanors parity
+coefficients and evaluates each GF(256) product with two NEON nibble
+lookups. Other targets retain fec-rs. The video path reuses up to four
+buffers per pool with a 2 MiB per-buffer retention cap. It appends each
+FEC block to the outgoing allocation. Dropping the owned batch after
+UDP completion returns storage to the pool. This keeps RTP padding zeroed
+and excluded IV/tag bytes outside parity calculations.
+
+The live and bench deploy actions accept three `--udp` modes.
+
+* `segments` (default) uses Linux sendmmsg with a UDP_SEGMENT control
+  message on multi-shard entries. Entries respect both the kernel's
+  advertised GSO limit and the IPv4 payload cap. A failed segmented
+  send retries only the unsent suffix as individual datagrams.
+* `mmsg` batches up to 32 distinct UDP datagrams per syscall.
+* `gso` preserves the upstream quinn-udp sender. This mode also uses
+  the new packetizer and pools. Use the earlier commit for a full baseline.
+
+The video path retains the original encrypted Moonlight shard layout,
+FEC ratio, sequence counters and frame numbering. The ARM64 Linux
+`wire` example emits a synthetic packet corpus to stdout. Its SHA-256
+on the original packetizer and the optimized version is
+`35fe80c03da6f3602975fb85211836d3940ecb0487e9c295e5ac2ca77cc50b6b`.
+The `mmsg_check` example exercises UDP message ordering across batch
+boundaries on Linux loopback. Build examples with the same Cargo target
+and environment as the server.
+
+### Native HEVC slices on the test kernel
+
+The direct mode can also stream two MPP partitions on the lab kernel
+`6.12.69-rm10-slice1` at 2304×1440. Before starting an authenticated
+session, opt in with an empty `live-native-slices` file inside the service
+state directory. Remove it before the next session to switch back.
+The marker is ignored on other kernels and resolutions. This uses the
+full captured DMA frame as the encoder input. Only MPP output and
+network transfer overlap.
+
+The C callback sends a non-IDR prefix directly from MPP, followed by
+the corresponding suffix on the same private socket. Both carry the
+same capture timestamp. IDRs, tiny first partitions and single-packet
+frames use one complete access unit. An incomplete stream is discarded
+and a reconnect forces IDR. The Rust sender emits complete RTP shards
+for the first FEC group and carries its remainder into the second.
+A concurrent browser still needs the full frame in shared memory.
+
+For a split test, archive the additional `live.tail` as LABEL.tail
+and move it out of the state directory before the next session.
+`test/au_report.py` records the first and final UDP batches separately.
+The final timing requires a matching frame ID and capture timestamp.
+The encode and handoff fields refer to the first delivered part.
 
 ### Timing the handoff
 

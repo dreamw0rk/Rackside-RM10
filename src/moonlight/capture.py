@@ -155,7 +155,7 @@ src.write_text(
             }
             struct sockaddr_un addr={.sun_family=AF_UNIX};
             s->au.enabled=au_address(st.st_ino,&addr);
-            enum split_mode mode=s->au.enabled ? FRAME_WHOLE : split_mode_for_lease(w,h);
+            enum split_mode mode=split_mode_for_lease(w,h,s->au.enabled);
             int rows=mode==FRAME_WHOLE ? 0 : 23;
             s->moon_early=mode==FRAME_EARLY;
             if (s->moon_rows!=rows || (s->moon_kbps ? s->moon_kbps : 20000)!=(int)kbps) {
@@ -174,11 +174,15 @@ src.write_text(
         s->moon=1;
         au_begin(&s->au,st.st_ino,key,now,w,h);
         s->video->on_au=au_packet;
+        int early=s->moon_early && s->au.enabled;
+        s->video->on_split=early ? au_split : NULL;
         s->video->au_context=&s->au;
         out[0]='H';
         int bytes=ve_frame_parts(s->video,data,s->tiles->bytes,out+1,MAX_ACCESS-1,*key,fd,imported,
-                                 s->moon_early && !*key ? post_prefix : NULL, &now);
+                                 s->moon_early && !early && !*key ? post_prefix : NULL, &now);
         s->video->on_au=NULL;
+        s->video->on_split=NULL;
+        if(early && bytes>0 && !s->au.partial) au_packet(&s->au,out+1,bytes);
         if(s->trace_au>=0 && s->au.ready && bytes>0){
             struct stat info;
             if(fstat(s->trace_au,&info) || info.st_size>(8<<20) ||
@@ -190,7 +194,7 @@ src.write_text(
         }
         // Release a waiting reader even when this is a forced IDR. The
         // payload stays whole and the wakeup carries only the timestamp.
-        if (s->moon_early && *key) post_prefix(&now,NULL,0);
+        if (s->moon_early && !early && *key) post_prefix(&now,NULL,0);
         return bytes>0 ? bytes+1 : -1;
     }
     if (s->moon) {

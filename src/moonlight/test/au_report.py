@@ -1,4 +1,4 @@
-"""Compare whole-frame HEVC paths using monotonic timestamps, never video."""
+"""Compare whole and split HEVC paths using monotonic timestamps, never video."""
 
 import argparse
 import json
@@ -26,7 +26,18 @@ def sample(folder, label, clocks, seconds=8):
     sent = rows("socket", 5)
     ingress = unique(rows("ingress", 2))
     client = unique(numbers(folder / "build" / (label + "-0-live.client"), 6, True))
-    unique(sent)
+    tails = unique(rows("tail", 5)) if (folder / (label + ".tail")).exists() else {}
+    by_id = unique(sent)
+    for fid, stamp, last, marker, failed in tails.values():
+        head = by_id.get(fid)
+        if (
+            not head
+            or head[1] != stamp
+            or head[3] != 1
+            or marker != 2
+            or last < head[2]
+        ):
+            raise ValueError("Unmatched HEVC tail")
     unique(ready)
     sockets = unique(sent, 1)
     if (
@@ -45,7 +56,9 @@ def sample(folder, label, clocks, seconds=8):
         or not all(a[0] < b[0] for a, b in zip(ready, ready[1:]))
     ):
         raise ValueError("Incomplete or unordered measurement window")
-    result = dict(encode=[], handoff=[], udp=[], decode=[], end_to_end=[], gap=[])
+    result = dict(
+        first_udp=[], encode=[], handoff=[], udp=[], decode=[], end_to_end=[], gap=[]
+    )
     counts = dict(
         produced=0,
         imported=0,
@@ -54,6 +67,8 @@ def sample(folder, label, clocks, seconds=8):
         sent=0,
         decoded=0,
         failed_chunks=0,
+        split=0,
+        missing_tail=0,
         bytes=0,
         pauses_40ms=0,
     )
@@ -97,10 +112,18 @@ def sample(folder, label, clocks, seconds=8):
         if source not in sockets:
             continue
         fid, _, elapsed, split, failed = sockets[source]
-        if split or elapsed < 0:
-            raise ValueError("Expected a whole frame")
-        counts["sent"] += 1
+        if split not in (0, 1) or elapsed < 0:
+            raise ValueError("Bad HEVC timing")
+        result["first_udp"].append(elapsed)
         counts["failed_chunks"] += failed
+        if split:
+            counts["split"] += 1
+            if fid not in tails:
+                counts["missing_tail"] += 1
+                continue
+            elapsed = tails[fid][2]
+            counts["failed_chunks"] += tails[fid][4]
+        counts["sent"] += 1
         result["udp"].append(elapsed)
         if fid not in client:
             continue

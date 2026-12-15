@@ -93,7 +93,7 @@ fn forward(
         } else {
             (None, None)
         };
-        let mut data = vec![0; len];
+        let mut data = mooncrater::rm10::AU.get(len);
         pipe.read_exact(&mut data)?;
         let arrived = now_us();
         let age = arrived.saturating_sub(us);
@@ -148,7 +148,7 @@ fn forward(
                 requested = false;
                 continue;
             }
-            let mut bytes = vec![0; n];
+            let mut bytes = mooncrater::rm10::AU.get(n);
             pipe.read_exact(&mut bytes)?;
             if complete.try_send(bytes).is_err() && !wait_key {
                 wait_key = true;

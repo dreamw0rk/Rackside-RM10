@@ -154,3 +154,7 @@ patch(
 from slices import prepare_slices  # noqa: E402
 
 prepare_slices(root, patch)
+
+from transport import prepare_transport  # noqa: E402
+
+prepare_transport(root, patch)

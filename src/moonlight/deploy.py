@@ -355,7 +355,15 @@ def remote():
                 str(a / "demand.py"),
             )
         backend = sys.argv[2] if cmd == "live" and len(sys.argv) > 2 else "python"
-        service(unit, "-E", "RM10_VIDEO=" + backend, str(a / "rm10-moonlight"))
+        udp = sys.argv[3] if len(sys.argv) > 3 else "segments"
+        service(
+            unit,
+            "-E",
+            "RM10_VIDEO=" + backend,
+            "-E",
+            "RM10_UDP=" + udp,
+            str(a / "rm10-moonlight"),
+        )
         time.sleep(1.6)
         run("systemctl", "is-active", "--quiet", unit)
         run("systemctl", "is-active", "--quiet", ws if cmd == "bench" else demand)
@@ -400,7 +408,12 @@ def main():
         choices=("direct", "python"),
         help="Live whole-frame C/Rust transport or legacy Python bridge (default direct).",
     )
+    p.add_argument(
+        "--udp", choices=("gso", "mmsg", "segments"), help="Kernel UDP batching mode"
+    )
     args = p.parse_args()
+    if args.udp and args.action not in ("live", "bench"):
+        p.error("--udp applies only to live or bench")
     if args.video and args.action != "live":
         p.error("--video applies only to live")
     if args.crypto and args.action not in ("bench", "live"):
@@ -466,6 +479,7 @@ def main():
                 inspect.getsource(remote) + "\nremote()",
                 args.action,
                 args.video or "direct",
+                args.udp or "segments",
             ]
         ),
     ]

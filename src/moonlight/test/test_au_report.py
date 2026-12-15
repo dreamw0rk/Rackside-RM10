@@ -57,6 +57,22 @@ class WholeFrame(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unbracketed"):
             self.analyze()
 
+    def test_measures_final_send_for_split(self):
+        path = self.folder / "a.socket"
+        path.write_text(
+            path.read_text().replace("4000001 12000 0 0", "4000001 8000 1 0")
+        )
+        (self.folder / "a.tail").write_text("10 4000001 12500 2 0\n")
+        row = self.analyze()
+        self.assertEqual(row["split"], 1)
+        self.assertEqual(row["ms"]["udp"]["maximum"], 12.5)
+        self.assertEqual(row["ms"]["first_udp"]["maximum"], 12)
+
+    def test_tail_must_match_timestamp(self):
+        (self.folder / "a.tail").write_text("10 4000002 12500 2 0\n")
+        with self.assertRaisesRegex(ValueError, "Unmatched"):
+            self.analyze()
+
     def test_no_duplicate_runs(self):
         with self.assertRaisesRegex(ValueError, "Repeated"):
             report(self.folder, self.folder / "clock", ["a", "a"], 1)
