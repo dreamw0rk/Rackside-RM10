@@ -1,10 +1,11 @@
 # RM10 dual HEVC 4:2:2 experiment
 
-The bench takes a synthetic NV16 desktop at 2304 × 1440. It runs two HEVC
+The [adaptive HDMI experiment](ADAPTIVE.md) extends this synthetic bench.
+
+The original bench takes a synthetic NV16 desktop at 2304 × 1440. It runs two HEVC
 Main encoders through MPP on the RM10 and requires two hardware VideoToolbox
 decoders on Apple Silicon. The Mac combines their decoded planes with NEON.
-The receiver is a standalone measurement client. This directory does not
-install firmware, change Moonlight, or open HDMI or HID devices.
+The receiver is a standalone measurement client. The synthetic bench runs separately from HDMI capture and HID.
 
 ## Two representations of the same color
 

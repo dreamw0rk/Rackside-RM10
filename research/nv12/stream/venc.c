@@ -102,6 +102,10 @@ void ve_free(Encoder *v) {
 #define VE_HEVC_MAX_KBPS 20000
 #endif
 
+#ifdef VE_ADAPTIVE
+static unsigned ve_text_boost=9;
+#endif
+
 // Explicit opt-in only. 6.1 without the VEPU511 fix cannot poll slice IRQs.
 Encoder *ve_create_parts(int w, int h, int codec, int kbps, int gop, int rows) {
     if (rows && (codec != 265 || rows < ((h+31)/32+1)/2 || rows >= (h+31)/32))
@@ -149,7 +153,12 @@ Encoder *ve_create_parts(int w, int h, int codec, int kbps, int gop, int rows) {
     SET("rc:fps_out_flex", 0); SET("rc:fps_out_num", fps); SET("rc:fps_out_denom", 1);
     SET("rc:gop", gop);
     SET("codec:type", type);
-#ifdef VE_HEVC_TEXT
+#if defined(VE_ADAPTIVE)
+    if (codec==265 && w==2304 && h==1440 && rows==23) {
+        SET("h265:cb_qp_offset", -(int)ve_text_boost);
+        SET("h265:cr_qp_offset", -(int)ve_text_boost);
+    }
+#elif defined(VE_HEVC_TEXT)
     // Tested on the RM10 two-slice desktop path. Spend more bits on Cb/Cr
     // without raising keyframe quality for the entire picture.
     if (codec==265 && w==2304 && h==1440 && rows==23 && kbps==60000) {

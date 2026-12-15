@@ -7,7 +7,11 @@
 #include <arm_neon.h>
 #include <stdint.h>
 #include <stddef.h>
+#ifdef RM10_MAIN_GEOMETRY
+enum { AH=H/3, P=W*H };
+#else
 enum { W = 2304, H = 1440, AH = H/3, P = W*H, PANEL_W = 1200, PANEL_H = 780 };
+#endif
 _Static_assert(W % 32 == 0 && H % 6 == 0, "residual geometry");
 
 static inline void split_uv(const uint8_t *restrict uv, uint8_t *restrict base,
@@ -19,8 +23,10 @@ static inline void split_uv(const uint8_t *restrict uv, uint8_t *restrict base,
         for (int x=0; x<W; x+=32) {
             uint8x16_t t = vld1q_u8(s+x), b = vld1q_u8(s+W+x);
             uint8x16_t u = vld1q_u8(s+x+16), v = vld1q_u8(s+W+x+16);
-            vst1q_u8(base+y*W+x, vrhaddq_u8(t,b));
-            vst1q_u8(base+y*W+x+16, vrhaddq_u8(u,v));
+            if (base) {
+                vst1q_u8(base+y*W+x, vrhaddq_u8(t,b));
+                vst1q_u8(base+y*W+x+16, vrhaddq_u8(u,v));
+            }
             if (!a) continue;
             uint8x16_t d = veorq_u8(vhsubq_u8(t,b), sign);
             uint8x16_t e = veorq_u8(vhsubq_u8(u,v), sign);

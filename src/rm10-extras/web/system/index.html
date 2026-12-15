@@ -10,9 +10,9 @@
 	<link rel="stylesheet" href="../share/css/start.css">
 	<link rel="stylesheet" href="../network/network.css">
 	<link rel="stylesheet" href="../privacy/privacy.css">
-	<link rel="stylesheet" href="system.css?v=hevc22">
+	<link rel="stylesheet" href="system.css?v=adapt1">
 	<link rel="stylesheet" href="../share/css/user.css">
-	<script type="module" src="main.js?v=hevc22"></script>
+	<script type="module" src="main.js?v=adapt1"></script>
 </head>
 <body>
 	<div class="start-box">
@@ -48,6 +48,67 @@
 					</div>
 					<div class="net-small" id="ml-lock" hidden>Disconnect Moonlight to change settings.</div>
 					<div class="net-small" id="ml-color"></div>
+					<details id="ml-options" hidden>
+						<summary>Video settings <span id="ml-summary"></span></summary>
+						<fieldset id="ml-fields">
+							<div class="ml-grid">
+								<label>Preferred HDMI resolution
+									<select id="ml-resolution">
+										<option value="2304x1440">2304 × 1440 · 16∶10</option>
+										<option value="1920x1200">1920 × 1200 · 16∶10</option>
+										<option value="2560x1440">2560 × 1440 · 16∶9</option>
+										<option value="1920x1080">1920 × 1080 · 16∶9</option>
+									</select>
+								</label>
+								<label>Color mode
+									<select id="ml-adaptive">
+										<option value="0">Standard · 4:2:0</option>
+										<option value="1">Adaptive · 4:2:2</option>
+									</select>
+								</label>
+							</div>
+							<p id="ml-warning" class="net-small"></p>
+							<div id="ml-tuning">
+								<div class="ml-grid">
+									<label>Main bitrate limit
+										<select id="ml-cap">
+											<option value="0">Client setting · up to 60 Mbps</option>
+											<option value="10">10 Mbps</option><option value="20">20 Mbps</option>
+											<option value="30">30 Mbps</option><option value="40">40 Mbps</option>
+											<option value="50">50 Mbps</option><option value="60">60 Mbps</option>
+										</select>
+									</label>
+									<label>Text color · chroma QP
+										<select id="ml-boost">
+											<option value="0">0 · Default</option><option value="3">−3</option>
+											<option value="6">−6</option><option value="9">−9 · Tuned</option>
+											<option value="12">−12</option>
+										</select>
+									</label>
+								</div>
+								<div class="ml-grid" id="ml-extra" hidden>
+									<label>Detail bitrate
+										<select id="ml-aux">
+											<option value="5">5 Mbps</option><option value="10">10 Mbps</option>
+											<option value="15">15 Mbps</option><option value="20">20 Mbps</option>
+											<option value="25">25 Mbps</option><option value="30">30 Mbps</option>
+										</select>
+									</label>
+									<label>Stillness before detail (ms)<input type="number" id="ml-idle" min="150" max="2000" required></label>
+									<label>Resend detail every (ms)<input type="number" id="ml-repeat" min="500" max="10000" required></label>
+									<label>Maximum wait per still frame (µs)<input type="number" id="ml-wait" min="0" max="3500" required></label>
+								</div>
+							</div>
+							<p class="net-small">Settings last until reboot. Match the resolution in Moonlight. An attached loop-out monitor can override the HDMI preference.</p>
+							<div class="sy-row">
+								<span class="net-small" id="ml-saved" role="status"></span>
+								<div class="sy-buttons">
+									<button type="button" id="ml-revert">Cancel</button>
+									<button type="button" id="ml-save" class="primary">Apply</button>
+								</div>
+							</div>
+						</fieldset>
+					</details>
 					<div class="net-error" role="alert" id="ml-error" hidden></div>
 				</div>
 			</section>

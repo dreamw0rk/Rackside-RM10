@@ -66,6 +66,7 @@ static int verbose;
 static bool mac_fallback;          /* opt-in only, with -M and TX1 alone */
 static unsigned bus_errors;       /* completed I2C retries which still failed */
 static int aspect_mode;            /* -M prefers 2304x1440, -W prefers 1920x1200 */
+static bool headless_1080;
 static bool prefer_qhd;            /* -Q: make the headless timing preferred */
 static bool offer_qhd;             /* -q: optional extra timing without a loop-out monitor */
 static unsigned hpd_low_ms = 4000;  /* shorter pulses make macOS re-read the EDID but keep its mode */
@@ -1225,7 +1226,7 @@ static void refresh_edid(struct state *s, bool force)
 			return;
 		memcpy(rx, s->rx_edid, 256);
 	} else {
-		bool allow_4k = !monitor || (mon_blocks == 2 && sink_takes_4k30(mon, mon_blocks));
+		bool allow_4k = !monitor ? !headless_1080 : (mon_blocks == 2 && sink_takes_4k30(mon, mon_blocks));
 		bool hdr = false;
 		if (build_rx_edid(cap, allow_4k, (monitor && mon_blocks == 2) ? mon : NULL, rx, &hdr)) {
 			if (!s->edid_failing)
@@ -1456,9 +1457,11 @@ int main(int argc, char **argv)
 	aspect_mode = 'M';
 #endif
 	int opt;
-	while ((opt = getopt(argc, argv, "vFqQMWl:p:w:")) != -1) {
+	while ((opt = getopt(argc, argv, "vFHqQMWl:p:w:")) != -1) {
 		if (opt == 'v')
 			verbose = 1;
+		else if (opt == 'H')
+			headless_1080 = true;
 		else if (opt == 'F')
 			mac_fallback = true;
 		else if (opt == 'q' || opt == 'Q' || opt == 'M' || opt == 'W') {
@@ -1472,10 +1475,11 @@ int main(int argc, char **argv)
 		else if (opt == 'w')
 			watch_path = optarg;
 		else {
-			fprintf(stderr, "usage: %s [-v] [-q|-Q|-M [-F]|-W] [-l hpd_low_ms] [-p privacy_file] [-w watch_path]\n", argv[0]);
+			fprintf(stderr, "usage: %s [-v] [-q|-Q|-M [-F]|-W|-H] [-l hpd_low_ms] [-p privacy_file] [-w watch_path]\n", argv[0]);
 			return 2;
 		}
 	}
+	if (headless_1080 && offer_qhd) return 2;
 	if (mac_fallback && aspect_mode != 'M') {
 		fprintf(stderr, "-F requires -M\n");
 		return 2;

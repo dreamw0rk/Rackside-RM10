@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: GPL-2.0
+// HEVC suffix SEI, user_data_unregistered. All sizes before escaping.
+// One independent detail IDR, or just its generation for an unchanged frame.
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+enum { DETAIL_LIMIT=114688, SEI_LIMIT=180224 };
+static const uint8_t detail_id[16]={0x32,0x45,0xc5,0x73,0x71,0xb6,0x42,0x83,
+                                    0x9a,0xa6,0x31,0x32,0x32,0x48,0x56,0x01};
+static inline size_t detail_sei(uint8_t *out,size_t cap,uint32_t generation,
+                                const uint8_t *data,size_t n) {
+    if(!generation || n>DETAIL_LIMIT || cap<64+n+n/2+(n+20)/255) return 0;
+    uint8_t *p=out;
+    const uint8_t head[]={0,0,0,1,40<<1,1,5};
+    memcpy(p,head,sizeof(head)); p+=sizeof(head);
+    size_t sz=20+n;
+    while(sz>=255) { *p++=255; sz-=255; }
+    *p++=(uint8_t)sz;
+    memcpy(p,detail_id,16); p+=16;
+    for(size_t i=0;i<4+n;i++){
+        uint8_t b=i<4?(uint8_t)(generation>>(24-8*i)):data[i-4];
+        if(b<=3 && !p[-1] && !p[-2]) *p++=3;
+        *p++=b;
+    }
+    *p++=128;
+    return (size_t)(p-out);
+}
+// Returns 1 only for an exact UUID, validated size and complete trailing bits.
+static inline int read_detail(const uint8_t *p,size_t len,uint32_t *gen,uint8_t *dst,size_t *size) {
+    if(len<24 || p[0]!=80 || p[1]!=1 || p[2]!=5) return 0;
+    size_t i=3,sz=0;
+    while(i<len && p[i]==255 && sz<=DETAIL_LIMIT+20) { sz+=255; ++i; }
+    if(i==len) return 0;
+    sz+=p[i++];
+    if(sz<20 || sz>DETAIL_LIMIT+20 || sz>=len-i || memcmp(p+i,detail_id,16)) return 0;
+    i+=16;
+    uint32_t g=0;
+    for(size_t j=0;j<sz-16;j++){
+        if(i>=len) return 0;
+        if(p[i]==3 && !p[i-1] && !p[i-2]) {
+            if(++i>=len || p[i]>3) return 0;
+        }
+        if(j<4) g=(g<<8)|p[i++];
+        else dst[j-4]=p[i++];
+    }
+    if(!g || i==len || p[i++]!=128) return 0;
+    while(i<len) if(p[i++]) return 0;
+    *gen=g; *size=sz-20;
+    return 1;
+}

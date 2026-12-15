@@ -10,6 +10,9 @@
 #include <string.h>
 #include <time.h>
 
+#ifdef RM10_ADAPTIVE
+#include "moon-client.h"
+#endif
 static VTDecompressionSessionRef vt;
 static CMVideoFormatDescriptionRef fmt;
 static FILE *stats;
@@ -167,6 +170,10 @@ static void output(void *ref, void *ctx, OSStatus s, VTDecodeInfoFlags flags,
                    CVImageBufferRef image, CMTime t, CMTime d) {
   if (!s && image) {
     *(uint64_t *)ctx = now();
+#ifdef RM10_ADAPTIVE
+    if(current_frame) CVPixelBufferRelease(current_frame);
+    current_frame=CVPixelBufferRetain(image);
+#endif
     pixels_w = (int)CVPixelBufferGetWidth(image);
     pixels_h = (int)CVPixelBufferGetHeight(image);
     if (!atomic_load(&color_seen) && !atomic_exchange(&color_seen, 1))
@@ -177,6 +184,9 @@ static void output(void *ref, void *ctx, OSStatus s, VTDecodeInfoFlags flags,
   }
 }
 void reset_decoder(void) {
+#ifdef RM10_ADAPTIVE
+  detail_reset();
+#endif
   free(fixture);
   fixture = NULL;
   used = 0;
@@ -203,7 +213,10 @@ void reset_decoder(void) {
 }
 void recording(const char *file, int test) {
   reset_decoder();
-  stats = fopen(file, "w");
+  stats = fopen(file ? file : "/dev/null", "w");
+#ifdef RM10_ADAPTIVE
+  if (file) detail_open(file);
+#endif
   synth = test;
   count = errors = ended = pixels_w = pixels_h = 0;
 }
@@ -279,6 +292,10 @@ static int process(const uint8_t *au, int size, int num, uint64_t arrived,
   uint8_t *buf = malloc((size_t)size * 2);
   if (!buf)
     return DR_NEED_IDR;
+#ifdef RM10_ADAPTIVE
+  requested_id=0;
+  side_size=0;
+#endif
   const uint8_t *ps[3] = {0};
   size_t lens[3] = {0};
   while (size > 5 && !au[size - 1])
@@ -291,6 +308,12 @@ static int process(const uint8_t *au, int size, int num, uint64_t arrived,
     int next = find_start(au, off + 2, size);
     int type = (au[off] >> 1) & 63;
     size_t n = next - off;
+#ifdef RM10_ADAPTIVE
+    if (type==40 && read_detail(au+off,n,&requested_id,side_au,&side_size)) {
+      i=next;
+      continue;
+    }
+#endif
     if (type >= 32 && type <= 34) {
       ps[type - 32] = au + off;
       lens[type - 32] = n;
@@ -330,6 +353,10 @@ static int process(const uint8_t *au, int size, int num, uint64_t arrived,
       fprintf(stderr, "VT error %d frame %d\n", s, num);
     return DR_NEED_IDR;
   }
+#ifdef RM10_ADAPTIVE
+  int enhanced=detail_finish(num,&done);
+  if (display_sink) display_sink(current_frame,enhanced?uv422:NULL);
+#endif
   count++;
   fprintf(stats, "%d %llu %llu %llu %d %d ", num, arrived, start, done, host,
           size);

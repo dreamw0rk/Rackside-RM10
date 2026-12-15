@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: GPL-2.0
+// Optional worker in a separate process. The DVBM kernel checks process ownership
+// of each HEVC submission. No extra DMA import or pixel read on the primary.
+#pragma once
+#define RM10_MAIN_GEOMETRY
+#include "residual.h"
+#include "selfpath.h"
+#include "extension.h"
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <stddef.h>
+
+struct tuning {
+    unsigned enabled,cap,qp,detail,settle,repeat,wait;
+};
+static struct tuning get_tuning(void) {
+    struct tuning t={0,0,9,20,150,5000,0},q;
+    FILE *f=fopen("/run/rm10-moonlight/video","r");
+    if(!f) return t;
+    int n=fscanf(f,"%u %u %u %u %u %u %u",&q.enabled,&q.cap,&q.qp,&q.detail,
+                  &q.settle,&q.repeat,&q.wait);
+    fclose(f);
+    if(n==7 && q.enabled<=1 && (!q.cap || (q.cap>=5 && q.cap<=60)) &&
+       q.qp<=12 && q.detail>=5 && q.detail<=30 && q.settle>=150 && q.settle<=2000 &&
+       q.repeat>=500 && q.repeat<=10000 && q.wait<=3500) t=q;
+    return t;
+}
+
+struct decision {
+    int64_t sof;
+    uint32_t generation;
+    uint32_t bytes;
+    uint8_t data[DETAIL_LIMIT];
+};
+#define DECISION offsetof(struct decision,data)
+
+// UV must match in full. Luma-only edits require no chroma refresh.
+// Nothing derived from the desktop is persisted or logged by this worker.
+static int same_scene(const uint8_t *a, const uint8_t *b) {
+    return memcmp(a+P,b+P,P)==0;
+}
+static void side_worker(int sock,struct tuning t) {
+    char go;
+    if(recv(sock,&go,1,0)!=1 || go!='G') return;
+    struct side_cam cam;
+    if(side_open(&cam)) return;
+    Encoder *enc=ve_create_parts(W,AH,265,(int)t.detail*1000,1,0);
+    uint8_t *mapped=enc?mpp_buffer_get_ptr(enc->buffer):NULL;
+    struct decision *note=calloc(1,sizeof(*note));
+    uint8_t *prior=malloc(2*P),*out=malloc(P);
+    if(!enc || !mapped || !note || !prior || !out) goto done;
+    uint32_t generation=0,valid=0;
+    int64_t since=0,attempt=0;
+    int produced=0;
+    for(;;) {
+        struct pollfd p[2]={{cam.fd,POLLIN,0},{sock,POLLIN,0}};
+        if(poll(p,2,800)<=0 || p[1].revents || !(p[0].revents&POLLIN)) break;
+        struct v4l2_buffer b;
+        int status=side_next(&cam,&b);
+        if(status<0) break;
+        if(!status) continue;
+        int64_t sof=(int64_t)b.timestamp.tv_sec*1000000000+(int64_t)b.timestamp.tv_usec*1000;
+        const uint8_t *pic=cam.ptr[b.index];
+        int same=since && same_scene(pic,prior);
+        if(!same) {
+            since=sof;
+            valid=0;
+            produced=0;
+            memcpy(prior+P,pic+P,P);
+        }
+        if(side_queue(&cam,b.index)) break;
+        int settled=same && sof-since>=(int64_t)t.settle*1000000;
+        note->sof=sof;
+        note->generation=settled ? valid : 0;
+        note->bytes=settled ? produced : 0;
+        ssize_t sent=send(sock,note,DECISION+note->bytes,MSG_DONTWAIT|MSG_NOSIGNAL);
+        if(sent<0 && errno!=EAGAIN) break;
+        if(sent>0) produced=0;
+        if(!settled || produced || (valid && sof-attempt<(int64_t)t.repeat*1000000) ||
+           sof-attempt<500000000) continue;
+        attempt=sof;
+        if(mpp_buffer_sync_begin(enc->buffer)) break;
+        split_uv(prior+P,NULL,mapped);
+        if(mpp_buffer_sync_end(enc->buffer)) break;
+        int n=ve_frame(enc,mapped,P/2,out,P,1);
+        if(n<6) break;
+        if(n>DETAIL_LIMIT) continue;
+        memcpy(note->data,out,(size_t)n);
+        produced=n;
+        valid=++generation;
+    }
+done:
+    side_close(&cam);
+    ve_free(enc);
+    free(note); free(out); free(prior);
+}
+
+struct enhancement {
+    pid_t pid;
+    int sock,waiting;
+    unsigned deadline_us,cache_id,published;
+    int64_t prev_sof;
+    uint64_t applied,full,late,moving;
+    struct decision note;
+    uint8_t encoded[SEI_LIMIT];
+    size_t len;
+};
+
+static struct enhancement *side_start(struct tuning t) {
+    if(!t.enabled) return NULL;
+    struct enhancement *s=calloc(1,sizeof(*s));
+    int pair[2];
+    if(!s || socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,pair)) {
+        free(s);
+        return NULL;
+    }
+    pid_t parent=getpid();
+    s->pid=fork();
+    if(!s->pid) {
+        if(prctl(PR_SET_PDEATHSIG,SIGKILL) || getppid()!=parent ||
+           dup2(pair[1],3)<0 || syscall(SYS_close_range,4u,~0u,0u)) _exit(1);
+        // MPP initializes DMA heap descriptors before main(). Re-exec to
+        // reacquire them and isolate the auxiliary context from DVBM.
+        if(fcntl(3,F_SETFD,0)<0 || dup2(STDIN_FILENO,STDOUT_FILENO)<0) _exit(1);
+        execl("/proc/self/exe","picture","adaptive-side",(char *)NULL);
+        _exit(1);
+    }
+    close(pair[1]);
+    if(s->pid<0) { close(pair[0]);free(s);return NULL; }
+    s->sock=pair[0]; s->deadline_us=t.wait;
+    return s;
+}
+static void side_finish(struct enhancement *s) {
+    if(!s) return;
+    if(s->sock>=0) close(s->sock);
+    for(int i=0;i<50;i++) {
+        pid_t n=waitpid(s->pid,NULL,WNOHANG);
+        if(n==s->pid || (n<0 && errno==ECHILD)) { s->pid=0;break; }
+        usleep(10000);
+    }
+    if(s->pid>0) { kill(s->pid,SIGKILL); waitpid(s->pid,NULL,0); }
+    fprintf(stderr,"NV16 applied=%llu updates=%llu late=%llu moving=%llu\n",
+            (unsigned long long)s->applied,(unsigned long long)s->full,
+            (unsigned long long)s->late,(unsigned long long)s->moving);
+    free(s);
+}
+
+// Match the same ISP SOF, or the previous one with a decoder equality guard.
+// On this board selfpath timestamps differ by 1–4 us from the main path.
+// No wait while moving. A missed deadline leaves an ordinary HEVC picture.
+static int augment(struct enhancement *s,int64_t sof,int64_t end,uint8_t *out,int n,int key) {
+    if(!s || s->sock<0) return n;
+    int64_t limit=end+1000LL*s->deadline_us;
+    int64_t prev=s->prev_sof;
+    s->prev_sof=sof;
+    for(int tries=0;tries<8;tries++) {
+        struct decision *d=&s->note;
+        ssize_t got=recv(s->sock,d,sizeof(*d),MSG_DONTWAIT|MSG_TRUNC);
+        if(got<0 && (errno==EAGAIN || errno==EINTR)) {
+            int64_t left=limit-ns();
+            if(!s->waiting || left<=0) break;
+            struct pollfd p={.fd=s->sock,.events=POLLIN};
+            struct timespec tv={.tv_nsec=left};
+            if(ppoll(&p,1,&tv,NULL)<=0) break;
+            continue;
+        }
+        if(got<(ssize_t)DECISION || d->bytes>DETAIL_LIMIT ||
+            (size_t)got!=DECISION+d->bytes) {
+            close(s->sock);s->sock=-1;break;
+        }
+        s->waiting=d->generation!=0;
+        if(d->bytes && d->generation) {
+            s->len=detail_sei(s->encoded,sizeof(s->encoded),d->generation | (!s->deadline_us ? 0x80000000u : 0),d->data,d->bytes);
+            s->cache_id=d->generation;
+        }
+        // Zero-wait mode can use the previous capture only if the receiver
+        // also verifies the two decoded base frames are byte-identical.
+        int delayed=!s->deadline_us && sof>prev && sof-prev<19000000 && prev &&
+                    llabs(d->sof-prev)<250000;
+        if(!delayed && d->sof<sof-250000) continue;
+        if(d->sof>sof+250000) break;
+        if(!d->generation) { s->moving++;return n; }
+        if(!s->len || s->cache_id!=d->generation) break;
+        if(key || s->published!=d->generation) {
+            if((size_t)n+s->len>FULL) break;
+            memcpy(out+n,s->encoded,s->len);
+            n+=(int)s->len;
+            s->full++;
+            s->published=d->generation;
+        } else {
+            size_t bytes=detail_sei(out+n,FULL-n,d->generation | (!s->deadline_us ? 0x80000000u : 0),NULL,0);
+            if(!bytes) break;
+            n+=(int)bytes;
+        }
+        s->applied++;
+        return n;
+    }
+    s->late++;
+    return n;
+}

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0
 // One ISP write, one imported DMA-BUF, one VEPU511 HEVC job per picture.
 #pragma once
+#ifdef VE_ADAPTIVE
+#include "dual422/adaptive.h"
+#endif
 static void live_prefix(void *opaque,const void *data,size_t n) {
     if(wire<0) return;
     struct rm10_live x;
@@ -57,6 +60,14 @@ static int isp_live(const char *length,const char *dest,int refresh) {
     unsigned variant=number(setting_id);
     CHECK(gate>2 && (variant==69 || variant==70) && !ioctl(gate,RM10_VARIANT,&variant));
     CHECK(!setting("RM10_WAIT_FD") && !setting("RM10_DUMMY_FD") && !setting("RM10_LOW_FD"));
+#ifdef VE_ADAPTIVE
+    struct tuning tune=get_tuning();
+    if(session) {
+        if(tune.cap && kbps>(int)tune.cap*1000) kbps=(int)tune.cap*1000;
+        ve_text_boost=tune.qp;
+    }
+    struct enhancement *extra=session ? side_start(tune) : NULL;
+#endif
     Encoder *enc=ve_create_parts(W,H,265,kbps,60,23);
     uint8_t *out=malloc(FULL);
     CHECK(enc && out);
@@ -66,6 +77,9 @@ static int isp_live(const char *length,const char *dest,int refresh) {
     CHECK(dma>=0);
     if(session) CHECK(!ve_pin(enc,dma,FULL));
     usleep(180000);
+#ifdef VE_ADAPTIVE
+    if(extra) send(extra->sock,"G",1,MSG_NOSIGNAL);
+#endif
     pthread_t watcher;
     if(local) {
         setvbuf(stdout,NULL,_IOLBF,0);
@@ -129,6 +143,9 @@ static int isp_live(const char *length,const char *dest,int refresh) {
                    (unsigned long long)r.start,(unsigned long long)r.start,(unsigned long long)x.fe);
         }
         if(!local) {
+#ifdef VE_ADAPTIVE
+            n=augment(extra,x.sof,end,out,n,key);
+#endif
             publish(x.seq,x.sof,end,out,n,key,NULL,pre.n);
             if(wire<0) ended=1;
         }
@@ -137,6 +154,9 @@ static int isp_live(const char *length,const char *dest,int refresh) {
         isp_watch=0;
         CHECK(!pthread_join(watcher,NULL));
     }
+#ifdef VE_ADAPTIVE
+    side_finish(extra);
+#endif
     ve_free(enc);
     close(dma);
     stop_wrap(fd);

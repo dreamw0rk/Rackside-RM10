@@ -161,6 +161,14 @@ static void drain(struct pair_job *j,int fd,uint8_t **map) {
 int main(int argc,char **argv) {
     struct rlimit limit={0,0};
     CHECK(!setrlimit(RLIMIT_CORE,&limit) && getuid()!=0);
+#ifdef VE_ADAPTIVE
+    if (argc==2 && !strcmp(argv[1],"adaptive-side")) {
+        struct tuning t=get_tuning();
+        if(!t.enabled) return 2;
+        side_worker(3,t);
+        return 0;
+    }
+#endif
     if (argc==2 && !strcmp(argv[1],"crop")) { verify_crop(TOP); return 0; }
     int refresh=argc==5 && !strcmp(argv[4],"refresh");
     CHECK(argc==4 || refresh);

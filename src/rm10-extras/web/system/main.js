@@ -531,16 +531,64 @@ function moonlightPanel() {
 	let generation = 0;
 	let current;
 	const buttons = ["ml-normal", "ml-dvbm", "ml-power", "ml-retry"];
+	const options = ["resolution", "adaptive", "cap", "boost", "aux", "idle", "repeat", "wait"];
+	let dirty = false;
+	function showVideo(s, locked) {
+		if (!s.video) return;
+		$("ml-options").hidden = false;
+		$("ml-fields").disabled = locked;
+		if (!dirty) {
+			for (const k of options) $("ml-" + k).value = String(s.video[k]);
+		}
+		const res = $("ml-resolution").value;
+		const dvbm = s.requested === "dvbm" && res === "2304x1440";
+		const adaptive = $("ml-adaptive");
+		if (!dvbm && dirty) adaptive.value = "0";
+		adaptive.disabled = !dvbm;
+		$("ml-tuning").hidden = !dvbm;
+		$("ml-extra").hidden = !dvbm || adaptive.value === "0";
+		$("ml-summary").textContent = (s.signal ? s.signal.replace("x", " × ") : "No signal") +
+			(s.video.adaptive && s.ready === "dvbm" ? " · Adaptive requested" : " · 4:2:0");
+		const warning = !dvbm ? "Full-frame capture uses 4:2:0. Select DVBM and 2304 × 1440 for adaptive color." :
+			adaptive.value === "1" ? "Experimental. The enhanced Mac client restores color on still frames. Stock Moonlight shows 4:2:0. Detail traffic adds to the main bitrate." :
+			"Standard HEVC works with stock Moonlight. Color tuning applies to DVBM at 2304 × 1440.";
+		$("ml-warning").textContent = warning + (res === s.video.resolution ? "" :
+			" Changing resolution interrupts HDMI. Your remote desktop may need to reconnect.");
+		$("ml-save").disabled = $("ml-revert").disabled = locked || !dirty;
+	}
+	$("ml-fields").oninput = () => {
+		dirty = true;
+		$("ml-saved").textContent = "Unsaved changes";
+		showVideo(current, false);
+	};
+	$("ml-revert").onclick = () => {
+		dirty = false;
+		$("ml-saved").textContent = "";
+		showVideo(current, false);
+	};
+	$("ml-save").onclick = () => {
+		if (!dirty || updating || current.busy || current.session) return;
+		const video = {};
+		for (const key of options) {
+			const node = $("ml-" + key);
+			if (!node.reportValidity()) return;
+			video[key] = key === "resolution" ? node.value : Number(node.value);
+		}
+		if (video.resolution !== current.video.resolution &&
+			!window.confirm("Switch HDMI to " + video.resolution.replace("x", " × ") + "? This interrupts the signal. The previous setting will be restored if the new timing is unavailable.")) return;
+		load("video", video);
+	};
 	function render(s) {
 		current = s;
 		const waiting = s.busy || updating;
 		const fallback = s.ready === "normal" && s.requested === "dvbm";
 		const locked = waiting || s.session;
+		showVideo(s, locked);
 		const label = waiting ? "Checking…" : s.session ? "Connected" : s.running ? "Ready" : s.enabled ? "Unavailable" : "Off";
 		$("ml-state").textContent = label;
 		$("ml-state").className = "sy-badge" + (waiting || fallback || (!s.running && s.enabled) ? " warn" : s.running ? " ok" : "");
 		const colors = {srgb: "sRGB", bt709: "BT.709", bt601: "BT.601", bt2020: "BT.2020"};
-		$("ml-color").textContent = "HDMI input · " + (colors[s.hdmi] || "Unknown color space") + "  ·  HEVC output · 8-bit 4:2:0";
+		$("ml-color").textContent = "HDMI input · " + (colors[s.hdmi] || "Unknown color space") + "  ·  Base stream · HEVC 8-bit 4:2:0";
 		const path = s.ready === "dvbm" ? "DVBM" : "Full frame";
 		const mode = s.running ? "H.265 · " + path + (fallback ? " (fallback)" : "") + " · " : "";
 		$("ml-detail").textContent = updating ? "Applying settings…" : mode + (s.enabled ? "Starts at boot" : "Autostart off");
@@ -559,7 +607,7 @@ function moonlightPanel() {
 		$("ml-retry").hidden = !s.configured || !fallback;
 		$("ml-retry").disabled = locked;
 	}
-	async function load(action) {
+	async function load(action, video) {
 		if (updating || (!action && (pending || document.hidden))) return;
 		const token = ++generation;
 		pending = true;
@@ -569,8 +617,12 @@ function moonlightPanel() {
 			$("ml-error").hidden = true;
 		}
 		try {
-			const result = await call(action ? "POST" : "GET", "moonlight", action ? {action} : undefined);
+			const result = await call(action ? "POST" : "GET", "moonlight", action ? {action, video} : undefined);
 			if (token !== generation) return;
+			if (action === "video") {
+				dirty = false;
+				$("ml-saved").textContent = "Applied until reboot";
+			}
 			supported = true;
 			$("moonlight").hidden = false;
 			updating = false;
@@ -586,6 +638,7 @@ function moonlightPanel() {
 				$("ml-error").dataset.offline = "1";
 				$("ml-state").textContent = "Offline";
 				for (const id of buttons) $(id).disabled = true;
+				$("ml-fields").disabled = true;
 			}
 			$("ml-error").textContent = ex.message;
 			$("ml-error").hidden = false;

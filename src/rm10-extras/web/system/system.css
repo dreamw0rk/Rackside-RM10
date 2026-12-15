@@ -64,3 +64,16 @@ div.start-box div.start.net { width: min(800px, 100%); }
 	.net .sy-row > div, .net .sy-image > div { min-width: 0; }
 	.net .sy-token input { min-width: 0; }
 }
+
+#ml-options { margin-top: 12px; border-top: 1px solid #46505b; padding-top: 12px; }
+#ml-options summary { cursor: pointer; font-weight: 600; }
+#ml-summary { margin-left: 8px; font-size: 13px; color: #a7cbe8; font-weight: normal; }
+#ml-fields { margin: 0; padding: 0; border: 0; min-width: 0; }
+.ml-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 15px; }
+.ml-grid[hidden] { display: none; }
+.ml-grid label { display: grid; min-width: 0; font-size: 14px; gap: 6px; }
+.ml-grid select, .net .ml-grid input { box-sizing: border-box; width: 100%; min-width: 0; color: inherit; background: #252c36; border: 1px solid #656e7a; padding: 8px; border-radius: 6px; font: inherit; }
+#ml-fields:disabled .ml-grid, .ml-grid select:disabled { opacity: .68; }
+#ml-warning { color: #b6d5ed; }
+#ml-saved { color: #a3d9c5; }
+@media (max-width: 620px) { .ml-grid { grid-template-columns: minmax(0, 1fr); } }

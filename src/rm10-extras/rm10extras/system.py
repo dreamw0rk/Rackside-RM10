@@ -104,6 +104,14 @@ def setup(app: web.Application) -> None:
         @routes.post(f"{BASE}/moonlight")
         async def set_moonlight(request: web.Request) -> web.Response:
             data = await body_of(request)
+            if set(data) == {"action","video"} and data["action"] == "video":
+                q = data["video"]
+                keys = ["adaptive","cap","boost","aux","idle","repeat","wait"]
+                if (not isinstance(q,dict) or set(q) != {"resolution", *keys} or
+                        q["resolution"] not in ("2304x1440","1920x1200","2560x1440","1920x1080") or
+                        not all(type(q[k]) is int and 0 <= q[k] <= 10000 for k in keys)):
+                    raise BadRequest("Invalid video settings")
+                return await moonlight("video."+q["resolution"]+"."+".".join(str(q[k]) for k in keys))
             if set(data) != {"action"} or data["action"] not in (
                 "enable", "disable", "normal", "dvbm", "retry"
             ):

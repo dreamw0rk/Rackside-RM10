@@ -1,4 +1,4 @@
-"""Headless Mac test, real Moonlight handshake, VideoToolbox and TLS WebSocket control."""
+"""Mac probe and optional viewer, real Moonlight handshake, VideoToolbox and TLS WebSocket control."""
 
 import argparse
 import contextlib
@@ -19,8 +19,9 @@ from urllib.parse import urlencode
 p = argparse.ArgumentParser()
 p.add_argument("host")
 p.add_argument("modes", nargs="+", choices=["pair", "ml", "hy", "ws", "live"])
-p.add_argument("--identity", required=True)
-p.add_argument("--known-hosts", required=True)
+p.add_argument("--identity")
+p.add_argument("--known-hosts")
+p.add_argument("--display", action="store_true", help="Open the 2304×1440 adaptive Mac viewer")
 p.add_argument("--seconds", type=float, default=10)
 p.add_argument("--label", default="trial")
 p.add_argument(
@@ -60,6 +61,12 @@ p.add_argument(
 p.add_argument("--color-chart", action="store_true",
                help="Measure only a fullscreen RM10 chart on the HDMI source. No video is saved.")
 args = p.parse_args()
+if args.display:
+    if (args.modes != ["live"] or args.mac != 2304 or args.color_chart or args.resume_from
+            or args.pointer_timing or args.pointer_check or args.synthetic_quality):
+        p.error("--display needs one live --mac 2304 session, without automated input or recording")
+elif not args.identity or not args.known_hosts:
+    p.error("probe runs need --identity and --known-hosts")
 if args.color_chart and (args.modes != ["live"] or args.mac != 2304 or args.pointer_check
                          or args.pointer_timing or args.resume_from or args.seconds < 3):
     p.error("--color-chart requires one live --mac 2304 session, at least 3 seconds, no input")
@@ -137,6 +144,8 @@ def fetch(path, cert=None):
         con.close()
 
 
+if args.display and not all((priv / name).is_file() for name in ("uid", "server.pem", "mac.crt", "mac.key")):
+    p.error("Missing local Moonlight pairing")
 if not (priv / "uid").exists():
     (priv / "uid").write_text(secrets.token_hex(8))
 uid = (priv / "uid").read_text()
@@ -372,6 +381,7 @@ def stream(session, info, app, pem, seconds, mbps, endpoint):
         if err:
             raise RuntimeError("LiStartConnection", err)
         active = True
+        viewer_closed = False
         until = time.monotonic() + seconds
         sent = False
         while time.monotonic() < until and L.alive():
@@ -394,14 +404,27 @@ def stream(session, info, app, pem, seconds, mbps, endpoint):
                     time.sleep(0.07)
                 sent = True
                 print("Pointer motion sent (absolute and relative)", flush=True)
-            time.sleep(0.05)
+            if args.display:
+                result = L.viewer_pump()
+                if result < 0:
+                    raise RuntimeError("Display update failed")
+                if not result:
+                    viewer_closed = True
+                    break
+                time.sleep(0.001)
+            else:
+                time.sleep(0.05)
         if (args.pointer_check or args.pointer_timing) and not sent:
             raise RuntimeError("No mouse test sent")
     finally:
         if active:
+            if args.display:
+                sig("viewer_release", None)()
             n = L.stop_ml()
     pixels = L.decoded_width(), L.decoded_height()
     print("Native decoded pixels %dx%d" % pixels, flush=True)
+    if viewer_closed and n < 5:
+        return
     if pixels != resolution:
         raise RuntimeError("Requested and actual HDMI/decoder sizes differ", pixels)
     if n < 5:
@@ -486,8 +509,10 @@ for num, mode in enumerate(args.modes):
     if mode != "live":
         first = sample()
     sig("recording", None, S, Int)(
-        str(base.with_suffix(".client")).encode(), mode != "live"
+        None if args.display else str(base.with_suffix(".client")).encode(), mode != "live"
     )
+    if args.display and sig("viewer_open", Int)():
+        p.error("Cannot open the SDL2 video window")
     try:
         if args.synthetic_quality and L.start_fixture():
             raise RuntimeError("Cannot allocate synthetic buffer")
@@ -519,6 +544,8 @@ for num, mode in enumerate(args.modes):
                 ):
                     raise RuntimeError("Synthetic recording failed")
     finally:
+        if args.display:
+            sig("viewer_close", None)()
         L.reset_decoder()
     print(mode, "complete", flush=True)
     time.sleep(0.45)

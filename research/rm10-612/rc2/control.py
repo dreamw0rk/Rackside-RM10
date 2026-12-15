@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 import pwd
 import stat
+import re
+import time
 import subprocess as sp
 import sys
 import tempfile
@@ -82,6 +84,107 @@ def configured():
         return False
 
 
+# This build is volatile. Never take arbitrary systemd arguments from the web.
+TIMINGS = {"2304x1440": "-F -M", "1920x1200": "-W", "2560x1440": "-Q", "1920x1080": "-H"}
+OVERRIDE = Path("/run/systemd/system/lt86102d.service.d/90-rm10-display.conf")
+DEFAULT = "video.2304x1440.0.0.9.20.150.5000.0"
+FIELDS = ("adaptive", "cap", "boost", "aux", "idle", "repeat", "wait")
+
+
+def parse_video(action):
+    parts = action.split(".")
+    if (len(parts)!=9 or parts[0]!="video" or parts[1] not in TIMINGS or
+            not all(p.isascii() and p.isdecimal() and 1<=len(p)<=5 for p in parts[2:])):
+        refuse("Invalid video settings.")
+    nums = list(map(int,parts[2:]))
+    adaptive, cap, boost, aux, idle, repeat, wait = nums
+    if (adaptive not in (0,1) or cap not in (0,10,20,30,40,50,60) or
+            boost not in (0,3,6,9,12) or aux not in (5,10,15,20,25,30) or
+            not 150<=idle<=2000 or not 500<=repeat<=10000 or not 0<=wait<=3500 or
+            (adaptive and parts[1]!="2304x1440")):
+        refuse("Unsupported video settings.")
+    return dict(zip(FIELDS,nums),resolution=parts[1])
+
+
+def video_settings():
+    try:
+        fields=(RUN/"video").read_text().split()
+    except FileNotFoundError:
+        return parse_video(DEFAULT)
+    if len(fields)!=8:
+        refuse("Invalid video configuration.")
+    return parse_video("video."+fields[-1]+"."+".".join(fields[:-1]))
+
+
+def timing():
+    try:
+        data=sp.check_output(["v4l2-ctl","-d","/dev/kvmd-video-subdev","--query-dv-timings"],
+                             text=True,timeout=2,stderr=sp.DEVNULL)
+        dims=[re.search(r"Active "+axis+r":\s+([0-9]{2,4})\b",data) for axis in ("width","height")]
+        return "x".join(item.group(1) for item in dims) if all(dims) else ""
+    except (OSError, sp.SubprocessError):
+        return ""
+
+
+def store_video(q):
+    write(RUN/"video"," ".join(str(q[k]) for k in (*FIELDS,"resolution"))+"\n")
+    (RUN/"video").chmod(0o644)
+
+
+def display_override(resolution):
+    return ("[Service]\nExecStart=\nExecStart=/usr/sbin/lt86102d "+TIMINGS[resolution]+
+            " -p /userdata/system/kvmd/privacy -w /run/kvmd/ustreamer.sock\n")
+
+
+def apply_video(action,info):
+    target = parse_video(action)
+    old = video_settings()
+    if target["adaptive"] and info["requested"]!="dvbm":
+        refuse("Select DVBM before enabling adaptive color.")
+    if target["resolution"]==old["resolution"]:
+        store_video(target)
+        return
+    if sp.run(["fuser","/dev/video0","/dev/video11","/dev/video12"],
+              capture_output=True,timeout=2).returncode!=1:
+        refuse("Close web KVM and wait for HDMI capture to stop.")
+    if (RUN/"state/hdmi.lease").exists():
+        refuse("Disconnect Moonlight first.")
+    previous = OVERRIDE.read_text() if OVERRIDE.exists() else None
+    if previous is not None and previous!=display_override(old["resolution"]):
+        refuse("Display override changed outside this page.")
+    # Check the requested timing after hotplug, reverting a rejected EDID.
+    def command(*args):
+        sp.run(["systemctl",*args],check=True,timeout=43,stdout=sp.DEVNULL)
+    def restart():
+        command("daemon-reload")
+        command("restart","lt86102d")
+    OVERRIDE.parent.mkdir(exist_ok=True,parents=True)
+    if info["running"]:
+        command("stop",UNIT)
+    try:
+        write(OVERRIDE,display_override(target["resolution"]))
+        restart()
+        for _ in range(15):
+            time.sleep(1)
+            if timing()==target["resolution"]:
+                store_video(target)
+                break
+        else:
+            raise OSError("HDMI timing mismatch")
+    except (OSError,sp.SubprocessError):
+        if previous is None:
+            OVERRIDE.unlink(missing_ok=True)
+        else:
+            write(OVERRIDE,previous)
+        store_video(old)
+        restart()
+        time.sleep(6)
+        refuse("Could not verify the requested HDMI timing. Restored the previous preference.")
+    finally:
+        if info["running"]:
+            command("start",UNIT)
+
+
 def status():
     active = sp.check_output(["systemctl", "show", "-p", "ActiveState", "--value", UNIT],
                              timeout=3, text=True).strip()
@@ -103,7 +206,7 @@ def status():
         hdmi = "unknown"
     if hdmi not in {"bt709", "bt601", "bt2020", "srgb"}:
         hdmi = "unknown"
-    return dict(hdmi=hdmi, configured=configured(), enabled=ENABLED.exists(), running=running,
+    return dict(video=video_settings(), signal=timing(), hdmi=hdmi, configured=configured(), enabled=ENABLED.exists(), running=running,
                 busy=active in {"activating", "deactivating", "reloading"} or reason == "checking",
                 session=session, requested=requested,
                 ready=("dvbm" if ready else "normal") if running else "off", reason=reason)
@@ -113,6 +216,9 @@ def apply_web(action):
     info = status()
     if info["busy"] or info["session"]:
         refuse("Wait for the check to finish and disconnect Moonlight before changing settings.")
+    if action.startswith("video."):
+        apply_video(action,info)
+        return
     if action == "disable":
         change(["stop"])
         return
@@ -146,7 +252,8 @@ def main(args):
         setup()
         return
     if args[:1] == ["web"]:
-        if len(args) != 2 or args[1] not in ("status", "enable", "disable", "normal", "dvbm", "retry"):
+        if len(args) != 2 or (args[1] not in ("status", "enable", "disable", "normal", "dvbm", "retry")
+                              and not args[1].startswith("video.")):
             refuse("Unknown Moonlight command")
         if args[1] == "status":
             print(json.dumps(status()))

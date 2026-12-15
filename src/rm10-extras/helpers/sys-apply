@@ -637,9 +637,9 @@ def logs() -> bytes:
 def main() -> None:
     args = sys.argv[1:]
     # Installed HEVC builds only. Never forward addresses, PINs or arbitrary CLI options.
-    if len(args) == 2 and args[0] == "moonlight" and args[1] in {
+    if len(args) == 2 and args[0] == "moonlight" and (args[1] in {
         "status", "enable", "disable", "normal", "dvbm", "retry"
-    }:
+    } or re.fullmatch(r"video\.[0-9]{4}x[0-9]{4}(?:\.[0-9]{1,5}){7}",args[1])):
         ml = "/usr/libexec/rm10/hevc/moonlight"
         if not os.access(ml, os.X_OK):
             sys.exit(2)

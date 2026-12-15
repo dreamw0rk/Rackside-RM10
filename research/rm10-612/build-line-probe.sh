@@ -20,6 +20,11 @@ case "${RM10_HEVC_TEXT:-0}:$name" in
     1:picture-probe|1:text-fixture) text_flag=-DVE_HEVC_TEXT=1 ;;
     *) echo "RM10_HEVC_TEXT=1 requires picture-probe or text-fixture" >&2; exit 2 ;;
 esac
+case "${RM10_HEVC_ADAPTIVE:-0}:$name" in
+    0:*) adaptive_flag= ;;
+    1:picture-probe) adaptive_flag=-DVE_ADAPTIVE=1 ;;
+    *) echo "RM10_HEVC_ADAPTIVE=1 requires picture-probe" >&2; exit 2 ;;
+esac
 "$ZIG" cc -target aarch64-linux-gnu.2.31 -O3 -Wall -Wextra -Werror \
-    $text_flag -I"$MPP_SRC/inc" "$lab/$name.c" -L"$RM10_LIB" -lrockchip_mpp -lpthread \
+    $text_flag $adaptive_flag -I"$MPP_SRC/inc" "$lab/$name.c" -L"$RM10_LIB" -lrockchip_mpp -lpthread \
     -o "${1:-$name}"
