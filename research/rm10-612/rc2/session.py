@@ -140,6 +140,9 @@ def qualify_pair():
         if undersampled(report):
             raise BoundarySample("Too few progress samples")
         check(report["qualified"], "Hardware identity test failed")
+        edges = [r["phase"] for r in report["trials"] if r.get("verified_end")]
+        if edges:
+            print("DVBM frame boundary confirmed by VEPU at test phases", *edges, flush=True)
 
 
 def serve(key):

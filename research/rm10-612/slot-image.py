@@ -141,9 +141,9 @@ def image(args):
             put(dest, video_ui.render(page, files[dest][2]), files[dest][1][1], replace=True)
             changes_allowed.add(dest)
         os_id = "usr/lib/os-release"
-        release = files[os_id][2].replace(b"local Direct Hybrid 2.1.2", b"local 6.12 HEVC RC2.3")
-        release = release.replace(b"hybrid212", b"hevc612rc23")
-        require(b"VARIANT_ID=hevc612rc23" in release, "Missing release identifier")
+        release = files[os_id][2].replace(b"local Direct Hybrid 2.1.2", b"local 6.12 HEVC RC2.4")
+        release = release.replace(b"hybrid212", b"hevc612rc24")
+        require(b"VARIANT_ID=hevc612rc24" in release, "Missing release identifier")
         put(os_id, release, replace=True)
         # Only the specified modules, boot, identity and applications may differ from Hybrid.
         changes = {k for k in files.keys() | original.keys() if files.get(k) != original.get(k)}

@@ -136,6 +136,23 @@ overrun. The scorer rejects missed repair windows, software release,
 inconsistent samples and errors. Only a qualified result enables profile
 23 in picture_lab.py. Retain rejected traces for diagnosis.
 
+### RM10 frame-end samples
+
+The counters are read sequentially. On this board an active frame can end
+with ISP low word 0x7fff while VEPU still reports line 1438. RC2.4 accepts
+that single sample only in variant 27 when the previous line is near the
+end, the following ISP sample shows the next 8-bit frame ID and low word
+0x8000, and the same VEPU slot confirms completion of the original frame
+and source within 500 µs across all three reads. Both the buffer and source
+words must have ended at the final read. The original marker, producer ID,
+reference comparison, transition and overrun checks still run. Only active
+lines through 1440 count toward progress. An unconfirmed end retains the
+bounded recheck. Invalid sequences and encoder status errors still fail.
+
+Run **python3 -B -m unittest test_ids_stats test_rc2** from this directory
+to exercise the trace decoder, including ID wrap, conflicting frame IDs,
+misaligned slots, gaps, deadlines and hardware errors.
+
 The channel-0 tests saw no VPU progress. A channel-1 ISP-base experiment
 triggered an IOMMU fault. The lab kernel and launcher exclude this path,
 late attachment, and untested channels. The scorer can still replay old

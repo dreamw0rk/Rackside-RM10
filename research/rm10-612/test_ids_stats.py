@@ -94,7 +94,67 @@ class IdTests(unittest.TestCase):
             score(7, 608, t)
 
 
+def end_trace(fid=42, source=0):
+    """Three consecutive reads shaped like a physical RM10 end transition."""
+    rows = list(trace(27, 608, 1, fid, source))
+    isp = 0xaa000000 | (fid << 16)
+    slot = 0xc0000000 | (source << 24) | (fid << 16)
+    following = 0xa0008000 | (((fid + 1) & 255) << 16)
+    end = []
+    for stamp, pos, buf, src in (
+        (15842000, isp | 1432, slot | 1431, (1407 << 16) | 1431),
+        (15962000, isp | 0x7fff, slot | 1438, (1407 << 16) | 1438),
+        (16083000, following, slot | 0x7fff, (1407 << 16) | 0x7fff),
+    ):
+        sample = rows[5].copy()
+        sample[1:3] = [stamp, pos]
+        sample[4:6] = [buf, src]
+        end.append(sample)
+    rows[-3:-3] = end
+    rows[-3][2] = following
+    rows[-2][9:16] = [17000000, 16383, 7, 7, 7, 7, 9]
+    return rows
+
+
 class TimingTests(unittest.TestCase):
+    def test_confirmed_end_never_contributes_progress(self):
+        for fid, source in [(42, 0), (255, 1)]:
+            rows = end_trace(fid, source)
+            result = score(27, 608, rows)
+            self.assertTrue(result["verified_end"])
+            self.assertEqual(result["active_samples"], 5)
+            self.assertEqual(result["vpu_transitions"], 1)
+            self.assertEqual(result["source_max"], 1431)
+            self.assertEqual(result["selected_vpu_max"], 1407)
+            rows[-5][4] = rows[-4][4]
+            rows[-5][5] = rows[-4][5]
+            self.assertTrue(score(27, 608, rows)["verified_end"])
+
+    def test_same_slot_and_frame_must_confirm_end(self):
+        from ids_stats import BoundarySample
+        for row, col, mask in [(-5,4,1<<16), (-4,4,1<<24), (-4,5,1), (-4,4,1),
+                               (-6,4,128), (-4,1,1<<20), (-5,5,128<<16),
+                               (-4,2,1<<27)]:
+            with self.subTest(row=row, col=col, mask=mask):
+                rows = end_trace()
+                rows[row][col] ^= mask
+                rows[-3][2] = rows[-4][2]
+                with self.assertRaises(BoundarySample):
+                    score(27, 608, rows)
+
+    def test_boundary_does_not_override_other_failures(self):
+        for row, col, mask, error in [(1, 6, 1, "readback"), (-1, 3, 1024, "deadline"),
+                                      (-2, 6, 1, "encoder"), (-5, 2, 1, "unexpected ISP")]:
+            rows = end_trace()
+            rows[row][col] ^= mask
+            if row == -5:
+                rows[-2][10] -= 1
+            with self.assertRaisesRegex(ValueError, error):
+                score(27, 608, rows)
+        rows = end_trace()
+        rows[4][5] |= 800 << 16
+        self.assertEqual(score(27, 608, rows)["vpu_overrun_samples"], 1)
+
     def test_degraded_probe_never_qualifies_and_only_near_miss_is_retested(self):
         from ids_stats import undersampled
         trials = [dict(variant=27, same=True, selected_vpu_max=1407, vpu_transitions=n,

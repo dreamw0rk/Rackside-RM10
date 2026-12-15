@@ -188,6 +188,14 @@ int main(int argc,char **argv) {
         memset(src+UV+W*384,255,W*64);
         CHECK(!mpp_buffer_sync_end(in));
     }
+    if (variant==27 || variant==68) {
+        // Prepare the synthetic job during an active ISP frame. An attach
+        // at frame turnover can leave a stale FIFO entry (CTRL 0x711,
+        // ST_ENC bit 20). The kernel still waits for a fresh producer ID
+        // and enforces its original launch window. No live-stream delay.
+        lead=6000;
+        align_sof();
+    }
     CHECK(!ioctl(gate,RM10_VARIANT,&variant));
     struct rm10_online q={.fd=mpp_buffer_get_fd(in),.fence=-1,.path=path};
     CHECK(!ioctl(gate,RM10_BIND,&q));

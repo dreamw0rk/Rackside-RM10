@@ -7,7 +7,45 @@ from isp_stats import require
 
 
 class BoundarySample(ValueError):
-    """Discard the entire run if a read caught the observed FE transition."""
+    """A possible frame boundary lacked independent confirmation."""
+
+
+def verified_end(rows, fid, source):
+    """Check a single end-of-frame word against the same physical VEPU slot.
+
+    ISP and VEPU are read successively. On RM10 the input can already say
+    0x7fff while the buffer still reports its last line. At the following
+    ISP frame the old buffer must independently report end of frame.
+    """
+    prev, edge, nxt = rows
+    if (edge[1] != (0xaa000000 | fid << 16 | 0x7fff)
+            or nxt[1] != (0xa0000000 | ((fid + 1) & 255) << 16 | 0x8000)):
+        return False
+    # Two short sample intervals, never bridge a gap in the trace.
+    if not 0 < nxt[0] - prev[0] <= 500_000:
+        return False
+    tag = 0xc0000000 | source << 24 | fid << 16
+    def tail(value):
+        return 1400 <= value <= 1440 or value == 0x7fff
+
+    for j in range(3, 11, 2):
+        if not all((r[j] & 0xffff0000) == tag for r in rows):
+            continue
+        last = prev[j] & 0xffff
+        if not 1400 <= last <= 1440 or abs(last - (prev[1] & 0x3fff)) > 8:
+            continue
+        if not (last <= (edge[j] & 0xffff) and tail(edge[j] & 0xffff)
+                and nxt[j] & 0xffff == 0x7fff):
+            continue
+        if not tail(edge[j+1] & 0xffff) or nxt[j+1] & 0xffff != 0x7fff:
+            continue
+        # Require independent producer/consumer progress before the sentinel.
+        if not 1280 <= ((prev[j+1] >> 16) & 0x3fff) <= (prev[j+1] & 0x3fff) <= 1440:
+            continue
+        if (edge[j+1] & 0xffff) <= 1440 and ((edge[j+1] >> 16) & 0x3fff) > (edge[j+1] & 0x3fff):
+            continue
+        return True
+    return False
 
 
 def undersampled(report):
@@ -42,6 +80,7 @@ def score(variant, target, trace):
             and max(r[1] & 16383 for r in samples) == peak, "inconsistent counters")
     bad = [i for i, r in enumerate(samples)
            if (r[1] & 16383) > 1440 and (r[1] & 65535) != 65535]
+    boundary = False
     if bad:
         i = bad[0]
         if len(bad) == 1 and 0 < i < len(samples)-1:
@@ -49,8 +88,10 @@ def score(variant, target, trace):
             if (word & 65535 == 0x7fff and 1400 <= prev & 16383 <= 1440
                     and prev >> 16 == word >> 16 and nxt & 65535 == 0x8000
                     and ((nxt >> 16) - (word >> 16)) % 256 == 1):
-                raise BoundarySample("ISP boundary read")
-        raise ValueError("unexpected ISP line value")
+                if variant != 27 or not verified_end(samples[i-1:i+2], (isp >> 16) & 255, (slot >> 24) & 1):
+                    raise BoundarySample("ISP boundary read")
+                boundary = True
+        require(boundary, "unexpected ISP line value")
     require(0 < samples[0][0] and all(a[0] < b[0] for a, b in zip(samples, samples[1:])),
             "unordered trace")
     require(phase == target and before == hold[0] and start < stamp < finish, "bad marker")
@@ -85,6 +126,7 @@ def score(variant, target, trace):
                              y_min=min(y), y_max=max(y))
     # A consumer can still be finishing when the next frame begins.
     # Only count samples tagged by the selected producer's frame and source.
+    # End markers exceed 1440 and never count as active lines or progress.
     active = []
     maximum = [0, 0, 0, 0]
     for row in samples:
@@ -112,6 +154,7 @@ def score(variant, target, trace):
                 frame=fid, source=source, stages=stages, launch_line=isp & 16383, at_completion=[end_id, end_cfg, end_wm],
                 enc_id=actual, cfg=cfg, repair_lines=[lo, hi], same=bool(equal),
                 duration_ms=round((finish-start)/1e6, 4), active_samples=len(active),
+                verified_end=boundary,
                 source_max=max(r[1] for r in active), vpu_max=max(maximum), vpu_all_slots=maximum,
                 selected_vpu_max=max(r[2] for r in active),
                 consumer_ptrs=sorted({(r[3] >> 8) & 7 for r in active}),

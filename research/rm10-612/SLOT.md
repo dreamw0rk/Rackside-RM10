@@ -1,4 +1,4 @@
-# RM10 6.12 HEVC RC2.3
+# RM10 6.12 HEVC RC2.4
 
 This is an unsigned local Rackside OS 0.27.0 derivative. Keep the working
 6.1.172 slot, the original boot and recovery images, and an independently
@@ -38,12 +38,13 @@ bash "$lab/build.sh" kernel.tgz
 mkdir stage slot-fit
 bash "$lab/slot-modules.sh" linux "$aic_archive" stage
 bash "$lab/slot-fit.sh" linux slot-fit
+RM10_PROBE=online-probe sh "$lab/build-line-probe.sh" "$probes/synth"
 RM10_HEVC_ADAPTIVE=1 RM10_PROBE=picture-probe \
   sh "$lab/build-line-probe.sh" "$probes/picture"
 python3 -B "$lab/slot-image.py" "$base" "$manifest" "$signature" \
-  slot-fit stage/system "$probes" rm10-6.12-hevc-rc2.3.squashfs
-sha256sum -c rm10-6.12-hevc-rc2.3.squashfs.sha256
-python3 -B "$lab/check-slots.py" "$base" rm10-6.12-hevc-rc2.3.squashfs
+  slot-fit stage/system "$probes" rm10-6.12-hevc-rc2.4.squashfs
+sha256sum -c rm10-6.12-hevc-rc2.4.squashfs.sha256
+python3 -B "$lab/check-slots.py" "$base" rm10-6.12-hevc-rc2.4.squashfs
 ```
 
 The last test runs unprivileged on Linux. It uses the actual slot code
@@ -70,6 +71,38 @@ been confirmed, check that A is still the previous image, run
 `/usr/libexec/rm10/os-slot try` from B and reboot to try A. Verify the
 active and booted slots, kernel, recovery hash, service state and HDMI.
 Preserve the pairing state separately from the system images.
+
+## RC2.4 first-pass DVBM qualification
+
+RC2.4 reuses the verified kernel, live encoder, web UI, profile format and
+Moonlight server from RC2.3. Rebuild the **synth** binary, even if the
+kernel FIT is unchanged. The two startup controls now wait for the ISP
+start counter to change and allow 6 ms of the current frame to elapse
+before preparing their synthetic jobs. The kernel still admits a job
+only on a new producer frame in its original line window. The observed
+ST_ENC bit 20 coincided with a different FIFO slot in a rejected probe.
+The precise cause of that hardware status is unresolved. It still fails
+qualification.
+
+The scorer checks a single ISP end transition against the matching VEPU
+slot. A verified end contributes no line or transition toward the
+qualification thresholds. See [ISP telemetry](ISP.md). The service logs
+confirmed boundaries separately from discarded attempts.
+
+On the test RM10, 8 of 14 RC2.3 pairs passed the first time. The other
+six triggered the old boundary exception. All 28 independent pairs of the
+combined revision passed, including five that the previous scorer would
+have retried on exactly the same traces. Median elapsed time per pair was
+3.71 s on RC2.3 and 3.81 s on RC2.4. This is a startup measurement with
+synthetic buffers and a real 2304×1440 HDMI clock. It excludes the rest of
+OS boot and does not measure streaming latency.
+
+The RC2.4 trial boot and subsequent confirmed boot each captured the
+transition in phase 64, qualified on their first pair and showed zero
+unit restarts. Both traces independently reproduce the RC2.3 rejection.
+The ISP unit took 5.75 s and 6.05 s to activate during boot. These times
+include service startup and contention during boot. The profile, paired
+client identity, recovery and the previous slot A matched after reboot.
 
 ## RC2.3 persistent video settings
 
