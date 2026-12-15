@@ -113,9 +113,9 @@ def image(args):
         for name in ["line_lab", "picture_lab", "online_lab", "isp_lab", "ids_stats", "isp_stats"]:
             put(probe + "/" + name + ".py", (HERE / (name + ".py")).read_bytes())
         os_id = "usr/lib/os-release"
-        release = files[os_id][2].replace(b"local Direct Hybrid 2.1.2", b"local 6.12 HEVC RC2")
-        release = release.replace(b"hybrid212", b"hevc612rc2")
-        require(b"VARIANT_ID=hevc612rc2" in release, "Missing release identifier")
+        release = files[os_id][2].replace(b"local Direct Hybrid 2.1.2", b"local 6.12 HEVC RC2.1")
+        release = release.replace(b"hybrid212", b"hevc612rc21")
+        require(b"VARIANT_ID=hevc612rc21" in release, "Missing release identifier")
         put(os_id, release, replace=True)
         # Only the specified modules, boot, identity and applications may differ from Hybrid.
         changes = {k for k in files.keys() | original.keys() if files.get(k) != original.get(k)}

@@ -1,10 +1,10 @@
-# RM10 6.12 HEVC RC2
+# RM10 6.12 HEVC RC2.1
 
 This is an unsigned local Rackside OS 0.27.0 derivative. Keep the working
 6.1.172 slot, the original boot and recovery images, and an independently
 verified copy of the signed base off the board. Use a wired connection to
-the board. The slot FIT, installed Moonlight entry point and 6.12 Wi-Fi
-modules still need a physical boot test.
+the board. The slot FIT and Moonlight entry point have booted on the RM10. Wi-Fi
+data transfer on the RM10 and extended RC2.1 endurance remain untested.
 
 ## Two independent targets
 
@@ -39,9 +39,9 @@ mkdir stage slot-fit
 bash "$lab/slot-modules.sh" linux "$aic_archive" stage
 bash "$lab/slot-fit.sh" linux slot-fit
 python3 -B "$lab/slot-image.py" "$base" "$manifest" "$signature" \
-  slot-fit stage/system "$probes" rm10-6.12-hevc-rc2.squashfs
-sha256sum -c rm10-6.12-hevc-rc2.squashfs.sha256
-python3 -B "$lab/check-slots.py" "$base" rm10-6.12-hevc-rc2.squashfs
+  slot-fit stage/system "$probes" rm10-6.12-hevc-rc2.1.squashfs
+sha256sum -c rm10-6.12-hevc-rc2.1.squashfs.sha256
+python3 -B "$lab/check-slots.py" "$base" rm10-6.12-hevc-rc2.1.squashfs
 ```
 
 The last test runs unprivileged on Linux. It uses the actual slot code
@@ -68,6 +68,26 @@ been confirmed, check that A is still the previous image, run
 `/usr/libexec/rm10/os-slot try` from B and reboot to try A. Verify the
 active and booted slots, kernel, recovery hash, service state and HDMI.
 Preserve the pairing state separately from the system images.
+
+## Slot qualification on RM10
+
+The first RC2 trial missed the negative control timing window. It used
+the standard worker and successfully retried when requested. KVMD /info
+then blocked on uStreamer --features and --version while DVBM owned
+the camera. The unmodified health check rejected the trial. Rebooting
+returned to A. The signed 6.1 FIT and saved full boot partition matched
+the originals. Different FIT sizes leave unused bytes after the smaller
+FIT in the shared partition.
+
+RC2.1 skips the capture lock for those two standalone metadata queries
+only. A missed synthetic marker deadline can trigger two fresh pairs of
+proofs. Failed identity or content checks still disarm early capture.
+The corrected B trial passed the standard automatic health check, including
+KVMD /info with an active DVBM session. Completed-frame capture and
+re-arming DVBM also worked. The 25-second hardware runs had 1,316 and
+1,319 measured frames at 60 and 40 Mbps targets. Both were quiet HDMI
+captures. Early encode started on all measured frames. No prefix was
+large enough to be sent before frame completion in those windows.
 
 ## Installed service
 

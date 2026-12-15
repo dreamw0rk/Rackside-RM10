@@ -101,6 +101,22 @@ def qualify():
     READY.unlink(missing_ok=True)
     if (CONFIG / "mode").read_text().strip() != "dvbm":
         return
+    # Startup IRQ load can delay the synthetic control beyond the test
+    # window. Repeat the complete pair only for this timing failure.
+    for attempt in range(3):
+        try:
+            qualify_pair()
+            break
+        except ValueError as error:
+            if str(error) != "missed repair deadline" or attempt == 2:
+                raise
+            print("Control missed phase, repeating both proofs", flush=True)
+            time.sleep(1.0)
+    READY.touch(mode=0o644)
+    print("DVBM phase and producer identity verified", flush=True)
+
+
+def qualify_pair():
     with exclusive():
         results = []
         for variant in (68, 27):
@@ -110,8 +126,6 @@ def qualify():
                        stdout=output, check=True, timeout=15)
             results.append(path)
         check(audit(results)["qualified"], "Hardware identity test failed")
-    READY.touch(mode=0o644)
-    print("DVBM phase and producer identity verified", flush=True)
 
 
 def serve(key):

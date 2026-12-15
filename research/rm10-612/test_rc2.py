@@ -113,3 +113,30 @@ class TestRC2(unittest.TestCase):
                 return_value=SimpleNamespace(release="6.12.69-rm10-slice1")), \
                 self.assertRaisesRegex(SystemExit, "Disconnect"):
             control.main(["mode", "normal"])
+
+    def test_only_standalone_metadata_queries_skip_lock(self):
+        import runpy
+        import sys
+        file = Path(__file__).parent / "rc2/capture.py"
+        for args, metadata in [(["--version"], True), (["--features"], True),
+                               (["--version", "--device=/dev/video0"], False), ([], False)]:
+            with patch.object(sys, "argv", ["ustreamer", *args]), \
+                    patch.object(os, "open", return_value=21), patch.object(os, "set_inheritable"), \
+                    patch.object(os, "execv", side_effect=SystemExit), patch.object(fcntl, "flock") as lock:
+                with self.assertRaises(SystemExit):
+                    runpy.run_path(str(file))
+                if metadata:
+                    lock.assert_not_called()
+                else:
+                    lock.assert_called_once_with(21, fcntl.LOCK_SH)
+
+    def test_retry_requires_new_complete_proof(self):
+        (self.d / "mode").write_text("dvbm")
+        late = ValueError("missed repair deadline")
+        with patch.object(session, "CONFIG", self.d), patch.object(session.time, "sleep"):
+            for errors, attempts, ok in [([late, None], 2, True), ([late]*3, 3, False),
+                                         ([ValueError("counter mismatch")], 1, False)]:
+                with patch.object(session, "qualify_pair", side_effect=errors) as proof:
+                    session.main("qualify")
+                    self.assertEqual(self.ready.exists(), ok)
+                    self.assertEqual(proof.call_count, attempts)
