@@ -488,3 +488,27 @@ last half second. Each pause above 40 ms is counted between hardware decoder
 callbacks. The report counts coincident gaps in the first received packets
 of those frames. These intervals measure pacing, not one-way network delay
 or display latency. Sequence gaps can combine several source intervals.
+
+## Color diagnostics on a Mac
+
+Rebuild the measurement library with the current test/probe.c. By default
+the first decoded frame reports only format metadata. The optional SDR
+chart test requires the paired measurement client and exclusive use of
+Moonlight. Generate the offline target with
+`python3 -B test/color_chart.py > RM10-SDR.html`. Display the 24 patches
+fullscreen on the 2304×1440 SDR source. Close all viewers. From the
+measurement directory with build/private and build/probe.dylib run
+
+```sh
+python3 -B "$TEST/run.py" "$HOST" live --mac 2304 --mbps 60 --seconds 5 \
+  --color-chart --label chart --identity "$ID" --known-hosts "$PINNED"
+```
+
+With this explicit option the Mac samples 32×32 centers on three decoded
+NV12 pictures. Only the summary and timing data are logged. It checks a
+grey sequence, sample stability and the residual against four ideal
+RGB-to-YCbCr transforms. A poor fit or ambiguous runner-up yields no
+recommendation. This measures the combined path from chart to decoder,
+including any upstream VDI or display processing. It cannot prove display
+gamut, transfer curve or the accuracy of a physical panel. Avoid forcing
+a wider gamut or a different range based on input metadata alone.

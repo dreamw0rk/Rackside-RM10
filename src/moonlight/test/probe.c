@@ -88,12 +88,90 @@ static void detect_motion(CVImageBufferRef image, uint64_t at) {
   }
   ready = 1;
 }
+// Explicit test-chart mode only. Sample small flat patches directly from the
+// decoded NV12 planes, no screenshots. Drop any unrecognised grey signature.
+static atomic_int chart_enabled, chart_count;
+static uint8_t patches[3][72];
+void enable_chart(void) { chart_enabled = 1; }
+int chart_read(uint8_t *out) {
+  if (chart_count != 3) return 0;
+  for (int i=0; i<72; ++i) {
+    int a=patches[0][i], b=patches[1][i], c=patches[2][i];
+    if (abs(a-b)>5 || abs(a-c)>5 || abs(b-c)>5) return 0;
+    out[i] = (a+b+c+1)/3;
+  }
+  return 1;
+}
+static void chart_sample(CVImageBufferRef image) {
+  OSType type = CVPixelBufferGetPixelFormatType(image);
+  if (chart_count >= 3 ||
+      (type != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange &&
+       type != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) ||
+      CVPixelBufferGetWidth(image) != 2304 || CVPixelBufferGetHeight(image) != 1440 ||
+      CVPixelBufferGetPlaneCount(image) != 2 ||
+      CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly)) return;
+  uint8_t sample[72];
+  const int grey[6]={0,255,32,224,96,160};
+  const uint8_t *y=CVPixelBufferGetBaseAddressOfPlane(image,0);
+  const uint8_t *uv=CVPixelBufferGetBaseAddressOfPlane(image,1);
+  size_t sy=CVPixelBufferGetBytesPerRowOfPlane(image,0), suv=CVPixelBufferGetBytesPerRowOfPlane(image,1);
+  if (!y || !uv || sy<2304 || suv<2304) goto done;
+  for(int i=0;i<24;i++) {
+    int left=(i%6)*384+176, top=(i/6)*360+164;
+    unsigned l=0, u=0, v=0;
+    for(int row=0;row<32;row++) {
+      const uint8_t *a=y+(top+row)*sy+left;
+      for(int x=0;x<32;x++) l+=a[x];
+    }
+    for(int row=0;row<16;row++) {
+      const uint8_t *a=uv+(top/2+row)*suv+left;
+      for(int x=0;x<32;x+=2) {u+=a[x]; v+=a[x+1];}
+    }
+    sample[3*i]=(l+512)/1024;
+    sample[3*i+1]=(u+128)/256;
+    sample[3*i+2]=(v+128)/256;
+    if (i<6 && (abs(sample[3*i]-grey[i])>26 ||
+        abs(sample[3*i+1]-128)>8 || abs(sample[3*i+2]-128)>8)) goto done;
+  }
+  memcpy(patches[chart_count],sample,sizeof(sample));
+  ++chart_count;
+done:
+  CVPixelBufferUnlockBaseAddress(image,kCVPixelBufferLock_ReadOnly);
+}
+
+// Metadata only. Never map a decoded picture or log NAL payloads.
+static atomic_int color_seen;
+static void color_tag(const char *name, CFTypeRef value) {
+  char label[96];
+  if (value && CFGetTypeID(value) == CFStringGetTypeID() &&
+      CFStringGetCString(value, label, sizeof(label), kCFStringEncodingUTF8))
+    fprintf(stderr, " %s=%s", name, label);
+  else
+    fprintf(stderr, " %s=unspecified", name);
+}
+static void image_tag(CVImageBufferRef image, const char *name, CFStringRef key) {
+  CFTypeRef value = CVBufferCopyAttachment(image, key, NULL);
+  color_tag(name, value);
+  if (value) CFRelease(value);
+}
+static void color_info(CVImageBufferRef image) {
+  OSType p = CVPixelBufferGetPixelFormatType(image);
+  fprintf(stderr, "VT metadata pixel=%c%c%c%c", (char)(p>>24), (char)(p>>16),
+          (char)(p>>8), (char)p);
+  image_tag(image, "primaries", kCVImageBufferColorPrimariesKey);
+  image_tag(image, "transfer", kCVImageBufferTransferFunctionKey);
+  image_tag(image, "matrix", kCVImageBufferYCbCrMatrixKey);
+  fprintf(stderr, "\n");
+}
 static void output(void *ref, void *ctx, OSStatus s, VTDecodeInfoFlags flags,
                    CVImageBufferRef image, CMTime t, CMTime d) {
   if (!s && image) {
     *(uint64_t *)ctx = now();
     pixels_w = (int)CVPixelBufferGetWidth(image);
     pixels_h = (int)CVPixelBufferGetHeight(image);
+    if (!atomic_load(&color_seen) && !atomic_exchange(&color_seen, 1))
+      color_info(image);
+    if (chart_enabled && count >= 10 && count % 15 == 10) chart_sample(image);
     if (watch_enabled)
       detect_motion(image, *(uint64_t *)ctx);
   }
@@ -107,6 +185,8 @@ void reset_decoder(void) {
     CFRelease(vt);
     vt = NULL;
   }
+  chart_count = chart_enabled = 0;
+  memset(patches, 0, sizeof(patches));
   watch_enabled = 0;
   pending = latency = 0;
   ready = 0;
@@ -155,6 +235,14 @@ static OSStatus configure(const uint8_t **ps, size_t *lens) {
   if (fmt)
     CFRelease(fmt);
   fmt = nf;
+  atomic_store(&color_seen, 0);
+  CFTypeRef range = CMFormatDescriptionGetExtension(fmt, kCMFormatDescriptionExtension_FullRangeVideo);
+  fprintf(stderr, "HEVC metadata full_range=%s", !range ? "unspecified" :
+          CFEqual(range, kCFBooleanTrue) ? "yes" : "no");
+  color_tag("primaries", CMFormatDescriptionGetExtension(fmt, kCMFormatDescriptionExtension_ColorPrimaries));
+  color_tag("transfer", CMFormatDescriptionGetExtension(fmt, kCMFormatDescriptionExtension_TransferFunction));
+  color_tag("matrix", CMFormatDescriptionGetExtension(fmt, kCMFormatDescriptionExtension_YCbCrMatrix));
+  fprintf(stderr, "\n");
   VTDecompressionOutputCallbackRecord cb = {output, NULL};
   CFMutableDictionaryRef hw =
       CFDictionaryCreateMutable(NULL, 1, &kCFTypeDictionaryKeyCallBacks,

@@ -57,7 +57,12 @@ p.add_argument(
     metavar="1..60",
     help="Start live at this Mbps then reconnect via /resume at --mbps",
 )
+p.add_argument("--color-chart", action="store_true",
+               help="Measure only a fullscreen RM10 chart on the HDMI source. No video is saved.")
 args = p.parse_args()
+if args.color_chart and (args.modes != ["live"] or args.mac != 2304 or args.pointer_check
+                         or args.pointer_timing or args.resume_from or args.seconds < 3):
+    p.error("--color-chart requires one live --mac 2304 session, at least 3 seconds, no input")
 if args.resume_from and (
     args.modes != ["live"] or args.pointer_check or args.pointer_timing
 ):
@@ -489,7 +494,15 @@ for num, mode in enumerate(args.modes):
         if mode in ("ws", "hy"):
             direct_stream(mode, args.seconds)
         else:
+            if args.color_chart:
+                sig("enable_chart", None)()
             moon(args.seconds)
+            if args.color_chart:
+                from color_chart import identify
+                values = (c.c_ubyte * 72)()
+                if not sig("chart_read", Int, V)(values):
+                    raise RuntimeError("A stable RM10 color chart was not detected.")
+                print("SDR chart", json.dumps(identify(values)), flush=True)
         if mode != "live":
             second = sample()
             con = bench_con()
