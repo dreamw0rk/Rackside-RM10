@@ -28,6 +28,9 @@ class TestRC2(unittest.TestCase):
         self.wire.write_text("0")
         stack.enter_context(patch.object(session, "WIRE", self.wire))
         (self.d / "picture").touch()
+        for key, path in {"CONFIG": self.d, "RUN": self.d, "MODE": self.d / "mode",
+                          "ENABLED": self.d / "enabled"}.items():
+            stack.enter_context(patch.object(control, key, path))
         self.addr = "192.168.2.3 44000 192.168.2.5 22"
 
     def test_lan_only(self):
@@ -108,7 +111,7 @@ class TestRC2(unittest.TestCase):
     def test_mode_change_refuses_live_session(self):
         (self.d / "state").mkdir()
         (self.d / "state/hdmi.lease").touch()
-        with patch.object(control, "RUN", self.d), patch.dict(os.environ, SSH_CONNECTION=self.addr), \
+        with patch.object(control, "locked", return_value=contextlib.nullcontext()), patch.dict(os.environ, SSH_CONNECTION=self.addr), \
                 patch.object(os, "geteuid", return_value=0), patch.object(os, "uname",
                 return_value=SimpleNamespace(release="6.12.69-rm10-slice1")), \
                 self.assertRaisesRegex(SystemExit, "Disconnect"):
@@ -140,3 +143,84 @@ class TestRC2(unittest.TestCase):
                     session.main("qualify")
                     self.assertEqual(self.ready.exists(), ok)
                     self.assertEqual(proof.call_count, attempts)
+
+    def test_retry_boundaries_and_active_leases(self):
+        (self.d / "mode").write_text("dvbm")
+        with patch.object(session, "CONFIG", self.d), patch.object(session.time, "sleep"):
+            with patch.object(session, "qualify_pair", side_effect=[session.BoundarySample("boundary"), None]) as probe:
+                session.qualify()
+                self.assertEqual(probe.call_count, 2)
+                self.assertTrue(self.ready.exists())
+            with patch.object(session, "qualify_pair", side_effect=lambda: (self.d / "hdmi.lease").touch()):
+                session.main("qualify")
+                self.assertFalse(self.ready.exists())
+            with patch.object(session, "qualify_pair") as probe:
+                session.main("qualify")
+                probe.assert_not_called()
+
+    def test_after_late_event_only_one_new_check_and_only_after_idle(self):
+        self.ready.touch()
+        def check_idle():
+            self.assertFalse(self.ready.exists())
+            self.assertEqual(self.wire.read_text(), "0")
+            return True
+        with patch.object(session, "wait_idle", side_effect=check_idle) as idle, \
+                patch.object(session, "qualify", side_effect=self.ready.touch) as qualify, \
+                patch.object(session, "lease", return_value=(2, 60000)), \
+                patch.object(session, "serve", return_value="late") as worker:
+            session.monitor()
+            self.assertEqual(worker.call_count, 2)
+            idle.assert_called_once()
+            qualify.assert_called_once()
+            self.assertFalse(self.ready.exists())
+
+    def test_idle_clock_resets_on_reconnection(self):
+        (self.d / "mode").write_text("dvbm")
+        flag = self.d / "hdmi.lease"
+        samples = []
+        def tick(_):
+            samples.append(1)
+            if len(samples) == 14:
+                flag.touch()
+            if len(samples) == 17:
+                flag.unlink()
+        with patch.object(session, "CONFIG", self.d), patch.object(session.time, "sleep", side_effect=tick):
+            self.assertTrue(session.wait_idle())
+            self.assertEqual(len(samples), 32)
+
+    @patch.object(control.sp, "check_output", return_value="active")
+    def test_status_does_not_disclose_address_or_files(self, _):
+        control.MODE.write_text("dvbm")
+        control.ENABLED.touch()
+        (self.d / "address").write_text("RM10_BIND=192.168.2.5\nRM10_PEER=192.168.2.3\n")
+        (self.d / "issue").write_text("proof")
+        s = control.status()
+        self.assertTrue(s["configured"])
+        self.assertEqual((s["requested"], s["ready"], s["reason"]), ("dvbm", "normal", "proof"))
+        self.assertNotIn("192.", str(s))
+        self.ready.touch()
+        self.assertEqual(control.status()["ready"], "dvbm")
+        self.assertEqual(control.status()["reason"], "")
+        (self.d / "address").write_text("RM10_BIND=192.168.2.5\nRM10_PEER=8.8.8.8\n")
+        self.assertFalse(control.configured())
+
+    @patch.object(control, "change")
+    def test_web_rejects_sessions_busy_hardware_and_unknown_actions(self, change):
+        info = dict(busy=False, session=True, configured=True, running=True, enabled=True,
+                    requested="dvbm", ready="normal")
+        with patch.object(control, "status", return_value=info), \
+                patch.object(control.sp, "run", return_value=SimpleNamespace(returncode=0)) as fuser:
+            for action in ("disable", "normal", "retry", "dvbm", "enable"):
+                with self.assertRaises(SystemExit):
+                    control.apply_web(action)
+            info["session"] = False
+            for action in ("retry", "pin", "address", "start", "status", "dvbm"):
+                with self.assertRaises(SystemExit):
+                    control.apply_web(action)
+            change.assert_not_called()
+            fuser.return_value.returncode = 1
+            control.apply_web("retry")
+            change.assert_called_once_with(["mode", "dvbm"])
+            info.update(running=False, enabled=False)
+            control.apply_web("enable")
+            change.assert_called_with(["enable"])

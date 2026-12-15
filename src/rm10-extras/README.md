@@ -63,6 +63,16 @@ stdin; Discard runs `sys-apply install-cancel`), and the front screen's own unsi
 (shared with the SSH keys). See
 [docs/dev/system.md](../../docs/dev/system.md).
 
+### Moonlight on local HEVC images
+
+When the installed HEVC controller is present, the authenticated System
+page also serves GET and POST `/api/extras/system/moonlight`. GET reports
+state without disclosing endpoints or pairing secrets. POST accepts exactly
+one JSON field `action` with one of `enable`, `disable`, `normal`, `dvbm`
+or `retry`. The system helper forwards only these actions and the read-only
+status command to the installed controller. There is no new sudo rule,
+port, PIN entry or front-screen route.
+
 ## Setup by phone
 
 `phone.py`. The front screen starts the device's own Wi-Fi (`net-apply ap start`, which writes a new

@@ -10,9 +10,9 @@
 	<link rel="stylesheet" href="../share/css/start.css">
 	<link rel="stylesheet" href="../network/network.css">
 	<link rel="stylesheet" href="../privacy/privacy.css">
-	<link rel="stylesheet" href="system.css">
+	<link rel="stylesheet" href="system.css?v=hevc22">
 	<link rel="stylesheet" href="../share/css/user.css">
-	<script type="module" src="main.js"></script>
+	<script type="module" src="main.js?v=hevc22"></script>
 </head>
 <body>
 	<div class="start-box">
@@ -21,6 +21,36 @@
 			<hr>
 			<h1>System</h1>
 			<div class="net-error" id="error" role="alert" hidden></div>
+
+			<section id="moonlight" hidden aria-labelledby="ml-title">
+				<h2 id="ml-title">Moonlight</h2>
+				<div class="net-card sy-up">
+					<div class="sy-row">
+						<div>
+							<div class="net-strong">RM10 HDMI <span class="sy-badge" id="ml-state" role="status"></span></div>
+							<div class="net-small" id="ml-detail"></div>
+						</div>
+						<button type="button" id="ml-power"></button>
+					</div>
+					<div class="sy-row ml-route">
+						<div class="sy-grow">
+							<div class="net-strong">Preferred capture</div>
+							<div class="net-small">DVBM starts encoding during capture at 2304 × 1440, 60 Hz.</div>
+						</div>
+						<div class="sy-buttons" role="group" aria-label="Preferred capture">
+							<button type="button" id="ml-normal">Full frame</button>
+							<button type="button" id="ml-dvbm">DVBM</button>
+						</div>
+					</div>
+					<div id="ml-alert" class="sy-row" hidden>
+						<span id="ml-note" class="sy-grow" role="status"></span>
+						<button type="button" id="ml-retry">Recheck DVBM</button>
+					</div>
+					<div class="net-small" id="ml-lock" hidden>Disconnect Moonlight to change settings.</div>
+					<div class="net-small" id="ml-color"></div>
+					<div class="net-error" role="alert" id="ml-error" hidden></div>
+				</div>
+			</section>
 
 			<h2>Firmware</h2>
 			<p class="net-text">The device keeps two copies of the system. A new version boots once as a trial and stays only if it starts; otherwise the device goes back to the one before.</p>

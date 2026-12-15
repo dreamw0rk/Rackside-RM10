@@ -11,6 +11,7 @@ Web socket only (behind the web login):
 
 import asyncio
 import json
+import os
 import time
 
 from aiohttp import web
@@ -90,6 +91,24 @@ async def _os_id() -> str:
 
 def setup(app: web.Application) -> None:
     routes = web.RouteTableDef()
+
+    if os.access("/usr/libexec/rm10/hevc/moonlight", os.X_OK):
+        async def moonlight(action: str) -> web.Response:
+            data = json.loads(await _out("sudo", "-n", SYS, "moonlight", action))
+            return web.json_response(data, headers={"Cache-Control": "no-store"})
+
+        @routes.get(f"{BASE}/moonlight")
+        async def get_moonlight(_: web.Request) -> web.Response:
+            return await moonlight("status")
+
+        @routes.post(f"{BASE}/moonlight")
+        async def set_moonlight(request: web.Request) -> web.Response:
+            data = await body_of(request)
+            if set(data) != {"action"} or data["action"] not in (
+                "enable", "disable", "normal", "dvbm", "retry"
+            ):
+                raise BadRequest("Invalid Moonlight action")
+            return await moonlight(data["action"])
 
     @routes.get(f"{BASE}/state")
     async def get_state(_: web.Request) -> web.Response:

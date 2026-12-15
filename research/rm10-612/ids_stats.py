@@ -6,6 +6,19 @@ import sys
 from isp_stats import require
 
 
+class BoundarySample(ValueError):
+    """Discard the entire run if a read caught the observed FE transition."""
+
+
+def undersampled(report):
+    """Allow another *test*, never accept a partial progress trace."""
+    trials = [r for r in report["trials"] if r["variant"] == 27]
+    return (report["complete"] and not report["qualified"] and len(trials) == 3
+            and all(r["same"] and not r["vpu_overrun_samples"]
+                    and r["selected_vpu_max"] >= 1280 and r["vpu_transitions"] >= 24
+                    for r in trials) and any(r["vpu_transitions"] < 30 for r in trials))
+
+
 def fields(record, key, width):
     require(len(record) == width+1 and record[0] == key, "expected " + key)
     return [int(str(x), 0) for x in record[1:]]
@@ -27,8 +40,17 @@ def score(variant, target, trace):
     require(len(samples) == reads and 4 <= reads <= total and changes >= 3, "incomplete samples")
     require(samples[0][1] == first and samples[-1][1] == last
             and max(r[1] & 16383 for r in samples) == peak, "inconsistent counters")
-    require(all((r[1] & 16383) <= 1440 or (r[1] & 65535) == 65535
-                for r in samples), "unexpected ISP line value")
+    bad = [i for i, r in enumerate(samples)
+           if (r[1] & 16383) > 1440 and (r[1] & 65535) != 65535]
+    if bad:
+        i = bad[0]
+        if len(bad) == 1 and 0 < i < len(samples)-1:
+            prev, word, nxt = (row[1] for row in samples[i-1:i+2])
+            if (word & 65535 == 0x7fff and 1400 <= prev & 16383 <= 1440
+                    and prev >> 16 == word >> 16 and nxt & 65535 == 0x8000
+                    and ((nxt >> 16) - (word >> 16)) % 256 == 1):
+                raise BoundarySample("ISP boundary read")
+        raise ValueError("unexpected ISP line value")
     require(0 < samples[0][0] and all(a[0] < b[0] for a, b in zip(samples, samples[1:])),
             "unordered trace")
     require(phase == target and before == hold[0] and start < stamp < finish, "bad marker")

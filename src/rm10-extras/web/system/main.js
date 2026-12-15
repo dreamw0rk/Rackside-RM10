@@ -516,7 +516,92 @@ async function refresh() {
 	renderTime(state.time);
 }
 
+// Use the same authenticated API as the rest of the System page.
+function moonlightPanel() {
+	const reasons = {
+		busy: "Close web KVM, wait 15 seconds, then recheck.",
+		proof: "The hardware check failed. Full-frame capture is available.",
+		late: "The encoder missed a frame. Full-frame capture took over.",
+		stream: "DVBM stopped during capture. Recheck before using it again.",
+		timing: "DVBM needs 2304 × 1440 at 60 Hz. Check the HDMI source.",
+	};
+	let updating = false;
+	let supported = false;
+	let pending = false;
+	let generation = 0;
+	let current;
+	const buttons = ["ml-normal", "ml-dvbm", "ml-power", "ml-retry"];
+	function render(s) {
+		current = s;
+		const waiting = s.busy || updating;
+		const fallback = s.ready === "normal" && s.requested === "dvbm";
+		const locked = waiting || s.session;
+		const label = waiting ? "Checking…" : s.session ? "Connected" : s.running ? "Ready" : s.enabled ? "Unavailable" : "Off";
+		$("ml-state").textContent = label;
+		$("ml-state").className = "sy-badge" + (waiting || fallback || (!s.running && s.enabled) ? " warn" : s.running ? " ok" : "");
+		const colors = {srgb: "sRGB", bt709: "BT.709", bt601: "BT.601", bt2020: "BT.2020"};
+		$("ml-color").textContent = "HDMI input · " + (colors[s.hdmi] || "Unknown color space") + "  ·  HEVC output · 8-bit 4:2:0";
+		const path = s.ready === "dvbm" ? "DVBM" : "Full frame";
+		const mode = s.running ? "H.265 · " + path + (fallback ? " (fallback)" : "") + " · " : "";
+		$("ml-detail").textContent = updating ? "Applying settings…" : mode + (s.enabled ? "Starts at boot" : "Autostart off");
+		$("ml-power").textContent = s.running ? "Turn off" : s.enabled ? "Restart" : "Turn on";
+		$("ml-power").disabled = locked || (!s.configured && !s.running);
+		$("ml-lock").hidden = !s.session;
+		for (const key of ["normal", "dvbm"]) {
+			const active = key === s.requested;
+			const button = $("ml-" + key);
+			button.setAttribute("aria-pressed", String(active));
+			button.disabled = locked || active || !s.configured;
+		}
+		$("ml-alert").hidden = waiting || (s.configured && !fallback);
+		$("ml-note").textContent = !s.configured ? "Set up the Moonlight client over SSH first." :
+			reasons[s.reason] || "DVBM is unavailable. Full-frame capture is ready.";
+		$("ml-retry").hidden = !s.configured || !fallback;
+		$("ml-retry").disabled = locked;
+	}
+	async function load(action) {
+		if (updating || (!action && (pending || document.hidden))) return;
+		const token = ++generation;
+		pending = true;
+		updating = !!action;
+		if (action) {
+			render(current);
+			$("ml-error").hidden = true;
+		}
+		try {
+			const result = await call(action ? "POST" : "GET", "moonlight", action ? {action} : undefined);
+			if (token !== generation) return;
+			supported = true;
+			$("moonlight").hidden = false;
+			updating = false;
+			render(result);
+			if ($("ml-error").dataset.offline) $("ml-error").hidden = true;
+		} catch (ex) {
+			if (token !== generation || !supported) return;
+			updating = false;
+			if (action) {
+				render(current);
+				delete $("ml-error").dataset.offline;
+			} else {
+				$("ml-error").dataset.offline = "1";
+				$("ml-state").textContent = "Offline";
+				for (const id of buttons) $(id).disabled = true;
+			}
+			$("ml-error").textContent = ex.message;
+			$("ml-error").hidden = false;
+		} finally {
+			if (token === generation) pending = false;
+		}
+	}
+	$("ml-power").onclick = () => load(current.running ? "disable" : "enable");
+	for (const key of ["normal", "dvbm", "retry"]) $("ml-" + key).onclick = () => load(key);
+	document.addEventListener("visibilitychange", () => load());
+	load();
+	setInterval(() => load(), 5000);
+}
+
 document.addEventListener("DOMContentLoaded", () => {
+	moonlightPanel();
 	for (const cancel of document.querySelectorAll("[data-cancel]")) {
 		cancel.addEventListener("click", () => ask(null));
 	}

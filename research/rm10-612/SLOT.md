@@ -1,4 +1,4 @@
-# RM10 6.12 HEVC RC2.1
+# RM10 6.12 HEVC RC2.2
 
 This is an unsigned local Rackside OS 0.27.0 derivative. Keep the working
 6.1.172 slot, the original boot and recovery images, and an independently
@@ -39,9 +39,9 @@ mkdir stage slot-fit
 bash "$lab/slot-modules.sh" linux "$aic_archive" stage
 bash "$lab/slot-fit.sh" linux slot-fit
 python3 -B "$lab/slot-image.py" "$base" "$manifest" "$signature" \
-  slot-fit stage/system "$probes" rm10-6.12-hevc-rc2.1.squashfs
-sha256sum -c rm10-6.12-hevc-rc2.1.squashfs.sha256
-python3 -B "$lab/check-slots.py" "$base" rm10-6.12-hevc-rc2.1.squashfs
+  slot-fit stage/system "$probes" rm10-6.12-hevc-rc2.2.squashfs
+sha256sum -c rm10-6.12-hevc-rc2.2.squashfs.sha256
+python3 -B "$lab/check-slots.py" "$base" rm10-6.12-hevc-rc2.2.squashfs
 ```
 
 The last test runs unprivileged on Linux. It uses the actual slot code
@@ -88,6 +88,37 @@ re-arming DVBM also worked. The 25-second hardware runs had 1,316 and
 1,319 measured frames at 60 and 40 Mbps targets. Both were quiet HDMI
 captures. Early encode started on all measured frames. No prefix was
 large enough to be sent before frame completion in those windows.
+
+## RC2.2 changes
+
+RC2.2 keeps the RC2.1 FIT, target bitrate limits and HID settings.
+Its startup probe requests finer timer precision on the synthetic observer
+thread only. A near miss in progress sampling, a missed repair deadline
+or the isolated 0x7fff transition at end of frame invalidates the pair.
+Run both controls again, with at most three attempts. None of these
+exceptions constitutes a pass. The 30-transition threshold,
+1280-line minimum, no-overrun requirement and all identity and comparison
+checks remain in effect for the accepted pair.
+
+A real RC2.1 session reported ST_ENC bit 20 after a gap. RC2.2 discards
+such a job and uses completed frames. Only that specific late-frame case
+can trigger one automatic requalification per supervisor lifetime, after
+15 consecutive seconds without a lease. The normal capture lock still
+wins. Reconnects reset the idle timer. This is recovery, and does not
+establish that the underlying scheduling fault is eliminated.
+
+Use **System → Moonlight** after configuring the LAN binding via SSH.
+The page displays the preferred and ready modes, connection state, reported
+HDMI colorimetry and HEVC sampling. Power controls also change autostart.
+Recheck DVBM requests a fresh full qualification after fallback. Disconnect
+the viewer and close web KVM before switching. The existing web-only system
+API requires authentication and checks JSON origin. Only five fixed actions
+are available. Pairing and binding changes stay on SSH.
+
+When B is already confirmed, installing directly from B replaces A. To
+retain signed A, boot and confirm A before installing a new B. Verify both
+image hashes, recovery and pairing identity after an update. Until physical
+qualification, treat RC2.2 as an offline-tested candidate.
 
 ## Installed service
 

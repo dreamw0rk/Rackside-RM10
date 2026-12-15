@@ -50,3 +50,17 @@ a.sy-button:hover { background: var(--cs-control-hovered-bg); color: white; }
 .net .sy-token input { flex: 1; }
 .sy-gone { margin-top: 14px; padding: 10px 12px; border-radius: 6px; background: #3d5268; color: white; font-size: 14px; }
 .net button.primary:disabled { opacity: .5; cursor: default; }
+
+.ml-route { padding-top: 10px; border-top: thin solid #3f4248; }
+#moonlight [aria-pressed="true"] { color: #fff; background: #365d7d; box-shadow: inset 0 0 0 1px #7cb5e6; opacity: 1; }
+#moonlight [aria-pressed="true"]::before { content: "✓ "; }
+#moonlight [aria-pressed] { min-width: 103px; }
+#ml-alert { color: #e2c08d; font-size: 13px; }
+#ml-note, #moonlight .sy-grow { flex-basis: 240px; }
+div.start-box div.start.net { width: min(800px, 100%); }
+#ml-color { border-top: thin solid #3f4248; padding-top: 9px; margin-top: 0; }
+@media (max-width: 600px) {
+	.net .sy-buttons { flex-wrap: wrap; }
+	.net .sy-row > div, .net .sy-image > div { min-width: 0; }
+	.net .sy-token input { min-width: 0; }
+}

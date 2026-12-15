@@ -1,5 +1,7 @@
 #!/usr/bin/python3 -I
 """Installed private-LAN Moonlight controller. No boot or partition writes."""
+import fcntl
+import json
 import getpass
 import ipaddress
 import os
@@ -53,11 +55,110 @@ def setup():
     directory(RUN / "mouse", 0, gid, 0o750)
 
 
+def refuse(message):
+    print(message, file=sys.stderr)
+    raise SystemExit(2)
+
+
+def locked():
+    # Both the SSH CLI and the restricted web actions serialize mutations.
+    lock = (RUN.parent / "rm10-hevc-control.lock").open("a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BaseException:
+        lock.close()
+        raise
+    return lock
+
+
+def configured():
+    try:
+        bind, peer = (CONFIG / "address").read_text().splitlines()
+        if not bind.startswith("RM10_BIND=") or not peer.startswith("RM10_PEER="):
+            return False
+        addresses(f"{peer[10:]} 0 {bind[10:]} 0")
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def status():
+    active = sp.check_output(["systemctl", "show", "-p", "ActiveState", "--value", UNIT],
+                             timeout=3, text=True).strip()
+    running = active == "active"
+    session = (RUN / "state/hdmi.lease").exists()
+    requested = "dvbm" if MODE.is_file() and MODE.read_text().strip() == "dvbm" else "normal"
+    ready = (RUN / "early").is_file() and requested == "dvbm"
+    try:
+        reason = (RUN / "issue").read_text().strip()
+    except FileNotFoundError:
+        reason = ""
+    if requested != "dvbm" or ready or not ENABLED.exists():
+        reason = ""
+    if reason not in {"checking", "busy", "proof", "stream", "late", "timing"}:
+        reason = ""
+    try:
+        hdmi = Path("/sys/bus/i2c/devices/1-002b/colorimetry").read_text().strip()
+    except OSError:
+        hdmi = "unknown"
+    if hdmi not in {"bt709", "bt601", "bt2020", "srgb"}:
+        hdmi = "unknown"
+    return dict(hdmi=hdmi, configured=configured(), enabled=ENABLED.exists(), running=running,
+                busy=active in {"activating", "deactivating", "reloading"} or reason == "checking",
+                session=session, requested=requested,
+                ready=("dvbm" if ready else "normal") if running else "off", reason=reason)
+
+
+def apply_web(action):
+    info = status()
+    if info["busy"] or info["session"]:
+        refuse("Wait for the check to finish and disconnect Moonlight before changing settings.")
+    if action == "disable":
+        change(["stop"])
+        return
+    if not info["configured"]:
+        refuse("Set up the Moonlight client over SSH first.")
+    if action == "enable":
+        if info["running"]:
+            refuse("Moonlight is already running.")
+        mode = info["requested"]
+    elif action == "retry":
+        if not (info["running"] and info["requested"] == "dvbm" and info["ready"] == "normal"):
+            refuse("A new DVBM check is not needed.")
+        mode = "dvbm"
+    elif action in ("normal", "dvbm"):
+        mode = action
+    else:
+        refuse("Unknown Moonlight command")
+    if mode == "dvbm" and (info["enabled"] or action == "enable"):
+        if sp.run(["fuser", "/dev/video0"], capture_output=True, timeout=2).returncode != 1:
+            refuse("Close web KVM and wait 15 seconds for HDMI capture to stop.")
+    if (RUN / "state/hdmi.lease").exists():
+        refuse("Disconnect Moonlight first.")
+    # Never change the SSH-established LAN binding through the web API.
+    change(["enable"] if action == "enable" else ["mode", mode])
+
+
 def main(args):
     if os.geteuid() or os.uname().release != "6.12.69-rm10-slice1":
         raise SystemExit("Requires root on RM10 6.12")
     if args == ["prepare"]:
         setup()
+        return
+    if args[:1] == ["web"]:
+        if len(args) != 2 or args[1] not in ("status", "enable", "disable", "normal", "dvbm", "retry"):
+            refuse("Unknown Moonlight command")
+        if args[1] == "status":
+            print(json.dumps(status()))
+            return
+        try:
+            with locked():
+                apply_web(args[1])
+            print(json.dumps(status()))
+        except BlockingIOError:
+            refuse("Another change is in progress")
+        except (OSError, sp.SubprocessError):
+            refuse("Could not apply the change. Refresh to check the service.")
         return
     peer, ip = addresses(os.environ.get("SSH_CONNECTION", ""))
     if args == ["status"]:
@@ -75,7 +176,14 @@ def main(args):
         sys.argv = [sys.argv[0], "pin"]
         remote(installed=Path(__file__).parent, local_pin=pin)
         return
-    if args not in (["start"], ["stop"], ["mode", "normal"], ["mode", "dvbm"]):
+    if args == ["enable"]:
+        raise SystemExit(2)
+    with locked():
+        change(args, peer, ip)
+
+
+def change(args, peer=None, ip=None):
+    if args not in (["start"], ["enable"], ["stop"], ["mode", "normal"], ["mode", "dvbm"]):
         raise SystemExit("moonlight start|stop|status|pin|mode {dvbm|normal}")
     if (RUN / "state/hdmi.lease").exists() and args != ["stop"]:
         raise SystemExit("Disconnect the viewer first")
@@ -84,8 +192,9 @@ def main(args):
         sp.run(["systemctl", "stop", UNIT], check=True)
         return
     setup()
-    if args == ["start"]:
-        write(CONFIG / "address", f"RM10_BIND={ip}\nRM10_PEER={peer}\n")
+    if args in (["start"], ["enable"]):
+        if args == ["start"]:
+            write(CONFIG / "address", f"RM10_BIND={ip}\nRM10_PEER={peer}\n")
         if not MODE.exists():
             write(MODE, "normal\n")
         ENABLED.touch(mode=0o600)

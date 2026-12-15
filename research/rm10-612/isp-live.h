@@ -104,6 +104,10 @@ static int isp_live(const char *length,const char *dest,int refresh) {
                     "starts=%u irq=%08x errors=%08x final=%08x ctrl=%08x mid=%08x src=%08x\n",
                     x.seq,prev,x.frame,x.launch,x.slot,r.starts,r.irq,r.errors,
                     x.final,x.irq_ctrl,x.mid_isp,x.mid_src);
+            // ST_ENC[20] alone after a skipped picture. Discard the job.
+            // Only a complete new qualification after disconnect may rearm.
+            if(session && prev && x.seq-prev>1 && r.starts==1 && !r.held &&
+               !r.unblock && (r.irq&1) && r.errors==(1u<<20)) exit(75);
             exit(1);
         }
         CHECK(x.sof<=r.start && r.start<x.fe && r.finish>r.start && r.finish<=(uint64_t)end);

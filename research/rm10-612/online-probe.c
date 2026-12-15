@@ -7,6 +7,7 @@
 #include "line-common.h"
 #include "rm10-ids.h"
 #include <stdatomic.h>
+#include <sys/prctl.h>
 
 static int gate, phase;
 static unsigned marker, marker_done, lead;
@@ -50,13 +51,16 @@ static _Atomic int running;
 static unsigned seen, flips, ctrl, first_isp, last_isp;
 // Keep trace I/O outside the measured interval. No pixels or DMA addresses.
 struct sample { uint64_t elapsed; unsigned isp, ctrl, buf[4], src[4], pos[4]; };
-static struct sample trace[512];
+static struct sample trace[1024];
 static unsigned ntrace;
 static int ids_test;
 static unsigned hold_us, peak, changes, active, reads, different;
 static void *watch(void *opaque) {
     struct rm10_meter r;
     unsigned last = 0;
+    // Only the short synthetic observer needs fine wakeups. Default
+    // timer slack can merge adjacent progress reads during boot.
+    if (ids_test) CHECK(!prctl(PR_SET_TIMERSLACK, 1000UL, 0UL, 0UL, 0UL));
     MppBuffer dma=opaque;
     while (atomic_load(&running)) {
         struct rm10_progress progress={0};
@@ -129,7 +133,7 @@ static void *watch(void *opaque) {
                 }
             }
         }
-        usleep(phase ? 55 : 140);
+        usleep(ids_test ? 42 : (phase ? 55 : 140));
     }
     return NULL;
 }

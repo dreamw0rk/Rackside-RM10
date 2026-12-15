@@ -16,7 +16,7 @@ DV = ROOT / "dvbm"
 sys.path.insert(0, str(DV))
 import isp_lab
 from line_lab import WAIT, LOW, SINK, check, defaults
-from ids_stats import audit
+from ids_stats import audit, BoundarySample, undersampled
 
 CONFIG = Path("/userdata/system/rm10-hevc")
 RUN = Path("/run/rm10-moonlight")
@@ -97,21 +97,32 @@ def proof(variant):
     isp_lab.run("ids", check_idle=preflight)
 
 
+def issue(code):
+    if code:
+        (RUN / "issue").write_text(code)
+    else:
+        (RUN / "issue").unlink(missing_ok=True)
+
+
 def qualify():
     READY.unlink(missing_ok=True)
     if (CONFIG / "mode").read_text().strip() != "dvbm":
         return
-    # Startup IRQ load can delay the synthetic control beyond the test
-    # window. Repeat the complete pair only for this timing failure.
+    issue("checking")
+    started = time.monotonic()
     for attempt in range(3):
         try:
+            check(not (STATE / "hdmi.lease").exists(), "Viewer connected")
             qualify_pair()
+            check(not (STATE / "hdmi.lease").exists(), "Viewer connected")
             break
         except ValueError as error:
-            if str(error) != "missed repair deadline" or attempt == 2:
+            transient = isinstance(error, BoundarySample) or str(error) == "missed repair deadline"
+            if not transient or attempt == 2 or time.monotonic() - started > 18:
                 raise
-            print("Control missed phase, repeating both proofs", flush=True)
-            time.sleep(1.0)
+            print(f"{error}, discarding both proofs (attempt {attempt+1})", flush=True)
+            time.sleep(1.0 + attempt)
+    issue(None)
     READY.touch(mode=0o644)
     print("DVBM phase and producer identity verified", flush=True)
 
@@ -125,7 +136,10 @@ def qualify_pair():
                 sp.run([sys.executable, "-I", "-B", __file__, str(variant)],
                        stdout=output, check=True, timeout=15)
             results.append(path)
-        check(audit(results)["qualified"], "Hardware identity test failed")
+        report = audit(results)
+        if undersampled(report):
+            raise BoundarySample("Too few progress samples")
+        check(report["qualified"], "Hardware identity test failed")
 
 
 def serve(key):
@@ -158,6 +172,8 @@ def serve(key):
                     if trace and output.tell() > 12 * 1024 * 1024:
                         raise RuntimeError("Diagnostic trace limit")
                     time.sleep(0.15)
+                if worker.returncode == 75:
+                    return "late"
                 check(worker.returncode == 0 and lease() != key, "ISP stopped before disconnect")
             finally:
                 if worker.poll() is None:
@@ -165,11 +181,34 @@ def serve(key):
         print("DVBM released", flush=True)
 
 
+def wait_idle():
+    # Let the normal KVMD capture unwind. Do not restart the server or
+    # change the path under a viewer, even if the lease has gone stale.
+    idle = 0
+    while (CONFIG / "mode").read_text().strip() == "dvbm":
+        if (STATE / "hdmi.lease").exists():
+            idle = 0
+        else:
+            idle += 1
+            if idle >= 16:
+                return True
+        time.sleep(1)
+    return False
+
+
 def monitor():
+    recovered = False
     while READY.is_file():
         key = lease()
         if key:
-            serve(key)
+            if serve(key) == "late":
+                READY.unlink(missing_ok=True)
+                issue("late")
+                print("Late DVBM frame, falling back until idle", flush=True)
+                if recovered or not wait_idle():
+                    return
+                recovered = True
+                qualify()
         else:
             time.sleep(0.05)
 
@@ -194,6 +233,9 @@ def main(cmd):
             (qualify if cmd == "qualify" else monitor)()
         except Exception as error:
             READY.unlink(missing_ok=True)
+            issue("busy" if isinstance(error, BlockingIOError) or str(error) == "CIF busy"
+                  else "timing" if str(error).startswith("Need 2304")
+                  else "proof" if cmd == "qualify" else "stream")
             print("Completed-frame fallback:", error, flush=True)
     elif cmd == "reset":
         reset()

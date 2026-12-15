@@ -92,3 +92,32 @@ class IdTests(unittest.TestCase):
         t[1][3] ^= 1 << 23
         with self.assertRaisesRegex(ValueError, "producer ID"):
             score(7, 608, t)
+
+
+class TimingTests(unittest.TestCase):
+    def test_degraded_probe_never_qualifies_and_only_near_miss_is_retested(self):
+        from ids_stats import undersampled
+        trials = [dict(variant=27, same=True, selected_vpu_max=1407, vpu_transitions=n,
+                       vpu_overrun_samples=0) for n in (29, 40, 43)]
+        result = dict(complete=True, qualified=False, trials=trials)
+        self.assertTrue(undersampled(result))
+        for field, value in [("vpu_overrun_samples", 1), ("vpu_transitions", 0),
+                             ("same", False), ("selected_vpu_max", 1100)]:
+            original = trials[1][field]
+            trials[1][field] = value
+            self.assertFalse(undersampled(result))
+            trials[1][field] = original
+        self.assertFalse(undersampled(dict(result, complete=False)))
+
+    def test_only_exact_boundary_can_schedule_new_proof(self):
+        from ids_stats import BoundarySample
+        rows = list(trace(27, 64, 1, fid=42))
+        for row, value in zip(rows[3:6], (0xaa2a0594, 0xaa2a7fff, 0xa02b8000)):
+            row[2] = value
+        rows[-3][2] = rows[5][2]
+        rows[-2][10] = 16383
+        with self.assertRaises(BoundarySample):
+            score(27, 64, rows)
+        rows[5][2] = rows[-3][2] = 0xa02c8000
+        with self.assertRaisesRegex(ValueError, "unexpected ISP line value"):
+            score(27, 64, rows)

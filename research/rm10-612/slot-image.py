@@ -112,10 +112,23 @@ def image(args):
             arm(probe + "/" + name, args.probes / name)
         for name in ["line_lab", "picture_lab", "online_lab", "isp_lab", "ids_stats", "isp_stats"]:
             put(probe + "/" + name + ".py", (HERE / (name + ".py")).read_bytes())
+        # Replace only the five files matching the authenticated System page
+        # and its restricted helper in the pinned Rackside base.
+        extras = SRC / "rm10-extras"
+        for source, dest, digest in (
+            ("helpers/sys-apply", "usr/libexec/rm10-extras/sys-apply", "1435d03429088e15595009e94ede6ee1f7e616fb279ef1fe8ab714c03ae13cf1"),
+            ("rm10extras/system.py", "usr/lib/rm10-extras/rm10extras/system.py", "88d7630d1e52e4d3fc5b08c23d634c24530a7c8e5cb81f0b885e1448051e58be"),
+            ("web/system/index.html", "usr/share/kvmd/web/system/index.html", "f09d4100aba85f2f4f3ef9e4c436b895c1a99dd67ca2c188ae4b330319bf65a4"),
+            ("web/system/main.js", "usr/share/kvmd/web/system/main.js", "4f6a51759c4ab85065c1cd8e551d1f687a9e371a4c119c6ca2699242053709cd"),
+            ("web/system/system.css", "usr/share/kvmd/web/system/system.css", "f228c1818f5d8978818d7dac980032250c7c3451bdac8a5df332d3535d7e2602"),
+        ):
+            require(base.digest(files[dest][2]) == digest, "Unknown system page " + dest)
+            put(dest, (extras / source).read_bytes(), files[dest][1][1], replace=True)
+            changes_allowed.add(dest)
         os_id = "usr/lib/os-release"
-        release = files[os_id][2].replace(b"local Direct Hybrid 2.1.2", b"local 6.12 HEVC RC2.1")
-        release = release.replace(b"hybrid212", b"hevc612rc21")
-        require(b"VARIANT_ID=hevc612rc21" in release, "Missing release identifier")
+        release = files[os_id][2].replace(b"local Direct Hybrid 2.1.2", b"local 6.12 HEVC RC2.2")
+        release = release.replace(b"hybrid212", b"hevc612rc22")
+        require(b"VARIANT_ID=hevc612rc22" in release, "Missing release identifier")
         put(os_id, release, replace=True)
         # Only the specified modules, boot, identity and applications may differ from Hybrid.
         changes = {k for k in files.keys() | original.keys() if files.get(k) != original.get(k)}

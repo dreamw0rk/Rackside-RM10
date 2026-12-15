@@ -416,6 +416,28 @@ class PagesTest(unittest.TestCase):
             if m == "GET":  # Off: every page route refuses
                 self.assertEqual(asyncio.run(f(None))["status"], 409, r)
 
+    def test_moonlight_only_accepts_fixed_actions(self) -> None:
+        app = _App()
+        with mock.patch.object(system.os, "access", return_value=True):
+            system.setup(app)
+        routes = {m: f for m, p, f in app.routes if p == "/api/extras/system/moonlight"}
+        self.assertEqual(set(routes), {"GET", "POST"})
+        with mock.patch.object(system, "_out", new_callable=mock.AsyncMock, return_value=b'{}') as out, \
+                mock.patch.object(system, "body_of", new_callable=mock.AsyncMock) as body, \
+                mock.patch.object(web, "json_response", return_value={}):
+            for invalid in ({"action": "pin"}, {"action": ["enable"]}, {},
+                            {"action": "retry", "address": "192.168.1.1"}):
+                body.return_value = invalid
+                with self.assertRaises(system.BadRequest):
+                    asyncio.run(routes["POST"](None))
+            out.assert_not_called()
+            asyncio.run(routes["GET"](None))
+            out.assert_called_once_with("sudo", "-n", system.SYS, "moonlight", "status")
+            for action in ("normal", "dvbm", "retry", "disable", "enable"):
+                body.return_value = {"action": action}
+                asyncio.run(routes["POST"](None))
+                out.assert_called_with("sudo", "-n", system.SYS, "moonlight", action)
+
     def test_system_routes(self) -> None:
         app = _App()
         system.setup(app)
