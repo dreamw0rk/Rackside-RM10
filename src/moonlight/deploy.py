@@ -354,7 +354,8 @@ def remote():
                 "-B",
                 str(a / "demand.py"),
             )
-        service(unit, str(a / "rm10-moonlight"))
+        backend = sys.argv[2] if cmd == "live" and len(sys.argv) > 2 else "python"
+        service(unit, "-E", "RM10_VIDEO=" + backend, str(a / "rm10-moonlight"))
         time.sleep(1.6)
         run("systemctl", "is-active", "--quiet", unit)
         run("systemctl", "is-active", "--quiet", ws if cmd == "bench" else demand)
@@ -394,7 +395,14 @@ def main():
         choices=("portable", "armv8"),
         help="Video crypto implementation for live or bench (default armv8). Both encrypt video.",
     )
+    p.add_argument(
+        "--video",
+        choices=("direct", "python"),
+        help="Live whole-frame C/Rust transport or legacy Python bridge (default direct).",
+    )
     args = p.parse_args()
+    if args.video and args.action != "live":
+        p.error("--video applies only to live")
     if args.crypto and args.action not in ("bench", "live"):
         p.error("--crypto applies only to bench and live")
     data = []
@@ -457,6 +465,7 @@ def main():
                 "-c",
                 inspect.getsource(remote) + "\nremote()",
                 args.action,
+                args.video or "direct",
             ]
         ),
     ]

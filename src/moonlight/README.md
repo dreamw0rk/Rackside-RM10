@@ -10,6 +10,58 @@ This video, keyboard and mouse prototype pairs one Mac with a RAM-only service o
 * The transport is bound to the SSH destination. The peer must match the SSH source IP. The pinned build restricts TCP and stream peers, disables network PIN entry and discovery, requests encrypted video and requires HEVC 1080p60, 1200p60 or 1440p60 before starting the source. Pairing is separate from Rackside web authentication. PINs go over the pinned SSH connection. The synthetic comparison listener only runs in bench mode.
 * This is a prototype with no security audit. The trusted computer's IP must remain stable. Use the Mac's local connection to the board, with no SSH proxy or forwarding. Session credentials on the board are ephemeral under /run. The client and benchmark credentials in build/private must stay local.
 
+## Native whole-frame HDMI transport
+
+`run_board live` selects `--video direct`. The authenticated Rust session
+binds a private Unix stream socket before publishing the lease. The socket
+name includes the lease inode. Both endpoints check the peer UID. The C
+capture worker writes the 13-byte local header and the borrowed MPP packet
+with `sendmsg` before returning the packet to MPP. Rust reads a complete
+access unit into its own buffer and uses the existing encrypted Mooncrater
+transport. Socket copies, the Rust receive buffer and RTP packetization
+remain. Video does not traverse Python. The KVMD subscription and the HID
+bridge still use Python.
+
+A short write must finish within the local 8 ms budget or the writer
+closes the connection. The next connection requests an IDR. The reverse
+stream carries keyframe requests. The browser's shared-memory copy is
+made while uStreamer sees demand, including its client-expiry interval.
+Capture can run with no memsink reader.
+
+Use `run_board live --video python` for the previous bridge or the
+experimental 6.12 slice protocol. The default direct backend sends whole
+frames. The synthetic `bench` service retains its original Python source.
+Reinstalling a live service interrupts viewing and preserves pairing.
+
+### Timing the handoff
+
+For a paired lab client on 6.1.172 or 6.12.69-rm10-slice1, keep the same
+encoder settings, encryption, Mac interface and client between arms.
+Use the same direct service throughout. In its private state directory
+create `live-timing` before connecting. With no viewer connected, create
+`live-python` for the legacy session or remove this marker for native.
+Prepare a new, empty regular file `live.ready` owned by kvmd with mode
+0600. The worker appends the capture timestamp, MPP packet timestamp,
+DMA import, native flag, mirror flag and encoded length. Rust creates
+`live.ingress` and `live.socket` exclusively. Start clock samples before
+running the live Mac probe. Stop sampling after it disconnects. Move the
+three numeric files to LABEL.ready, LABEL.ingress and LABEL.socket
+between sessions. Remove both markers after the test.
+
+Use a fresh clock file per boot with the same monotonic time units as
+`test/live_report.py`. Run from the trace directory with the Mac log in
+`build/LABEL-0-live.client`. For example, four 13-second runs can use
+`python3 /path/to/test/au_report.py --clock clock.txt p1 d1 d2 p2`.
+The default interval is seconds 3 through 11, excluding the right edge.
+The board handoff and UDP metrics use one clock. The interpolated Mac
+estimate ends at the VideoToolbox callback and excludes input, HDMI scanout
+and presentation. Compare counts at each stage as well as percentiles.
+
+The standalone Linux test covers lease expiry, socket permissions, exact
+payloads, IDR feedback and stalled-reader recovery. Compile with
+`cc -O2 -UNDEBUG test/direct-au.c -o /tmp/test-direct-au` and run the
+binary in an empty temporary directory.
+
 ## Keyboard and mouse
 
 The live service forwards authenticated GameStream keyboard and mouse messages on a dedicated local socket. Only the kvmd UID in the rm10-moonlight systemd cgroup is accepted. The helper translates fixed-size input records to the KVMD WebSocket protocol. It does not pass arbitrary commands. The video benchmark path has no input bridge. Session teardown closes the socket and releases held buttons and keys.
@@ -182,7 +234,7 @@ Each invocation warms up with one pass. The timed pass prints index, bytes, encr
 
 This is an opt-in experiment for the tested four-core Linux 6.1.172 board. It changes only IRQ 84 (RKCIF to CPU1), IRQ 108 (RKVENC to CPU2) and IRQ 75 (active Ethernet to CPU3). USB and the second, idle Ethernet IRQ stay on CPU0. The helper checks the GIC numbers, names, online CPUs and original masks. It uses a transient five-minute systemd timer to restore the masks even after SSH loss. The timer covers IRQs only. No boot configuration is modified.
 
-Use `run_board` and `probe_mac` above, an already paired probe, a working live ARMv8 deployment and fresh test labels. First run these commands during an active 2304×1440 Moonlight session. The observer reads the 176-byte uStreamer v11 metadata header only. Its V4L2 timestamps have millisecond resolution. An occasional missed sample does not imply a dropped video frame.
+Use `run_board` and `probe_mac` above, an already paired probe, a working live ARMv8 deployment with `--video python` for the memsink observer and fresh test labels. First run these commands during an active 2304×1440 Moonlight session. The observer reads the 176-byte uStreamer v11 metadata header only. Its V4L2 timestamps have millisecond resolution. An occasional missed sample does not imply a dropped video frame.
 
 ```sh
 irq_board() {
@@ -239,7 +291,7 @@ producing the final packet.
 Only an explicitly selected lab session on 6.12.69-rm10-slice1 can request
 partial output. The synthetic fixture reads the private state file slice-mode
 at stream start. Its values are whole (default), join (split then wait for EOI)
-and early (split and dispatch). The HDMI reader has a separate opt-in sentinel
+and early (split and dispatch). The HDMI reader selected by `--video python` has a separate opt-in sentinel
 live-slices in its private state directory. That path uses a bounded local
 datagram for the prefix, keeps the shared full frame intact, validates the
 timestamp, serial and byte prefix and requests a keyframe on mismatch.

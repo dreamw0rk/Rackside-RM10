@@ -109,7 +109,7 @@ def prepare_slices(root, patch):
             std::fs::File::create("ml.socket").ok()
         } else if std::path::Path::new("live-timing").is_file()
             && std::fs::read_to_string("/proc/sys/kernel/osrelease")
-                .is_ok_and(|s| s.trim() == "6.12.69-rm10-slice1") {
+                .is_ok_and(|s| matches!(s.trim(), "6.12.69-rm10-slice1" | "6.1.172")) {
             std::fs::File::create_new("live.socket").ok()
         } else { None };""",
     )

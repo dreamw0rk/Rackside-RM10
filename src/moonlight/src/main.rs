@@ -1,4 +1,5 @@
 //! Single-viewer bridge. Only authenticated encrypted HEVC sessions acquire video.
+mod direct;
 mod input;
 use crossbeam_channel::{Receiver, Sender};
 use mooncrater::protocol::{
@@ -37,7 +38,7 @@ fn now_us() -> u64 {
     ts.tv_sec as u64 * 1_000_000 + ts.tv_nsec as u64 / 1000
 }
 struct Media {
-    child: Child,
+    child: Option<Child>,
     mode: Arc<AtomicU8>,
     stop: Arc<AtomicBool>,
     video: JoinHandle<()>,
@@ -46,8 +47,10 @@ struct Media {
 impl Drop for Media {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(child) = self.child.as_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
         for t in [&self.video, &self.audio] {
             while !t.is_finished() {
                 thread::sleep(Duration::from_millis(1))
@@ -63,6 +66,11 @@ fn forward(
     stop: Arc<AtomicBool>,
     mode: Arc<AtomicU8>,
 ) -> io::Result<()> {
+    let mut timing = if std::path::Path::new("live-timing").is_file() {
+        fs::File::create_new("live.ingress").ok()
+    } else {
+        None
+    };
     let mut index = 0;
     let mut wait_key = true;
     let mut requested = false;
@@ -79,10 +87,16 @@ fn forward(
         if h[12] & 0x78 != 0 || (partial && key) {
             return Err(io::Error::other("unexpected HEVC prefix"));
         }
-        let (complete, tail) = crossbeam_channel::bounded(1);
+        let (complete, tail) = if partial {
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
         let mut data = vec![0; len];
         pipe.read_exact(&mut data)?;
-        let age = now_us().saturating_sub(us);
+        let arrived = now_us();
+        let age = arrived.saturating_sub(us);
         index += 1;
         if commands.try_iter().count() > 0 {
             requested = true;
@@ -102,7 +116,7 @@ fn forward(
             mode.store(geometry, Ordering::Relaxed);
             let frame = EncodedFrame {
                 data,
-                rm10_tail: partial.then_some(tail),
+                rm10_tail: tail,
                 rm10_capture_us: us,
                 is_key_frame: key,
                 frame_index: index,
@@ -114,9 +128,14 @@ fn forward(
                 requested = true
             }
         }
+        if let Some(file) = &mut timing {
+            if index <= 75000 {
+                let _ = writeln!(file, "{us} {arrived}");
+            }
+        }
         // Consume the rest even if the prefix was dropped. Each frame owns
         // its own bounded channel so a stale suffix can never join another AU.
-        if partial {
+        if let Some(complete) = complete {
             let mut end = [0; 13];
             pipe.read_exact(&mut end)?;
             let n = u32::from_le_bytes(end[..4].try_into().unwrap()) as usize;
@@ -169,15 +188,6 @@ fn spawn_media(
     requested_mode: u8,
     kbps: usize,
 ) -> io::Result<Media> {
-    let mut child = Command::new("/usr/bin/python3")
-        .args(["-I", "-B", "/run/rm10-moonlight/source.py"])
-        .env("RM10_KBPS", kbps.to_string())
-        .env("RM10_FIXTURE_MODE", requested_mode.to_string())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let pipe = child.stdout.take().unwrap();
-    let control = child.stdin.take().unwrap();
     let stop = Arc::new(AtomicBool::new(false));
     let (st, tx, cmd) = (
         stop.clone(),
@@ -186,12 +196,35 @@ fn spawn_media(
     );
     let mode = Arc::new(AtomicU8::new(requested_mode));
     let native = mode.clone();
-    let video = thread::spawn(move || {
-        let r = forward(pipe, control, tx, cmd, st.clone(), native);
-        if !st.load(Ordering::Acquire) {
-            eprintln!("Source ended: {r:?}")
-        }
-    });
+    let (child, video) = if env::var("RM10_SOURCE").as_deref() == Ok("hdmi")
+        && env::var("RM10_VIDEO").as_deref() == Ok("direct")
+        && !std::path::Path::new("live-python").is_file()
+    {
+        let worker = thread::spawn(move || {
+            let r = direct::run(kbps, tx, cmd, st.clone(), native);
+            if !st.load(Ordering::Acquire) {
+                eprintln!("Direct MPP ended: {r:?}");
+            }
+        });
+        (None, worker)
+    } else {
+        let mut child = Command::new("/usr/bin/python3")
+            .args(["-I", "-B", "/run/rm10-moonlight/source.py"])
+            .env("RM10_KBPS", kbps.to_string())
+            .env("RM10_FIXTURE_MODE", requested_mode.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let pipe = child.stdout.take().unwrap();
+        let control = child.stdin.take().unwrap();
+        let worker = thread::spawn(move || {
+            let r = forward(pipe, control, tx, cmd, st.clone(), native);
+            if !st.load(Ordering::Acquire) {
+                eprintln!("Source ended: {r:?}")
+            }
+        });
+        (Some(child), worker)
+    };
     // Keep the audio stream alive even on BIOS screens with no audio source.
     let (st, tx) = (stop.clone(), server.audio_frame_sender());
     let audio = thread::spawn(move || {
