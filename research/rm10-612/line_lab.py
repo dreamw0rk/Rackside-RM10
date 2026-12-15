@@ -29,6 +29,13 @@ def defaults():
     )
 
 
+def guard_seconds():
+    # The extended FIT uses a different, fixed init timer. A process
+    # environment variable must never lift the original 20-minute bound.
+    args = Path("/proc/cmdline").read_text().split()
+    return 8400 if "rm10.soak=8400" in args else 1200
+
+
 def idle():
     check(
         os.uname().release == "6.12.69-rm10-slice1"
@@ -36,7 +43,7 @@ def idle():
         "Requires the one-shot 6.12 lab image",
     )
     check(
-        float(Path("/proc/uptime").read_text().split()[0]) < 1050,
+        float(Path("/proc/uptime").read_text().split()[0]) < guard_seconds() - 150,
         "Too close to trial reboot",
     )
     check(

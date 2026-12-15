@@ -164,7 +164,7 @@ int main(int argc,char **argv) {
     int refresh=argc==5 && !strcmp(argv[4],"refresh");
     CHECK(argc==4 || refresh);
     profile=number(argv[1]);
-    if (profile==23) return isp_live(number(argv[2]),argv[3],refresh);
+    if (profile==23) return isp_live(argv[2],argv[3],refresh);
     CHECK(profile<=DMA_BANDS);
     int wm=profile==WATERMARK,direct=profile==DMA_BANDS;
     int native=profile>=HW_PART;

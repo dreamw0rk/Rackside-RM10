@@ -1,0 +1,131 @@
+"""Build an unsigned slot image from the signed Rackside OS 0.27.0 base."""
+import argparse
+import importlib.util
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+SRC = HERE.parents[1] / "src"
+HYBRID = SRC / "direct-hybrid"
+ML = SRC / "moonlight"
+sys.path.insert(0, str(HYBRID))
+spec = importlib.util.spec_from_file_location("hybrid_image", HYBRID / "build-image.py")
+base = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(base)
+require = base.require
+REL = "6.12.69-rm10-slice1"
+
+
+def image(args):
+    meta = base.verify(args.base, args.manifest, args.signature)
+    parts = {"boot.img", "Image", "rv1126bp-gl-rm10.dtb", "initramfs-slots.cpio", "resource.img", "lt86102d"}
+    for line in (args.fit / "SHA256SUMS").read_text().splitlines():
+        digest, name = line.split()
+        require(name in parts and base.digest((args.fit / name).read_bytes()) == digest,
+                "FIT digest mismatch")
+        parts.remove(name)
+    require(not parts, "Missing FIT checksums")
+    sidecar = args.output.with_suffix(".squashfs.sha256")
+    require(args.output.suffix == ".squashfs" and not args.output.exists()
+            and not sidecar.exists(), "Need a new squashfs path")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        files = base.read_fs(args.base, root / "base.pseudo")
+        epoch = base.customize(files, meta, HYBRID / "build")
+        original = files.copy()
+
+        def put(key, data, mode="644", *, replace=False):
+            require((key in files) == replace, "Unexpected path " + key)
+            require(not replace or files[key][0] == "R", "Expected regular file")
+            if data is None:
+                files[key] = ("D", [epoch, "755", "0", "0"], None)
+            else:
+                if key.endswith(".py") or key.endswith("/moonlight"):
+                    compile(data, key, "exec")
+                files[key] = ("R", [epoch, mode, "0", "0"], data)
+
+        def arm(key, path, *, replace=False):
+            binary = path.read_bytes()
+            require(binary[:6] == b"\x7fELF\x02\x01" and binary[18:20] == b"\xb7\x00",
+                    "Need AArch64 " + key)
+            put(key, binary, "755", replace=replace)
+
+        boot = (args.fit / "boot.img").read_bytes()
+        require(boot[:4] == bytes.fromhex("d00dfeed") and 0 < len(boot) < 33554432,
+                "Invalid boot FIT")
+        require(b"/dev/mmcblk0p3" in (args.fit / "initramfs-slots.cpio").read_bytes(),
+                "Missing A/B init")
+        dtb = (args.fit / "rv1126bp-gl-rm10.dtb").read_bytes()
+        require(b"rm10.trial" not in dtb and b"systemd.mask" not in dtb,
+                "Unexpected diagnostic DTB")
+        put("usr/share/rm10/boot.img", boot, replace=True)
+        prefix = "usr/lib/modules/"
+        old = [k for k in files if k.startswith(prefix)]
+        require(old and all(k.split("/")[3] == "6.1.172" for k in old), "Unknown module tree")
+        for name in old:
+            del files[name]
+        tree = args.modules / prefix / REL
+        require((tree / "modules.dep").is_file(), "Missing module dependencies")
+        modules = []
+        for path in [tree, *sorted(tree.rglob("*"))]:
+            require(not path.is_symlink() and (path.is_dir() or path.is_file()), "Invalid module entry")
+            key = str(path.relative_to(args.modules))
+            if path.suffix == ".ko":
+                modules.append(path.name)
+                # modinfo and depmod already ran in the ARM64 staging container.
+                require(b"vermagic=" + REL.encode() + b" " in path.read_bytes(), "Incorrect vermagic")
+            put(key, None if path.is_dir() else path.read_bytes())
+        require(sorted(modules) == ["aic8800_bsp.ko", "aic8800_btlpm.ko", "aic8800_fdrv.ko",
+                                    "bcmdhd.ko"], "Unexpected kernel module set")
+        arm("usr/bin/lt86102d", args.fit / "lt86102d", replace=True)
+        service = "usr/lib/systemd/system/lt86102d.service"
+        cmd = b"ExecStart=/usr/sbin/lt86102d -p "
+        data = files[service][2]
+        require(data.count(cmd) == 1, "Unknown HDMI daemon options")
+        put(service, data.replace(cmd, b"ExecStart=/usr/sbin/lt86102d -F -M -p "), replace=True)
+        arm("usr/bin/ustreamer", ML / "build/native/ustreamer", replace=True)
+        target = "usr/libexec/rm10/hevc"
+        put(target, None)
+        arm(target + "/rm10-moonlight", ML / "build/rm10-moonlight-arm-crypto")
+        put(target + "/moonlight", (HERE / "slot-ml.py").read_bytes(), "755")
+        for name in ["deploy.py", "demand.py", "source.py"]:
+            put(target + "/" + name, (ML / name).read_bytes())
+        probe = target + "/dvbm"
+        put(probe, None)
+        for name in ["synth", "picture", "isp-source"]:
+            arm(probe + "/" + name, args.probes / name)
+        for name in ["line_lab", "picture_lab", "online_lab", "isp_lab", "ids_stats", "isp_stats"]:
+            put(probe + "/" + name + ".py", (HERE / (name + ".py")).read_bytes())
+        os_id = "usr/lib/os-release"
+        release = files[os_id][2].replace(b"local Direct Hybrid 2.1.2", b"local 6.12 HEVC RC1")
+        release = release.replace(b"hybrid212", b"hevc612rc1")
+        require(b"VARIANT_ID=hevc612rc1" in release, "Missing release identifier")
+        put(os_id, release, replace=True)
+        # Only the specified modules, boot, identity and applications may differ from Hybrid.
+        changes = {k for k in files.keys() | original.keys() if files.get(k) != original.get(k)}
+        require(all(k.startswith((prefix, target + "/")) or k in {
+            "usr/share/rm10/boot.img", "usr/bin/lt86102d", "usr/bin/ustreamer",
+            service, os_id, target} for k in changes), "Unexpected changes to base OS")
+        base.write_fs(files, root / "out.pseudo")
+        output = root / "rc.squashfs"
+        subprocess.run(["mksquashfs", "-", output, "-pf", root / "out.pseudo", "-noappend",
+                        "-no-xattrs", "-exit-on-error", "-no-progress", "-comp", "xz",
+                        "-b", "131072", "-processors", "4", "-mkfs-time", epoch], check=True)
+        audit = base.read_fs(output, root / "audit.pseudo")
+        errors = [k for k in files.keys() | audit.keys() if files.get(k) != audit.get(k)]
+        require(not errors, f"Round-trip mismatch {errors[:6]}")
+        data = output.read_bytes()
+        with args.output.open("xb") as f:
+            f.write(data)
+        with sidecar.open("x") as f:
+            f.write(f"{base.digest(data)}  {args.output.name}\n")
+        print("Verified", len(files), "paths, boot FIT", base.digest(boot))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for field in ("base", "manifest", "signature", "fit", "modules", "probes", "output"):
+        parser.add_argument(field, type=Path)
+    image(parser.parse_args())

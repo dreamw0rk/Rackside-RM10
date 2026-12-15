@@ -11,7 +11,7 @@ from pathlib import Path
 root = Path(__file__).resolve().parent
 
 
-def remote():
+def remote(installed=None, local_pin=None):
     import hashlib
     import os
     import pwd
@@ -32,6 +32,12 @@ def remote():
     peer, _, ip, _ = os.environ["SSH_CONNECTION"].split()
     user = pwd.getpwnam("kvmd")
     cmd = sys.argv[1]
+    if installed is not None:
+        if cmd not in ("live", "status", "stop", "pin") or old.exists():
+            raise RuntimeError("Incompatible service or RAM deployment")
+        cap = Path("/usr/bin/ustreamer")
+        if cmd == "live" and (b / "hdmi.lease").exists():
+            raise RuntimeError("Close the existing viewer first")
 
     def run(*args, check=True):
         return subprocess.run(args, check=check, stdout=subprocess.DEVNULL).returncode
@@ -246,7 +252,7 @@ def remote():
         stop(guard + ".timer")
         return
     if cmd == "pin":
-        pin = blob()
+        pin = blob() if installed is None else local_pin
         if len(pin) != 4 or not pin.isdigit():
             raise ValueError("PIN")
         owned("pin", pin)
@@ -271,6 +277,7 @@ def remote():
         return
     if (
         cmd == "live"
+        and installed is None
         and not old.exists()
         and hashlib.sha256(cap.read_bytes()).hexdigest()
         != "b95b5e0be4635ee1c5e404b39a8570ea4bd31b98ffa250d3f360e5b8a229b23b"
@@ -299,7 +306,12 @@ def remote():
     stop(demand)
     for name in ("source.py", "demand.py", "rm10-moonlight", "ustreamer"):
         path = a / name
-        path.write_bytes(blob())
+        if installed is None:
+            path.write_bytes(blob())
+        elif name == "ustreamer":
+            continue  # The compatible worker is already part of the image.
+        else:
+            path.write_bytes((installed / name).read_bytes())
         path.chmod(0o755 if name != "source.py" else 0o644)
     # Code runs as kvmd; source and binary always come from the root-owned directory.
     if cmd == "bench":
@@ -316,11 +328,10 @@ def remote():
         ):
             owned(name, blob())
         service(ws, "/usr/bin/python3", "-I", "-B", str(b / "ws.py"))
-    else:
-        if not old.exists():
-            shutil.copy2(cap, old)
+    elif installed is None and not old.exists():
+        shutil.copy2(cap, old)
     try:
-        if cmd == "live" and cap.read_bytes() != (a / "ustreamer").read_bytes():
+        if cmd == "live" and installed is None and cap.read_bytes() != (a / "ustreamer").read_bytes():
             switch(a / "ustreamer")
         if cmd == "live":
             run(

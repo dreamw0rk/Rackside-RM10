@@ -1,0 +1,6 @@
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic8800d80n_compat.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic8800d80n_compat.c
+@@ -1,2 +1,3 @@
++#include <linux/vmalloc.h>
+ #include "aic8800d80n_compat.h"
+ #include "aic_bsp_export.h"

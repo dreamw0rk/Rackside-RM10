@@ -34,7 +34,8 @@ def reader():
 
 
 def run(mode, count, refresh=False, oracle=False):
-    check(mode in range(24) and 60 <= count <= 2000, "Test configuration")
+    limit = 432180 if mode == 23 and not oracle else 2000
+    check(mode in range(24) and 60 <= count <= limit, "Test configuration")
     check(os.geteuid() == 0, "Need root for the capture controls")
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
@@ -57,6 +58,14 @@ def run(mode, count, refresh=False, oracle=False):
             check(stat.S_ISDIR(st.st_mode), "Need lab dir")
         else:
             check(stat.S_ISREG(st.st_mode), "Need test probe")
+    timeout = 8 + count / 35
+    if mode == 23 and count > 2000:
+        # The capture is fixed at 59.94 Hz. Bound slow jobs even if the
+        # client never disconnects or an encoder stops producing packets.
+        timeout = 20 + count / 55
+        from line_lab import guard_seconds
+        check(float(Path("/proc/uptime").read_text().split()[0]) + timeout + 120 < guard_seconds(),
+              "Capture would run into the rollback guard")
     child = dict(
         user="kvmd",
         group="kvmd",
@@ -64,7 +73,7 @@ def run(mode, count, refresh=False, oracle=False):
         cwd=ROOT,
         stdin=sp.DEVNULL,
         check=True,
-        timeout=8 + count / 35,
+        timeout=timeout,
     )
     if mode >= 2 and mode not in (14, 19, 21, 23):
         sp.run([PROBE, "crop"], **child, env={})

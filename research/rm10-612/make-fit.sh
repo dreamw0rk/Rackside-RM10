@@ -16,10 +16,20 @@ for option in HWSPINLOCK_ROCKCHIP ROCKCHIP_MPP_RKVENC2 VIDEO_LT6911C VIDEO_ROCKC
     grep -qx "CONFIG_${option}=y" "$kernel/.config"
 done
 grep -qx CONFIG_PANIC_TIMEOUT=10 "$kernel/.config"
-fdtput -t s "$dtb" /chosen bootargs "$(fdtget "$dtb" /chosen bootargs) panic=10 rm10.trial=612 systemd.mask=wpa_supplicant@wlan0.service"
+# The optional 2h capture uses a separate 140-minute deadman.
+guard=1200
+extra=
+case ${RM10_LAB_SOAK:-0} in
+    0) ;;
+    1) test "${RM10_LAB_IDS:-0}" = 1
+       guard=8400
+       extra=" rm10.soak=8400" ;;
+    *) echo "Expected RM10_LAB_SOAK=0 or 1" >&2; exit 1 ;;
+esac
+fdtput -t s "$dtb" /chosen bootargs "$(fdtget "$dtb" /chosen bootargs) panic=10 rm10.trial=612 systemd.mask=wpa_supplicant@wlan0.service$extra"
 # Development init uses a read-only squashfs and a RAM overlay. Never compile
 # SLOTS here, since that enables writes to boot and OS slot selection.
-python3 - "$base/os/package/initramfs-init/src/init.c" <<'PY'
+python3 - "$base/os/package/initramfs-init/src/init.c" "$guard" <<'PY'
 import sys
 from pathlib import Path
 s = Path(sys.argv[1]).read_text()
@@ -40,14 +50,15 @@ s = s.replace(marker, r'''
     pid_t guard = fork();
     if (guard < 0) fail("fork rollback");
     if (!guard) {
-        unsigned left = 1200;
+        unsigned left = ROLLBACK_SECONDS;
         while (left) left = sleep(left);
         sync();
         reboot(RB_AUTOBOOT);
         _exit(1);
     }
 ''' + marker)
-Path("trial-init.c").write_text(s)
+assert sys.argv[2] in ("1200", "8400") and s.count("ROLLBACK_SECONDS") == 1
+Path("trial-init.c").write_text(s.replace("ROLLBACK_SECONDS", sys.argv[2]))
 PY
 gcc -Os -static -s -o initramfs/init trial-init.c
 lab_flags=(-DRM10_GPIO_CDEV)

@@ -31,12 +31,17 @@ static void *report_live(void *unused) {
     }
     return NULL;
 }
-static int isp_live(int frames,const char *dest,int refresh) {
+// Keep the larger limit private to live capture. Other probes also use
+// number() for file descriptors, register selectors and buffer indices.
+static int isp_live(const char *length,const char *dest,int refresh) {
+    char *endptr;
+    long frames=strtol(length,&endptr,10);
+    CHECK(length[0] && !*endptr && frames>=60 && frames<=432180);
     const char *node=getenv("RM10_ISP_MAINPATH");
     const char *fdstr=getenv("RM10_GATE_FD");
     const char *setting_id=getenv("RM10_LIVE_MODE");
     int local=!strcmp(dest,"verify");
-    CHECK(node && fdstr && setting_id && frames>=60 && frames<=2000);
+    CHECK(node && fdstr && setting_id);
     CHECK((local || !strcmp(dest,"direct")) && signal(SIGPIPE,SIG_IGN)!=SIG_ERR);
     gate=number(fdstr);
     unsigned variant=number(setting_id);
