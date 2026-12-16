@@ -53,6 +53,11 @@ typedef struct {
     int w, h, ready, parts;
 #ifdef VE_FIXED_DMA
     struct VeFixed *fixed;
+#ifdef VE_ISP_SCHEDULE
+    // One outstanding job per encoder. Read the submit pair only after
+    // ve_join's semaphore handoff. All other fields belong to the reader.
+    uint64_t put_ns,returned_ns,first_ns,callback_ns,final_ns;
+#endif
 #endif
 #ifdef VE_LAB_BAND
     int source_y;
@@ -204,12 +209,26 @@ typedef struct {
     uint64_t in, out;
 #endif
 } VeSubmit;
+#ifdef VE_ISP_SCHEDULE
+#include <time.h>
+static inline uint64_t ve_clock_ns(void) {
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC,&t)) abort();
+    return (uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;
+}
+#endif
 static void *ve_submit(void *arg) {
     VeSubmit *s=arg;
 #ifdef VE_LAB_TIMING
     s->in=ve_us();
 #endif
+#ifdef VE_ISP_SCHEDULE
+    s->v->put_ns=ve_clock_ns();
+#endif
     s->result=s->v->api->encode_put_frame(s->v->ctx,s->f);
+#ifdef VE_ISP_SCHEDULE
+    s->v->returned_ns=ve_clock_ns();
+#endif
 #ifdef VE_LAB_TIMING
     s->out=ve_us();
 #endif
@@ -377,6 +396,9 @@ int ve_frame_parts(Encoder *v, const void *src, size_t len, void *out, size_t ca
     }
 #endif
     if (v->parts) {
+#ifdef VE_ISP_SCHEDULE
+        v->first_ns=v->callback_ns=v->final_ns=0;
+#endif
         submit.f=f;
         TRY(ve_start(v,&producer,&submit));
         running=1;
@@ -410,6 +432,9 @@ int ve_frame_parts(Encoder *v, const void *src, size_t len, void *out, size_t ca
         n+=count;
         mpp_packet_deinit(&p);
         if (last) {
+#ifdef VE_ISP_SCHEDULE
+            v->final_ns=ve_clock_ns();
+#endif
 #ifdef VE_LAB_TIMING
             final=ve_us();
 #endif
@@ -418,7 +443,13 @@ int ve_frame_parts(Encoder *v, const void *src, size_t len, void *out, size_t ca
 #ifdef VE_LAB_TIMING
         first=ve_us();
 #endif
+#ifdef VE_ISP_SCHEDULE
+        v->first_ns=ve_clock_ns();
+#endif
         if (prefix) prefix(opaque,out,n);
+#ifdef VE_ISP_SCHEDULE
+        v->callback_ns=ve_clock_ns();
+#endif
 #ifdef VE_LAB_TIMING
         callback=ve_us();
 #endif

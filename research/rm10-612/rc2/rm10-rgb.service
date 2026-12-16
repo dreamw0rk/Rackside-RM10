@@ -1,0 +1,20 @@
+[Unit]
+Description=Rackside one-session RGB888 and HEVC adaptive chroma
+After=network.target
+ConditionPathExists=/userdata/system/rm10-hevc/enabled
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+NotifyAccess=main
+UMask=0077
+LimitCORE=0
+TimeoutStartSec=85
+TimeoutStopSec=100
+WatchdogSec=18
+WatchdogSignal=SIGTERM
+KillMode=control-group
+Restart=no
+ProtectHome=yes
+ExecStart=/usr/bin/python3 -I -B /usr/libexec/rm10/hevc/rgb/service.py start
+ExecStopPost=/usr/bin/python3 -I -B /usr/libexec/rm10/hevc/rgb/service.py restore

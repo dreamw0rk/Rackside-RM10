@@ -91,8 +91,8 @@ class DirectDmaTrace(TestCase):
 
 
 class PhysicalIspTrace(TestCase):
-    def parse(self, frames, *, irq=140, src=772, read=735, held=0, tag=0):
-        rows = []
+    def parse(self, frames, *, irq=140, src=772, read=735, held=0, tag=0, jobs=()):
+        rows = list(jobs)
         for i, frame in enumerate(frames, 1):
             epoch = 100 * i
             isp = (1 << 27) | (((frame + tag) & 255) << 16) | src
@@ -121,3 +121,14 @@ class PhysicalIspTrace(TestCase):
                        dict(src=16383), dict(read=0)):
             with self.subTest(params=params), self.assertRaises(ValueError):
                 self.parse([1], **params)
+
+
+    def test_schedule(self):
+        first = "a 1 70 88 90 91 183 134 139 182 4 22 1 0 0"
+        second = "a 2 69 190 191 192 285 242 243 284 5 22 2 0 1"
+        self.parse([4, 5], jobs=[first, second])
+        self.parse([4], jobs=[first, second])
+        for bad in (first[:-1] + "1", first[:-3] + "1048576 0", first.replace("22 1", "22 0"),
+                    first.replace("182 4", "175 4"), first.replace("134 139", "139 134")):
+            with self.assertRaises(ValueError):
+                self.parse([4], jobs=[bad])

@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#import "HDMI.h"
+#import <unistd.h>
+
+@interface RNBoard ()
+@property(nonatomic,copy,readwrite) NSString *problem;
+@property(nonatomic) BOOL captureHeld;
+@end
+
+@implementation RNBoard {
+    NSString *_host;
+}
+- (instancetype)initWithHost:(NSString *)host {
+    if (!(self=[super init]) || ![Control valid:host] ||
+        [host rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"0123456789."].invertedSet].location!=NSNotFound)
+        return nil;
+    _host=[host copy];
+    return self;
+}
+
+// Re-serialize only validated numeric fields. Never put remote text into
+// the SSH command. Keep every other controller preference unchanged.
+static BOOL validProfile(NSDictionary *q) {
+    if (![q isKindOfClass:NSDictionary.class] || ![RNResolutions() containsObject:q[@"resolution"]]) return NO;
+    for (NSString *key in @[@"adaptive",@"cap",@"boost",@"aux",@"idle",@"repeat",@"wait"]) {
+        NSNumber *n=q[key];
+        if (![n isKindOfClass:NSNumber.class] || n.doubleValue!=n.intValue) return NO;
+    }
+    return [@[@0,@1] containsObject:q[@"adaptive"]] &&
+      [@[@0,@10,@20,@30,@40,@50,@60] containsObject:q[@"cap"]] &&
+      [@[@0,@3,@6,@9,@12] containsObject:q[@"boost"]] &&
+      [@[@5,@10,@15,@20,@25,@30] containsObject:q[@"aux"]] &&
+      [q[@"idle"] intValue]>=150 && [q[@"idle"] intValue]<=2000 &&
+      [q[@"repeat"] intValue]>=500 && [q[@"repeat"] intValue]<=10000 &&
+      [q[@"wait"] intValue]>=0 && [q[@"wait"] intValue]<=3500;
+}
+- (NSDictionary *)request:(NSString *)action {
+    BOOL read=[action isEqual:@"status"];
+    BOOL rgb=[action isEqual:@"start444"];
+    NSTask *task=[NSTask new];
+    task.executableURL=[NSURL fileURLWithPath:@"/usr/bin/ssh"];
+    NSArray *options=@[@"-F",@"/dev/null",@"-T",@"-o",@"BatchMode=yes",@"-o",@"ConnectTimeout=4",
+        @"-o",@"StrictHostKeyChecking=yes",@"-o",@"UpdateHostKeys=no",@"-o",@"ForwardAgent=no",
+        @"-o",@"ServerAliveInterval=5",@"-o",@"ServerAliveCountMax=3",
+        [@"root@" stringByAppendingString:_host]];
+    NSArray *command=rgb ? @[@"/usr/bin/systemctl",@"start",@"rm10-rgb.service"] :
+        @[@"/usr/libexec/rm10/hevc/moonlight",@"web",action];
+    task.arguments=[options arrayByAddingObjectsFromArray:command];
+    NSPipe *out=[NSPipe pipe];
+    task.standardOutput=out;
+    task.standardInput=NSFileHandle.fileHandleWithNullDevice;
+    NSPipe *errors=[NSPipe pipe];
+    task.standardError=errors;
+    dispatch_semaphore_t done=dispatch_semaphore_create(0);
+    task.terminationHandler=^(NSTask *finished){ dispatch_semaphore_signal(done); };
+    if (![task launchAndReturnError:NULL]) {
+        self.problem=@"Не удалось запустить SSH. Для просмотра выберите «Авто».";
+        return nil;
+    }
+    if (dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,(int64_t)(read?12:125)*NSEC_PER_SEC))) {
+        if (task.running) [task terminate];
+        self.problem=@"RM10 не ответил вовремя. Проверьте HDMI или подключитесь в режиме «Авто».";
+        return nil;
+    }
+    if (task.terminationStatus) {
+        if (rgb) {
+            self.problem=@"RM10 не запустил RGB888. Проверьте прошивку RC2.5, сигнал HDMI и выход loop-out.";
+            return nil;
+        }
+        // Only the controller's explicit preflight refusal is safe to
+        // retry. A timeout or lost SSH connection may follow an EDID write.
+        if (!read && task.terminationStatus==2) {
+            NSData *error=[errors.fileHandleForReading readDataOfLength:1024];
+            NSString *message=[[NSString alloc] initWithData:error encoding:NSUTF8StringEncoding];
+            if ([[message stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
+                    isEqual:@"Close web KVM and wait for HDMI capture to stop."]) {
+                self.captureHeld=YES;
+                self.problem=@"Захват HDMI занят. Закройте веб-KVM и повторите подключение.";
+                return nil;
+            }
+        }
+        self.problem=read ? @"Для смены HDMI нужен SSH с доверенным ключом. Для просмотра выберите «Авто»." :
+            @"RM10 не подтвердил смену HDMI. Закройте веб-KVM и проверьте сигнал на RM10.";
+        return nil;
+    }
+    if (rgb) return @{@"started":@YES};
+    NSData *data=[out.fileHandleForReading readDataOfLength:8192];
+    NSDictionary *d=data.length && data.length<8192 ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+    if (![d isKindOfClass:NSDictionary.class] || !validProfile(d[@"video"]) ||
+        ![d[@"signal"] isKindOfClass:NSString.class] ||
+        ![@[@"normal",@"dvbm"] containsObject:d[@"requested"]] ||
+        ![d[@"session"] isKindOfClass:NSNumber.class] || ![d[@"busy"] isKindOfClass:NSNumber.class] ||
+        ![d[@"videoFallback"] isKindOfClass:NSNumber.class] || ![d[@"running"] isKindOfClass:NSNumber.class]) {
+        self.problem=@"Профиль видеосервера не распознан. Для просмотра выберите «Авто».";
+        return nil;
+    }
+    return d;
+}
+- (NSDictionary *)status { return [self request:@"status"]; }
+- (BOOL)available:(NSDictionary *)d {
+    if (!d) return NO;
+    if ([d[@"session"] boolValue]) self.problem=@"Завершите текущий сеанс Moonlight перед сменой HDMI.";
+    else if ([d[@"busy"] boolValue]) self.problem=@"RM10 проверяет видеотракт. Повторите подключение чуть позже.";
+    else if (![d[@"running"] boolValue]) self.problem=@"Запустите Moonlight на RM10.";
+    else if ([d[@"videoFallback"] boolValue]) self.problem=@"Сначала проверьте сохранённый видеопрофиль RM10.";
+    else return YES;
+    return NO;
+}
+- (BOOL)beginRGB {
+    self.problem=nil;
+    for (int i=0;i<10;i++) {
+        NSDictionary *d=[self status];
+        if (!d) return NO;
+        if (![d[@"session"] boolValue] && ![d[@"busy"] boolValue]) {
+            if (![self available:d]) return NO;
+            if (![d[@"ready"] isEqual:@"dvbm"] || ![d[@"video"][@"adaptive"] boolValue] ||
+                ![d[@"signal"] isEqual:@"2304x1440"] || ![d[@"video"][@"resolution"] isEqual:@"2304x1440"]) {
+                self.problem=@"Для RGB сначала включите DVBM и Adaptive 4:2:2 при 2304 × 1440 на RM10.";
+                return NO;
+            }
+            if (atomic_load(&stopping) || ![self request:@"start444"]) return NO;
+            NSDictionary *after=[self status];
+            if (![self available:after]) return NO;
+            if ([after[@"signal"] isEqual:@"1920x1080"] && [after[@"video"] isEqual:d[@"video"]])
+                return YES;
+            self.problem=@"Сигнал RGB888 не подтверждён. Дождитесь возврата основного режима.";
+            return NO;
+        }
+        if (atomic_load(&stopping)) break;
+        sleep(1);
+    }
+    self.problem=@"RM10 занят. Закройте другие сеансы и повторите подключение.";
+    return NO;
+}
+- (BOOL)waitForDVBM {
+    uint64_t deadline=nowUS()+100000000;
+    while (nowUS()<deadline) {
+        NSDictionary *d=[self status];
+        if (!d) return NO;
+        if ([d[@"signal"] isEqual:@"2304x1440"] && [d[@"ready"] isEqual:@"dvbm"] &&
+            [d[@"video"][@"resolution"] isEqual:@"2304x1440"] && [d[@"video"][@"adaptive"] boolValue] &&
+            ![d[@"busy"] boolValue] && ![d[@"session"] boolValue] && [d[@"running"] boolValue] &&
+            ![d[@"videoFallback"] boolValue]) return YES;
+        sleep(1);
+    }
+    self.problem=@"RM10 пока не подтвердил возврат DVBM. Проверьте HDMI перед следующим сеансом.";
+    return NO;
+}
+- (BOOL)prepare:(NSString *)target color:(BOOL)color confirm:(RNConfirmHDMI)confirm {
+    self.problem=nil;
+    if ([target isEqual:@"auto"]) return YES;
+    if (![RNResolutions() containsObject:target]) { self.problem=@"Неподдерживаемое разрешение"; return NO; }
+    NSDictionary *before=[self status];
+    if (![self available:before]) return NO;
+    NSString *from=before[@"signal"];
+    if ([target isEqual:from]) return YES;
+    NSDictionary *q=before[@"video"];
+    if (![from isEqual:q[@"resolution"]]) {
+        self.problem=@"Сигнал HDMI отличается от профиля RM10. Выберите «Авто» и проверьте разрешение компьютера.";
+        return NO;
+    }
+    BOOL useColor=color && [target isEqual:@"2304x1440"] && [before[@"requested"] isEqual:@"dvbm"];
+    if (!confirm || !confirm(from,target,useColor)) { self.problem=@"Смена разрешения отменена"; return NO; }
+    if (atomic_load(&stopping)) { self.problem=@"Подключение отменено"; return NO; }
+    NSString *action=[NSString stringWithFormat:@"video.%@.%d.%d.%d.%d.%d.%d.%d",target,(int)useColor,
+        [q[@"cap"] intValue],[q[@"boost"] intValue],[q[@"aux"] intValue],
+        [q[@"idle"] intValue],[q[@"repeat"] intValue],[q[@"wait"] intValue]];
+    // The previous Moonlight lease can disappear several seconds before
+    // the driver releases the video nodes. Never force a viewer off them.
+    NSDictionary *after=nil;
+    uint64_t deadline=nowUS()+16000000;
+    for (int retry=0;retry<=8;retry++) {
+        if (retry) {
+            if (nowUS()>=deadline) return NO;
+            sleep(1);
+        }
+        NSDictionary *again=[self status];
+        if (![self available:again]) return NO;
+        if (![q isEqual:again[@"video"]] || ![from isEqual:again[@"signal"]] ||
+            ![before[@"requested"] isEqual:again[@"requested"]]) {
+            self.problem=@"Параметры RM10 изменились. Проверьте их перед подключением.";
+            return NO;
+        }
+        if (atomic_load(&stopping)) { self.problem=@"Подключение отменено"; return NO; }
+        if (retry && nowUS()>=deadline) return NO;
+        self.captureHeld=NO;
+        self.problem=nil;
+        after=[self request:action];
+        if (after || !self.captureHeld) break;
+    }
+    for (int i=0;after && [after[@"busy"] boolValue] && i<25;i++) {
+        sleep(1);
+        after=[self status];
+    }
+    if (![self available:after]) return NO;
+    NSMutableDictionary *expected=[q mutableCopy];
+    expected[@"resolution"]=target;
+    expected[@"adaptive"]=@(useColor);
+    if (![after[@"signal"] isEqual:target] || ![expected isEqual:after[@"video"]] ||
+        ![before[@"requested"] isEqual:after[@"requested"]]) {
+        self.problem=@"Новый сигнал HDMI не подтверждён. Проверьте настройки дисплея на компьютере.";
+        return NO;
+    }
+    return YES;
+}
+@end

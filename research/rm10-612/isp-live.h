@@ -28,6 +28,11 @@ static void live_prefix(void *opaque,const void *data,size_t n) {
 }
 
 static unsigned live_mode(unsigned requested,uint64_t previous_sof) {
+#ifdef VE_ISP_SCHEDULE
+    // A cold worker has no previous accepted frame. Qualify the first
+    // counter transition with the narrow reset gate, including controls.
+    if(requested==69 && !previous_sof && getenv("RM10_SESSION_KBPS")) return 70;
+#endif
     if(requested!=69 || !previous_sof) return requested;
     uint64_t age=((uint64_t)ns()-previous_sof)/1000;
     if(!isp_must_disconnect(age)) return requested;
@@ -128,11 +133,17 @@ static int isp_live(const char *length,const char *dest,int refresh) {
             extra->used+=!!boxes;
         }
 #endif
+#ifdef VE_ISP_SCHEDULE
+        uint64_t decision=ns();
+#endif
         unsigned selected=live_mode(variant,previous_sof);
         if(selected!=active_mode) {
             CHECK(!ioctl(gate,RM10_VARIANT,&selected));
             active_mode=selected;
         }
+#ifdef VE_ISP_SCHEDULE
+        uint64_t bind=ns();
+#endif
         bind_input(RM10_OBSERVE,dma,-1,ended || (!session && i+1==(uint64_t)frames));
         int imported=0;
         struct live_parts parts={.previous=prev};
@@ -146,6 +157,22 @@ static int isp_live(const char *length,const char *dest,int refresh) {
             CHECK(!ioctl(gate,RM10_LIVE,&x));
         }
         CHECK(!ioctl(gate,RM10_END,&r));
+#ifdef VE_ISP_SCHEDULE
+        if(trace_video) {
+            printf("a %u %u %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64
+                   " %" PRIu64 " %" PRIu64 " %" PRIu64 " %u %u %u %u %u\n",
+                   x.seq,selected,decision,bind,enc->put_ns,enc->returned_ns,
+                   enc->first_ns,enc->callback_ns,enc->final_ns,x.frame,x.launch,x.slot,
+                   r.errors,(unsigned)(parts.prefix.n!=0));
+            if(r.errors) {
+                fprintf(stderr,"schedule fault seq=%u last=%u mode=%u age_us=%llu put_us=%llu sof_us=%llu held_prefix=%u\n",
+                    x.seq,prev,selected,(unsigned long long)((previous_sof ? (decision-previous_sof)/1000 : 0)),
+                    (unsigned long long)((previous_sof ? (enc->put_ns-previous_sof)/1000 : 0)),
+                    (unsigned long long)((previous_sof ? (x.sof-previous_sof)/1000 : 0)),(unsigned)!parts.prefix.n);
+                fflush(stdout);
+            }
+        }
+#endif
         CHECK(x.sof && x.fe && x.seq>prev && x.cfg==0x33 && x.launch && x.launch<=544);
         CHECK((x.actual & 0xffefff)==(0xd2100 | x.frame));
         if(r.starts!=1 || r.held || r.unblock || r.errors || !(r.irq&1)) {

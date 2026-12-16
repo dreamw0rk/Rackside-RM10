@@ -15,7 +15,7 @@ PAIR = GATED | {18, 22}
 MONITOR = {21, 22, 23}
 
 
-def read_probe(path, mode, hardware=None, *, local=False, live=None):
+def read_probe(path, mode, hardware=None, *, local=False, live=None, schedule=None):
     records = {"t": {}, "u": {}, "v": {}}
     lines = path.read_text().splitlines()
     verify(lines and lines.pop() == "done", "Incomplete capture")
@@ -26,7 +26,7 @@ def read_probe(path, mode, hardware=None, *, local=False, live=None):
             verify(f[0] == "proof" and len(f) == 17 and f[1] == "2", "Missing proof")
             verify(f[3:7] == ["1", "1", "1", "0"] and f[-1] == "1" and
                    int(f[7]) + hold * 1000000 <= int(f[8]) < int(f[9]), "Unsafe gate")
-    w, isp = {}, {}
+    w, isp, jobs = {}, {}, {}
     if mode in PAIR:
         verify(lines and lines.pop(0) == "crop 448 5 OK", "DMA crop test")
     refresh = lines[0:1] == ["refresh 704 18"]
@@ -35,6 +35,17 @@ def read_probe(path, mode, hardware=None, *, local=False, live=None):
     for line in lines:
         name, *fields = line.split()
         seq, *data = map(int, fields)
+        if name == "a":
+            verify(mode == 23 and len(data) == 13 and seq not in jobs, "Schedule record")
+            variant, decision, bind, put, returned, first, callback, last, fid, line, slot, err, prefix = data
+            verify(variant in (69, 70) and 0 < decision <= bind <= put <= returned
+                   and put <= last and 0 <= fid < 256 and slot in range(4)
+                   and 0 < line <= (112 if variant == 70 else 544)
+                   and not err and prefix in (0, 1), "Invalid schedule")
+            verify((first == callback == 0 and not prefix) or put <= first <= callback <= last,
+                   "Slice callback timeline")
+            jobs[seq] = data
+            continue
         if name == "h":
             verify(mode == 23 and seq not in isp and len(data) in (5, 9), "Unknown ISP job")
             frame, line, actual, final, ctrl = data[:5]
@@ -57,6 +68,19 @@ def read_probe(path, mode, hardware=None, *, local=False, live=None):
         verify(list(u) in (list(t), list(t)[:-1]), "Missing interior access unit")
     verify(set(isp) == (set(t) if mode == 23 else set()), "Missing ISP launch")
     verify(set(w) == (set(t) if mode in MONITOR else set()), "Missing hardware timing")
+    if jobs:
+        # The disconnect can drain one last job without publishing an AU.
+        verify(list(jobs)[:len(t)] == list(t) and len(jobs) <= len(t) + 1, "Job sequence")
+        prior = None
+        for seq, row in jobs.items():
+            verify(prior is None or prior < seq, "Job ordering")
+            verify(not row[-1] or (prior is not None and seq == prior + 1), "Unsafe prefix")
+            if seq in t:
+                verify(len(isp[seq]) == 9 and row[8:11] == isp[seq][:2] + [isp[seq][5]]
+                       and row[3] <= w[seq][0] < w[seq][2] <= row[7], "Job identity")
+            prior = seq
+        if schedule is not None:
+            schedule.update(jobs)
     if live is not None:
         live.update(isp)
     if hardware is not None:

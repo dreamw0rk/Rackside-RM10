@@ -1,0 +1,80 @@
+"""Compile test-only input doubles and mTLS server on loopback. Never use a real profile."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
+from pathlib import Path
+import ssl
+import subprocess as sp
+import tempfile
+import threading
+from urllib.parse import urlsplit, parse_qs
+
+root = Path(__file__).resolve().parents[1]
+ml = Path(os.environ["ML_CLIENT"])
+out = Path(os.environ["OUT"])
+sslroot = Path(os.environ.get("OPENSSL_ROOT_DIR", "/opt/homebrew/opt/openssl@3"))
+
+
+class Server(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        route = url.path
+        paths.append(route)
+        assert self.connection.getpeercert()
+        busy = mode == "busy"
+        bodies = {
+            "/serverinfo": "<currentgame>0</currentgame><state>SERVER_" + ("BUSY" if busy else "FREE") + "</state>",
+            "/applist": "<App><AppTitle>Other</AppTitle><ID>4</ID></App><App><AppTitle>RM10 HDMI</AppTitle><ID>73</ID></App>",
+            "/launch": "<sessionUrl0>rtsp://127.0.0.1:48010</sessionUrl0>",
+            "/cancel": "<cancel>1</cancel>",
+        }
+        if route == "/launch":
+            query = parse_qs(url.query)
+            assert query["appid"] == ["73"] and query["mode"] == ["2304x1440x60"]
+        body = ('<root status_code="200">' + bodies[route] + '</root>').encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+with tempfile.TemporaryDirectory() as td:
+    tmp = Path(td)
+    os.chdir(tmp)
+    for key, cert in [("mac.key", "mac.crt"), ("test.key", "server.pem")]:
+        sp.run([sslroot / "bin/openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                "-days", "1", "-subj", "/CN=Test", "-keyout", key, "-out", cert],
+               stderr=sp.DEVNULL, check=True)
+    Path("uid").write_text("0011223344556677")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain("server.pem", "test.key")
+    tls.load_verify_locations("mac.crt")
+    tls.verify_mode = ssl.CERT_REQUIRED
+    server.socket = tls.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    src = (root / "Control.m").read_text()
+    src = src.replace("![Control valid:ip]", '![ip isEqual:@"127.0.0.1"]').replace("47984", str(server.server_port))
+    Path("Local.m").write_text(src)
+    sp.run(["clang", "-fobjc-arc", "-I", root, "-I", ml/"src", "-I", sslroot/"include",
+            *["-DLiSend"+kind+"=stub"+kind for kind in
+              ("KeyboardEvent", "MousePositionEvent", "MouseButtonEvent", "HighResHScrollEvent", "HighResScrollEvent")],
+            root/"tests/Check.m", root/"Input.m", "Local.m", out/"quiet/libmoonlight-common-c.a",
+            out/"quiet/enet/libenet.a", sslroot/"lib/libcrypto.a", "-lexpat",
+            "-framework", "Cocoa", "-framework", "Security", "-o", "check"], check=True)
+    sp.run(["clang", "-fobjc-arc", "-I", root, "-I", ml/"src", "-I", sslroot/"include",
+            root/"tests/settings.m", root/"HDMI.m", root/"Control.m", out/"quiet/libmoonlight-common-c.a",
+            out/"quiet/enet/libenet.a", sslroot/"lib/libcrypto.a", "-lexpat",
+            "-framework", "Cocoa", "-framework", "Security", "-o", "settings"], check=True)
+    sp.run(["./settings"],check=True,timeout=12)
+    for mode in ["free", "busy", "badpin"]:
+        paths = []
+        if mode == "badpin":
+            Path("server.pem").write_bytes(Path("mac.crt").read_bytes())
+        sp.run(["./check", td, mode], check=True, timeout=20)
+        expected = {"free": ["/serverinfo", "/applist", "/launch", "/cancel"], "busy": ["/serverinfo"], "badpin": []}
+        assert paths == expected[mode], (mode, paths)
+        print(mode, "OK")
+    server.shutdown()

@@ -1,0 +1,694 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#import <QuartzCore/CATransaction.h>
+#import <QuartzCore/CADisplayLink.h>
+#import "Native.h"
+#import "Chroma444.h"
+#include "Annex.h"
+#include "FramePacer.h"
+#include "DrawableBudget.h"
+#include "PresentPredictor.h"
+#include <mach/mach_time.h>
+
+// Keep only timestamp history alive in Metal callbacks, never the renderer.
+@interface PresentationClock : NSObject {
+@public
+    RNPresentHistory history;
+    mach_timebase_info_data_t timebase;
+}
+@end
+@implementation PresentationClock
+@end
+
+static inline uint64_t rnHostUS(void) {
+    return (uint64_t)llround(CACurrentMediaTime()*1e6);
+}
+
+// Callback state outlives the renderer, with no layer-to-Video retain cycle.
+@interface PaceClock : NSObject {
+@public
+    atomic_uint_fast64_t lastShown;
+    unsigned waiting;
+    uint64_t latest;
+}
+@end
+@implementation PaceClock
+@end
+#import "RM10Color.h"
+
+static CVMetalTextureRef texture(CVMetalTextureCacheRef cache,CVPixelBufferRef img,int plane) {
+    CVMetalTextureRef tex=NULL;
+    CVMetalTextureCacheCreateTextureFromImage(NULL,cache,img,NULL,
+        plane ? MTLPixelFormatRG8Unorm : MTLPixelFormatR8Unorm,
+        CVPixelBufferGetWidthOfPlane(img,plane),CVPixelBufferGetHeightOfPlane(img,plane),plane,&tex);
+    return tex;
+}
+
+#import "MetalFrame.h"
+
+#import "DisplayLoop.h"
+@interface Video () <CAMetalDisplayLinkDelegate>
+@end
+
+// Do not retain the decoder from the run loop.
+@interface RateTarget : NSObject
+@property unsigned count;
+@end
+@implementation RateTarget
+- (void)tick:(CADisplayLink *)link {
+    if (measuring) stamp('H',++_count,nowUS(),(unsigned)lrint(1e6*fmax(0,link.targetTimestamp-link.timestamp)));
+}
+@end
+
+// Only the small accumulator survives late drawable callbacks. Combining
+// the sum and sample count keeps the one-second snapshot consistent.
+@interface RNPresentationSamples : NSObject {
+@public
+    atomic_uint_fast64_t total;
+}
+@end
+@implementation RNPresentationSamples
+- (instancetype)init {
+    if ((self=[super init])) atomic_init(&total,0);
+    return self;
+}
+@end
+@implementation Video {
+    CAMetalDisplayLink *_link;
+    DisplayLoop *_loop;
+    dispatch_semaphore_t _slot;
+    BOOL _closing;
+    CADisplayLink *_rate;
+    unsigned _ticks;
+    uint64_t _submitBy,_presentAt;
+    BOOL _immediate,_offline;
+    FramePacer _pacer;
+    PresentationClock *_prediction;
+    BOOL _reserve;
+    RNDrawableBudget _budget;
+    atomic_uint _depth;
+    PaceClock *_feedback;
+    uint64_t _lastSubmitted;
+    PaceClock *_paceClock;
+
+    NSMutableArray<id<MTLBuffer>> *_tilePool;
+    PlanePair *_prior,*_side;
+    id _activity;
+    CAMetalLayer *_layer;
+    id<MTLCommandQueue> _commands;
+    id<MTLRenderPipelineState> _pipeline;
+    dispatch_queue_t _render;
+    CVMetalTextureCacheRef _cache;
+    MetalFrame *_pending;
+    BOOL _useGPU;
+    id<MTLRenderPipelineState> _composite,_graphics;
+    id<MTLComputePipelineState> _compare;
+    id<MTLTexture> _benchmark;
+    BOOL _scheduled;
+    VTDecompressionSessionRef _vt;
+    CMVideoFormatDescriptionRef _format;
+    RM10Color *_color;
+    RNChroma444 *_rgb;
+    id<MTLRenderPipelineState> _fullColor;
+    atomic_int _chroma;
+    atomic_bool _badFrame;
+    CMVideoDimensions _encoded;
+    atomic_uint _displayLimit;
+    atomic_uint_fast64_t _bytes;
+    RNPresentationSamples *_samples;
+    RNDisplayGate _gate;
+}
+- (instancetype)initWithLayer:(CAMetalLayer *)layer {
+    return [self initWithLayer:layer policy:RNAdaptive];
+}
+- (instancetype)initWithLayer:(CAMetalLayer *)layer policy:(RNDisplayPolicy)policy {
+    if (!(self=[super init])) return nil;
+    _layer=layer;
+    atomic_init(&_displayLimit,RNWireFPS);
+    atomic_init(&_chroma,RNChromaAuto);
+    atomic_init(&_bytes,0);
+    if (!measuring) _samples=[RNPresentationSamples new];
+    id<MTLDevice> gpu=MTLCreateSystemDefaultDevice();
+    _layer.device=gpu;
+    _layer.framebufferOnly=YES;
+    _layer.pixelFormat=MTLPixelFormatBGRA8Unorm;
+    _layer.drawableSize=CGSizeMake(W,H);
+    _layer.maximumDrawableCount=2;
+    NSString *variant=measuring && getenv("RM10_VARIANT") ?
+        [NSString stringWithUTF8String:getenv("RM10_VARIANT")] : nil;
+    _offline=variant!=nil;
+    BOOL wantsSync=variant ? [variant isEqual:@"link_sync"] : policy==RNDisplayLinkSync;
+    BOOL wantsLink=wantsSync || (variant ? [variant isEqual:@"link"] : policy==RNDisplayLink);
+    _layer.displaySyncEnabled=wantsSync ||
+        (measuring && getenv("RM10_SYNC") && !strcmp(getenv("RM10_SYNC"),"1"));
+    _layer.allowsNextDrawableTimeout=YES;
+    _layer.contentsGravity=kCAGravityResizeAspect;
+    _commands=[gpu newCommandQueue];
+    NSError *err=nil;
+    NSString *path=[NSBundle.mainBundle pathForResource:@"Video" ofType:@"metal"];
+    NSString *source=[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:&err];
+    if (!source.length) return nil;
+    id<MTLLibrary> lib=[gpu newLibraryWithSource:source options:nil error:&err];
+    MTLRenderPipelineDescriptor *d=[MTLRenderPipelineDescriptor new];
+    d.vertexFunction=[lib newFunctionWithName:@"plane"];
+    d.fragmentFunction=[lib newFunctionWithName:@"convert709"];
+    d.colorAttachments[0].pixelFormat=_layer.pixelFormat;
+    if (lib) _pipeline=[gpu newRenderPipelineStateWithDescriptor:d error:&err];
+    if (lib) {
+        d.fragmentFunction=[lib newFunctionWithName:@"composite444"];
+        if (d.fragmentFunction) _fullColor=[gpu newRenderPipelineStateWithDescriptor:d error:&err];
+        id<MTLFunction> kernel=[lib newFunctionWithName:@"compare422"];
+        if (kernel) _compare=[gpu newComputePipelineStateWithFunction:kernel error:&err];
+        d.fragmentFunction=[lib newFunctionWithName:@"composite422"];
+        if (d.fragmentFunction) _composite=[gpu newRenderPipelineStateWithDescriptor:d error:&err];
+    }
+    if (lib && !(measuring && getenv("RM10_COMPUTE"))) {
+        MTLRenderPipelineDescriptor *p=[MTLRenderPipelineDescriptor new];
+        p.vertexFunction=[lib newFunctionWithName:@"rejectChanged"];
+        p.rasterizationEnabled=NO;
+        _graphics=[gpu newRenderPipelineStateWithDescriptor:p error:&err];
+        // Fall back to the compute comparator or the verified CPU path.
+    }
+    _useGPU=_composite && (_graphics || _compare.threadExecutionWidth==32) &&
+        !(measuring && getenv("RM10_CPU") && !strcmp(getenv("RM10_CPU"),"1"));
+    if (measuring && err) fprintf(stderr,"Metal: %s\n",err.localizedDescription.UTF8String);
+    if (indicator) {
+        MTLTextureDescriptor *target=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:
+            _layer.pixelFormat width:W height:H mipmapped:NO];
+        target.storageMode=MTLStorageModePrivate;
+        target.usage=MTLTextureUsageRenderTarget;
+        _benchmark=[gpu newTextureWithDescriptor:target];
+        if (!_benchmark) return nil;
+    }
+    stamp('V',0,nowUS(),_useGPU+2*indicator+4*_layer.displaySyncEnabled+8*(_useGPU && _graphics!=nil));
+    if (!_commands || !_pipeline || CVMetalTextureCacheCreate(NULL,NULL,gpu,NULL,&_cache)) return nil;
+    _render=dispatch_queue_create("local.mindw0rk.Prizma.draw",
+        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_USER_INTERACTIVE,0));
+    const char *mode = measuring ? getenv("RM10_PACE") : NULL;
+    // Drive the panel at its highest useful rate, but submit each decoded
+    // picture immediately. A 60 Hz source need not wait for a display tick.
+    // Masked test windows cannot measure presentation and need no hint.
+    if (!mode) mode=(measuring && !indicator) ? "base" : "both";
+    if (wantsLink || !strcmp(mode,"activity") || !strcmp(mode,"both")) {
+        _activity=[NSProcessInfo.processInfo beginActivityWithOptions:
+            NSActivityUserInitiatedAllowingIdleSystemSleep|NSActivityLatencyCritical
+            reason:@"Live KVM"];
+    }
+    if (!strcmp(mode,"triple")) _layer.maximumDrawableCount=3;
+    _immediate=!strcmp(mode,"commit");
+    if ([variant isEqual:@"triple"] || [variant isEqual:@"spare"]) _layer.maximumDrawableCount=3;
+    _reserve=variant ? [variant isEqual:@"reserve"] : policy==RNReserve;
+    atomic_init(&_depth,(unsigned)_layer.maximumDrawableCount);
+    if (_reserve) _feedback=[PaceClock new];
+    if (wantsLink) mode="metal";
+    BOOL linked=!strcmp(mode,"metal");
+    if (!linked && (variant ? [variant isEqual:@"adaptive"] : policy==RNAdaptive))
+        _paceClock=[PaceClock new];
+    if (variant ? [variant isEqual:@"predict"] : policy==RNPredict) {
+        _prediction=[PresentationClock new];
+        mach_timebase_info(&_prediction->timebase);
+    }
+    BOOL tuned=variant ? (_prediction || _reserve || wantsLink || _paceClock || [variant isEqual:@"tuned"] ||
+                           [variant isEqual:@"fixed"] || [variant isEqual:@"spare"] || [variant isEqual:@"surface"]) : policy!=RNBaseline;
+    if (tuned || [variant isEqual:@"pool"]) _tilePool=[NSMutableArray arrayWithCapacity:3];
+    if (tuned) { _prior=[PlanePair new]; _side=[PlanePair new]; }
+    NSView *view=[layer.delegate isKindOfClass:NSView.class] ? (NSView *)layer.delegate : nil;
+    NSScreen *screen=view.window.screen ?: NSScreen.mainScreen;
+    float hz=MIN(120,screen.maximumFramesPerSecond ?: 60);
+    // Request the highest useful rate during a live session, without waiting
+    // for display callbacks. A variable floor is a benchmark-only control.
+    BOOL flexible=[variant isEqual:@"tuned"];
+    float minimum=flexible ? MIN(80.0f,hz) : hz;
+    float preferred=hz;
+#if RN_OFFLINE_BENCH
+    extern unsigned rnBenchRate(void);
+    if (rnBenchRate()) minimum=preferred=MIN(hz,(float)rnBenchRate());
+#endif
+    CAFrameRateRange range=CAFrameRateRangeMake(minimum,preferred,preferred);
+    if (linked) {
+        _link=[[CAMetalDisplayLink alloc] initWithMetalLayer:layer];
+        if (!_link) return nil;
+        _link.preferredFrameLatency=1;
+        _link.preferredFrameRateRange=range;
+        _link.delegate=self;
+        _loop=[DisplayLoop new];
+        [_loop start:_link];
+    } else if (hz>60 && (!strcmp(mode,"hint") || !strcmp(mode,"both"))) {
+        RateTarget *target=[RateTarget new];
+        _rate=view ? [view displayLinkWithTarget:target selector:@selector(tick:)] :
+            [screen displayLinkWithTarget:target selector:@selector(tick:)];
+        _rate.preferredFrameRateRange=range;
+        [_rate addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    }
+    if (_offline) stamp('Y',0,nowUS(),_link?(unsigned)_link.preferredFrameLatency:0);
+    if (_offline) stamp('Z',0,nowUS(),_paceClock!=nil);
+    if (measuring && variant) stamp('F',0,nowUS(),(unsigned)minimum*1000+(unsigned)preferred);
+    if (measuring && variant) stamp('O',0,nowUS(),(unsigned)_layer.maximumDrawableCount |
+        ((_tilePool!=nil)<<4) | ((_prior!=nil)<<5) | (_layer.opaque<<6) | (_layer.displaySyncEnabled<<7));
+    _color=[RM10Color new];
+    return _color ? self : nil;
+}
+- (void)setChroma:(RNChroma)mode { atomic_store(&_chroma,RNChromaPref(mode)); }
+- (void)setDisplayFPS:(unsigned)fps { atomic_store(&_displayLimit,RNDisplayFPS(fps)); }
+- (double)takePresentationMS {
+    uint64_t value=_samples ? atomic_exchange(&_samples->total,0) : 0;
+    uint64_t count=value&0xffffff;
+    return count ? (value>>24)/(1000.0*count) : 0;
+}
+- (uint64_t)takeBytes { return atomic_exchange(&_bytes,0); }
+- (void)resetDecoder {
+    if (_vt) {
+        VTDecompressionSessionWaitForAsynchronousFrames(_vt);
+        VTDecompressionSessionInvalidate(_vt);
+        CFRelease(_vt);
+        _vt=NULL;
+    }
+    if (_format) { CFRelease(_format); _format=NULL; }
+}
+- (void)finish {
+    [self resetDecoder];
+    if (_loop) {
+        @synchronized (self) {
+            _closing=YES;
+            _pending=nil;
+            if (_slot) dispatch_semaphore_signal(_slot);
+            _slot=nil;
+        }
+        [_loop stop];
+    } else dispatch_sync(_render, ^{});
+}
+- (void)dealloc {
+    [self resetDecoder];
+    // Completion and teardown can be on a Metal callback thread.
+    CADisplayLink *rate=_rate;
+    [_loop stop];
+    if (rate) dispatch_async(dispatch_get_main_queue(),^{
+        [rate invalidate];
+    });
+    if (_activity) [NSProcessInfo.processInfo endActivity:_activity];
+    if (_cache) CFRelease(_cache);
+}
+- (BOOL)configure:(const uint8_t **)ps lengths:(size_t *)sizes {
+    CMVideoFormatDescriptionRef fmt=NULL;
+    if (!ps[0] || !ps[1] || !ps[2] ||
+        CMVideoFormatDescriptionCreateFromHEVCParameterSets(NULL,3,ps,sizes,4,NULL,&fmt)) return NO;
+    CMVideoDimensions dim=CMVideoFormatDescriptionGetDimensions(fmt);
+    if (!RNKnownSize(dim.width,dim.height) || (_offline && (dim.width!=W || dim.height!=H))) { CFRelease(fmt); return NO; }
+    if (_vt && CFEqual(_format,fmt)) { CFRelease(fmt); return YES; }
+    [self resetDecoder];
+    _format=fmt;
+    if (_encoded.width!=dim.width || _encoded.height!=dim.height) {
+        if (_encoded.width) _color=[RM10Color new];
+        _rgb=nil;
+        _encoded=dim;
+        if (measuring && !_offline) stamp('L',0,nowUS(),(unsigned)(dim.width<<16 | dim.height));
+        _gate=(RNDisplayGate){0};
+        CGSize size=CGSizeMake(dim.width,dim.height);
+        void (^change)(CGSize)=self.sizeChanged;
+        if (change) dispatch_async(dispatch_get_main_queue(),^{ change(size); });
+        else if (!_offline) dispatch_async(dispatch_get_main_queue(),^{ self->_layer.drawableSize=size; });
+    }
+    NSDictionary *spec=@{(id)kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder:@YES};
+    NSDictionary *out=@{(id)kCVPixelBufferPixelFormatTypeKey:@(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
+                        (id)kCVPixelBufferMetalCompatibilityKey:@YES,
+                        (id)kCVPixelBufferIOSurfacePropertiesKey:@{}};
+    if (VTDecompressionSessionCreate(NULL,fmt,(__bridge CFDictionaryRef)spec,
+        (__bridge CFDictionaryRef)out,NULL,&_vt)) { [self resetDecoder]; return NO; }
+    VTSessionSetProperty(_vt,kVTDecompressionPropertyKey_RealTime,kCFBooleanTrue);
+    return YES;
+}
+
+// The receive queue only replaces one pending surface. Acquire the drawable
+// before taking that surface so a blocked nextDrawable does not age it.
+- (void)metalDisplayLink:(CAMetalDisplayLink *)link needsUpdate:(CAMetalDisplayLinkUpdate *)update {
+    uint64_t tick=nowUS();
+    double ref=CACurrentMediaTime();
+    if (measuring) stamp('H',++_ticks,tick,0);
+    id<CAMetalDrawable> drawable=update.drawable;
+    if (!drawable) return;
+    const double deadline=update.targetTimestamp;
+    // A callback often precedes the next decode by only a few ms. Allow
+    // that picture to use this refresh, leaving time for encoding commands.
+    double budget=fmin(0.016,deadline-ref-0.001);
+    dispatch_semaphore_t ready=nil;
+    @synchronized (self) {
+        if (_closing) return;
+        if (!_pending && budget>0) _slot=ready=dispatch_semaphore_create(0);
+    }
+    if (ready) dispatch_semaphore_wait(ready,dispatch_time(DISPATCH_TIME_NOW,(int64_t)(budget*1e9)));
+    MetalFrame *frame;
+    @synchronized (self) {
+        _slot=nil;
+        if (_closing || !_pending || deadline-CACurrentMediaTime()<0.00035) return;
+        frame=_pending;
+        _pending=nil;
+    }
+    if (_offline) {
+        _submitBy=tick+llround((deadline-ref)*1e6);
+        _presentAt=tick+llround((update.targetPresentationTimestamp-ref)*1e6);
+        stamp('A',frame->number,nowUS(),_ticks);
+    }
+    [self draw:frame drawable:drawable];
+}
+- (void)enqueue:(MetalFrame *)next {
+    @synchronized (self) {
+        if (_closing) return;
+        _pending=next;
+        if (_link) {
+            if (_slot) dispatch_semaphore_signal(_slot);
+            _slot=nil;
+            return;
+        }
+        if (_scheduled) return;
+        _scheduled=YES;
+    }
+    dispatch_async(_render,^{
+        for (;;) @autoreleasepool {
+#if RN_OFFLINE_BENCH
+            unsigned testNumber;
+#endif
+            @synchronized (self) {
+                if (!self->_pending) { self->_scheduled=NO; return; }
+#if RN_OFFLINE_BENCH
+                testNumber=self->_pending->number;
+#endif
+            }
+#if RN_OFFLINE_BENCH
+            extern void rnTestHold(CAMetalLayer *,unsigned);
+            rnTestHold(self->_layer,testNumber);
+#endif
+            BOOL timed=self->_offline || self->_reserve;
+            unsigned depth=timed ? atomic_load(&self->_depth) : 2;
+            BOOL pending=self->_reserve && self->_lastSubmitted>atomic_load(&self->_feedback->lastShown);
+            uint64_t before=timed?nowUS():0;
+            id<CAMetalDrawable> drawable=[self->_layer nextDrawable];
+            uint64_t acquired=timed?nowUS():0;
+            MetalFrame *frame;
+            @synchronized (self) {
+                frame=self->_pending;
+                self->_pending=nil;
+            }
+            if (self->_offline && frame) {
+                stamp('A',frame->number,before,0);
+                stamp('a',frame->number,acquired,drawable!=nil);
+                stamp('d',frame->number,before,depth|(pending<<4));
+            }
+            if (drawable && frame) {
+                [self draw:frame drawable:drawable];
+                if (self->_reserve) {
+                    unsigned limit=rnDrawableLimit(&self->_budget,depth,frame->arrival,acquired-before,pending);
+                    if (self->_offline) stamp('r',frame->number,nowUS(),limit);
+                    if (limit) {
+                        // The layer is hosted by AppKit. No main-thread waits on the decoder
+                        // or renderer, and no synchronous hop in the opposite direction.
+                        dispatch_async(dispatch_get_main_queue(),^{
+                            [CATransaction begin];
+                            [CATransaction setDisableActions:YES];
+                            self->_layer.maximumDrawableCount=limit;
+                            [CATransaction commit];
+                            atomic_store(&self->_depth,(unsigned)self->_layer.maximumDrawableCount);
+                        });
+                    }
+                }
+            }
+        }
+    });
+}
+static unsigned matchedTiles(id<MTLBuffer> buffer) {
+    const uint8_t *v=buffer.contents;
+    unsigned n=0;
+    for (unsigned i=0;i<Tiles;i++) n+=v[i];
+    return n;
+}
+- (void)draw:(MetalFrame *)frame drawable:(id<CAMetalDrawable>)drawable {
+    if (_offline) stamp('L',frame->number,nowUS(),
+        (unsigned)(drawable.texture.width<<16 | drawable.texture.height));
+    id<MTLCommandBuffer> buf=[_commands commandBuffer];
+    if (!buf || !mapPlanes(frame,_cache,frame->image,0)) return;
+    if (indicator && (_benchmark.width!=CVPixelBufferGetWidth(frame->image) ||
+                      _benchmark.height!=CVPixelBufferGetHeight(frame->image))) {
+        MTLTextureDescriptor *target=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:
+            _layer.pixelFormat width:CVPixelBufferGetWidth(frame->image)
+            height:CVPixelBufferGetHeight(frame->image) mipmapped:NO];
+        target.storageMode=MTLStorageModePrivate;
+        target.usage=MTLTextureUsageRenderTarget;
+        _benchmark=[_layer.device newTextureWithDescriptor:target];
+        if (!_benchmark) return;
+    }
+    unsigned n=frame->number;
+    // The fixed-grid shader addresses pixel coordinates directly. During a
+    // resize only the normalized base shader is safe on mismatched surfaces.
+    CGSize size=CGSizeMake(CVPixelBufferGetWidth(frame->image),CVPixelBufferGetHeight(frame->image));
+    id<MTLTexture> target=indicator ? _benchmark : drawable.texture;
+    RNChroma active=atomic_load(&adaptive) && target.width==size.width && target.height==size.height ?
+        RNChromaForSize(size,atomic_load(&_chroma)) : RNBase;
+    BOOL enabled=active==RNAdaptive422;
+    BOOL full=active==RNAdaptive444 && _fullColor && frame->detail && frame->matched &&
+        mapPlanes(frame,_cache,frame->detail,2);
+    BOOL gpu=enabled && _useGPU && matchPlanes(frame,_compare,_graphics,buf,_cache,_tilePool,_prior,_side,_offline);
+    if (_prior) {
+        [_prior save:frame image:(enabled ? frame->image : NULL) at:0];
+        if (!enabled) [_side clear];
+    }
+    if (_offline && gpu) stamp('U',n,nowUS(),frame->maskLease && frame->maskLease->reused);
+    id<MTLTexture> legacy=enabled && !_useGPU ? RM10Texture(frame->image,_cache,buf) : nil;
+    BOOL candidate=full || gpu || legacy!=nil;
+    MTLRenderPassDescriptor *pass=[MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture=indicator?_benchmark:drawable.texture;
+    pass.colorAttachments[0].loadAction=MTLLoadActionDontCare;
+    pass.colorAttachments[0].storeAction=MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> enc=[buf renderCommandEncoderWithDescriptor:pass];
+    [enc setRenderPipelineState:full?_fullColor:(gpu?_composite:_pipeline)];
+    [enc setFragmentTexture:[frame plane:0] atIndex:0];
+    [enc setFragmentTexture:legacy ?: [frame plane:1] atIndex:1];
+    if (gpu || full) {
+        [enc setFragmentTexture:[frame plane:2] atIndex:2];
+        [enc setFragmentTexture:[frame plane:3] atIndex:3];
+        if (full) [enc setFragmentBytes:frame->mask length:RN444MaskBytes atIndex:0];
+        else [enc setFragmentBuffer:frame->valid offset:0 atIndex:0];
+    }
+    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [enc endEncoding];
+    if (indicator) {
+        // No part of the HDMI texture is ever sampled into the indicator.
+        MTLRenderPassDescriptor *clear=[MTLRenderPassDescriptor renderPassDescriptor];
+        clear.colorAttachments[0].texture=drawable.texture;
+        clear.colorAttachments[0].loadAction=MTLLoadActionClear;
+        clear.colorAttachments[0].storeAction=MTLStoreActionStore;
+        clear.colorAttachments[0].clearColor=MTLClearColorMake(0.07,0.28+(n%4)*0.002,0.33,1);
+        [[buf renderCommandEncoderWithDescriptor:clear] endEncoding];
+    }
+    stamp('Q',n,nowUS(),candidate);
+    BOOL offline=_offline;
+    [buf addCompletedHandler:^(id<MTLCommandBuffer> b){
+        if (b.status!=MTLCommandBufferStatusCompleted) return;
+        unsigned good=gpu?matchedTiles(frame->valid):((full || legacy)?frame->matched:0);
+        if (measuring) {
+            double delta=b.GPUEndTime>0 ? (b.GPUEndTime-CACurrentMediaTime())*1e6 : 0;
+            uint64_t t=(uint64_t)(nowUS()+delta);
+            if (offline && b.GPUStartTime>0 && b.GPUEndTime>=b.GPUStartTime)
+                stamp('K',n,t-(uint64_t)lrint(1e6*(b.GPUEndTime-b.GPUStartTime)),0);
+            stamp('B',n,t,good);
+            stamp('G',n,t,good>0);
+#if RN_OFFLINE_BENCH
+            // Use the same host-time epoch as NSScreen. Keep the original
+            // timestamps on the receive clock for backwards-compatible totals.
+            if (offline && b.GPUEndTime>0) stamp('g',n,llround(1e6*b.GPUEndTime),0);
+#endif
+        } else {
+            atomic_fetch_add(&completed,1);
+            if (good) atomic_fetch_add(&colored,1);
+        }
+    }];
+    uint64_t arrival=frame->arrival;
+    PaceClock *clock=_paceClock;
+    PaceClock *feedback=clock ?: _feedback;
+    if (_reserve) _lastSubmitted=arrival;
+    TileMask *lease=gpu?frame->maskLease:nil;
+    id<MTLBuffer> tiles=gpu?frame->valid:nil;
+    PresentationClock *prediction=_prediction;
+    RNPresentPlan timing={0};
+    if (prediction) {
+        @synchronized(prediction) {
+            timing=rnPlanPresent(&prediction->history,rnHostUS());
+        }
+#if RN_OFFLINE_BENCH
+        if (offline) {
+            stamp('j',n,timing.now,timing.rescue);
+            stamp('f',n,timing.forecast,0);
+            stamp('t',n,timing.call,0);
+            stamp('i',n,timing.previous,0);
+        }
+#endif
+    }
+    RNPresentationSamples *samples=_samples;
+    [drawable addPresentedHandler:^(id<MTLDrawable> shown) {
+        if (prediction) {
+            uint64_t when=shown.presentedTime>0 ? llround(1e6*shown.presentedTime) : 0;
+            @synchronized(prediction) { rnPresented(&prediction->history,timing,when); }
+        }
+        if (feedback && shown.presentedTime>0) {
+            uint_fast64_t last=atomic_load(&feedback->lastShown);
+            while (last<arrival && !atomic_compare_exchange_weak(&feedback->lastShown,&last,arrival)) {}
+        }
+        if (offline) stamp('p',n,nowUS(),shown.presentedTime>0);
+        if (offline && shown.presentedTime<=0) stamp('z',n,nowUS(),0);
+        if (shown.presentedTime>0) {
+            double delta=(shown.presentedTime-CACurrentMediaTime())*1e6;
+            // The lease prevents reuse until this callback and GPU completion.
+            BOOL enhanced=tiles ? matchedTiles(lease ? lease->buffer : tiles)>0 : candidate;
+            uint64_t when=(uint64_t)(nowUS()+delta);
+            stamp('P',n,when,enhanced);
+            if (samples && when>=arrival)
+                atomic_fetch_add_explicit(&samples->total,((when-arrival)<<24)|1,memory_order_relaxed);
+#if RN_OFFLINE_BENCH
+            if (offline) stamp('v',n,llround(1e6*shown.presentedTime),0);
+#endif
+            atomic_fetch_add(&presented,1);
+            if (enhanced) atomic_fetch_add(&applied,1);
+        }
+    }];
+    unsigned plan=0;
+    if (clock) {
+        uint64_t start=nowUS();
+        plan=decidePace(&_pacer,n,arrival,start,atomic_load(&clock->lastShown));
+        // Do not overtake a previously deferred drawable if its completion
+        // callback is still pending. This is bounded by the two drawable slots.
+        @synchronized(clock) {
+            if (clock->waiting && !(plan&RNAfterGPU)) plan|=RNOrdered|RNAfterGPU;
+            if (plan&RNAfterGPU) clock->waiting++;
+        }
+        if (_offline) {
+            stamp('J',n,start,plan);
+            stamp('E',n,nowUS(),_pacer.jitter);
+        }
+    }
+    if (plan&RNAfterGPU) {
+        // Resolve presentation on completion, without sleeping the receive or
+        // render queue. A failed command always releases its ordering guard.
+        [buf addCompletedHandler:^(id<MTLCommandBuffer> b) {
+            @synchronized(clock) {
+                if (b.status==MTLCommandBufferStatusCompleted && arrival>clock->latest) {
+                    clock->latest=arrival;
+                    [drawable present];
+                }
+                clock->waiting--;
+            }
+        }];
+        [buf commit];
+    } else if (timing.call) {
+        // Commit immediately. Only the serial render queue waits, never
+        // VideoToolbox, the main thread, or Metal's own callback threads.
+        // Do not allow a younger present to overtake this drawable.
+        [buf commit];
+        [buf waitUntilScheduled];
+        if (buf.status==MTLCommandBufferStatusError) return;
+        uint64_t ticks=mach_absolute_time(), now=rnHostUS();
+        if (now<timing.call) {
+            mach_timebase_info_data_t tb=prediction->timebase;
+            mach_wait_until(ticks+(timing.call-now)*1000*tb.denom/tb.numer);
+        }
+#if RN_OFFLINE_BENCH
+        uint64_t called=offline ? rnHostUS() : 0;
+#endif
+        [drawable present];
+#if RN_OFFLINE_BENCH
+        if (offline) stamp('y',n,called,0);
+#endif
+    } else if (_immediate || _link) {
+        // A link drawable already belongs to a specific display update.
+        // Commit first, then call present directly before targetTimestamp.
+        [buf commit];
+        [drawable present];
+        if (_offline && _link) {
+            stamp('T',n,_submitBy,0);
+            stamp('N',n,_presentAt,0);
+            stamp('S',n,nowUS(),0);
+        }
+    } else {
+        [buf presentDrawable:drawable];
+        [buf commit];
+    }
+}
+- (int)receive:(PDECODE_UNIT)unit {
+    const int n=unit->fullLength;
+    const unsigned idn=unit->frameNumber;
+    uint64_t arrived=nowUS();
+    stamp('R',idn,arrived,n);
+    if (n<6 || n>8388608) return DR_NEED_IDR;
+    if (atomic_exchange(&_badFrame,false)) {
+        [self resetDecoder];
+        if (unit->frameType!=FRAME_TYPE_IDR) return DR_NEED_IDR;
+    }
+    uint8_t *au=malloc(n);
+    if (!au) return DR_NEED_IDR;
+    int done=0;
+    for (PLENTRY b=unit->bufferList;b;b=b->next) {
+        if (!b->data || b->length<=0 || b->length>n-done) { free(au); return DR_NEED_IDR; }
+        memcpy(au+done,b->data,b->length);
+        done+=b->length;
+    }
+    Nals a;
+    if (done!=n || !inspectAU(au,n,&a)) { free(au); return DR_NEED_IDR; }
+    if (((a.ps[0] || a.ps[1] || a.ps[2]) && ![self configure:a.ps lengths:a.sizes]) || !_vt) {
+        free(au); return DR_NEED_IDR;
+    }
+    if (!measuring) atomic_fetch_add(&_bytes,(unsigned)n);
+    CMVideoDimensions dim=_encoded;
+    bool grid=dim.width==W && dim.height==H;
+    RNChroma mode=atomic_load(&adaptive) ? RNChromaForSize(CGSizeMake(dim.width,dim.height),atomic_load(&_chroma)) : RNBase;
+    RN444Tag tag={0};
+    if (mode==RNAdaptive444 && a.suffix && _fullColor) {
+        if (!_rgb) _rgb=[RNChroma444 new];
+        tag=[_rgb parse:au length:n];
+    }
+    bool enabled=mode==RNAdaptive422 || tag.generation;
+    const uint32_t gen=grid && enabled && a.suffix ? [_color prepare:au length:n] : tag.generation;
+    if (measuring) stamp('M',idn,nowUS(),a.suffix+2*!!gen+4*a.compact+8*enabled);
+    bool render=RNShouldRender(&_gate,atomic_load(&_displayLimit),idn);
+    uint8_t *vcl=packAU(au,n,&a);
+    if (vcl!=au) free(au);
+    if (!vcl) return DR_NEED_IDR;
+    size_t used=a.length;
+    CMBlockBufferRef block=NULL;
+    if (CMBlockBufferCreateWithMemoryBlock(NULL,vcl,a.compact?(size_t)n:used,kCFAllocatorMalloc,
+            NULL,a.offset,used,0,&block)) {
+        free(vcl); return DR_NEED_IDR;
+    }
+    CMSampleBufferRef sample=NULL;
+    OSStatus err=CMSampleBufferCreateReady(NULL,block,_format,1,0,NULL,1,&used,&sample);
+    CFRelease(block);
+    if (err) return DR_NEED_IDR;
+    err=VTDecompressionSessionDecodeFrameWithOutputHandler(_vt,sample,
+        kVTDecodeFrame_EnableAsynchronousDecompression,NULL,
+        ^(OSStatus status,VTDecodeInfoFlags f,CVImageBufferRef image,CMTime pts,CMTime duration) {
+            @autoreleasepool {
+                if (status || !image) { atomic_store(&self->_badFrame,true); return; }
+                if (!nv12Surface(image,dim)) { atomic_store(&self->_badFrame,true); return; }
+                MetalFrame *frame=[MetalFrame new];
+                frame->image=CVPixelBufferRetain(image);
+                frame->number=idn;
+                frame->arrival=arrived;
+                frame->generation=atomic_load(&adaptive)?gen:0;
+                if (tag.generation && render && frame->generation) {
+                    frame->detail=[self->_rgb copyDetail:tag.generation];
+                    if (frame->detail) {
+                        frame->matched=tag.tiles;
+                        memcpy(frame->mask,tag.mask,sizeof(tag.mask));
+                    }
+                } else if (grid && self->_useGPU) {
+                    frame->detail=[self->_color copySelectedDetail:image number:idn
+                        generation:frame->generation previous:&frame->previous mask:frame->mask];
+                } else if (grid) {
+                    [self->_color attach:image number:idn generation:frame->generation matched:&frame->matched];
+                }
+                // D indicates decoder readiness. B and G report exact coverage
+                // after the GPU comparison, without a wait on this thread.
+                stamp('D',idn,nowUS(),(gen?2:0)+(frame->detail!=NULL || frame->matched!=0));
+                if (render) [self enqueue:frame];
+            }
+        });
+    CFRelease(sample);
+    if (err) { [self resetDecoder]; return DR_NEED_IDR; }
+    return DR_OK;
+}
+@end

@@ -1,0 +1,61 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -euo pipefail
+cd "$(dirname "$0")"
+out=${OUT:-"$HOME/Library/Caches/local.mindw0rk.Prizma/build"}
+ml=${ML_CLIENT:-"$out/moonlight-common-c"}
+ssl=${OPENSSL_ROOT_DIR:-"$(brew --prefix openssl@3)"}
+revision=268247a0165e806bfd842b4adb2442b269213e04
+mkdir -p "$out"
+if [[ ! -d "$ml" ]]; then
+    git clone https://github.com/moonlight-stream/moonlight-common-c.git "$ml"
+    git -C "$ml" checkout --detach "$revision"
+    git -C "$ml" submodule update --init --recursive
+fi
+[[ $(git -C "$ml" rev-parse HEAD) == "$revision" && -f "$ml/enet/CMakeLists.txt" ]] || {
+    echo "Need moonlight-common-c $revision with submodules" >&2
+    exit 1
+}
+export MACOSX_DEPLOYMENT_TARGET="$(sw_vers -productVersion | cut -d. -f1).0"
+# Build the pinned files in isolation. Leave the upstream checkout intact.
+# Do not send the synthetic mouse wake-up gesture on KVM connections.
+source_dir="$out/core-source"
+mkdir -p "$source_dir"
+git -C "$ml" archive "$revision" | tar -xf - -C "$source_dir"
+for dep in enet nanors; do
+    commit=$(git -C "$ml" rev-parse "$revision:$dep")
+    mkdir -p "$source_dir/$dep"
+    git -C "$ml/$dep" archive "$commit" | tar -xf - -C "$source_dir/$dep"
+done
+python3 -IB quiet-core.py "$source_dir"
+cmake -S "$source_dir" -B "$out/quiet" -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    -DBUILD_SHARED_LIBS=OFF -DOPENSSL_ROOT_DIR="$ssl" -DCMAKE_OSX_ARCHITECTURES=arm64
+cmake --build "$out/quiet" -j6
+# Guard against accidentally linking the original wake-up code.
+if nm -u "$out/quiet/CMakeFiles/moonlight-common-c.dir/src/Connection.c.o" | grep -q LiSendMouseMoveEvent; then
+    echo 'Unexpected automatic mouse input' >&2
+    exit 1
+fi
+app="$out/Prizma.app"
+adapters=../../research/rm10-612/dual422
+mkdir -p "$app/Contents/"{MacOS,Resources}
+cp Info.plist "$app/Contents/"
+plutil -replace LSMinimumSystemVersion -string "$MACOSX_DEPLOYMENT_TARGET" "$app/Contents/Info.plist"
+mkdir -p "$out/Prizma.iconset"
+clang -O2 -fobjc-arc tools/AppIcon.m -framework Cocoa -o "$out/RenderIcon"
+"$out/RenderIcon" "$out/Prizma.iconset"
+iconutil -c icns "$out/Prizma.iconset" -o "$app/Contents/Resources/Prizma.icns"
+cp Video.metal "$app/Contents/Resources/"
+cp "$ml/LICENSE.txt" "$app/Contents/Resources/Moonlight.txt"
+cp "$ml/enet/LICENSE" "$app/Contents/Resources/ENet.txt"
+cp "$ml/nanors/LICENSE" "$app/Contents/Resources/nanors.txt"
+cp "$ssl/LICENSE.txt" "$app/Contents/Resources/OpenSSL.txt"
+clang -arch arm64 -O3 -fobjc-arc -fblocks -Wall -Wextra -Wno-unused-function -Wno-unused-parameter \
+    -I"$ml/src" -I"$ssl/include" -I"$adapters" -I"$adapters/enhanced" \
+    App.m Control.m HDMI.m Stream.m Video.m Chroma444.m Input.m "$out/quiet/libmoonlight-common-c.a" "$out/quiet/enet/libenet.a" \
+    "$ssl/lib/libcrypto.a" -lexpat -framework Cocoa -framework Security -framework VideoToolbox \
+    -framework CoreVideo -framework CoreMedia -framework Metal -framework QuartzCore \
+    -o "$app/Contents/MacOS/Prizma"
+codesign --force --sign - --identifier local.mindw0rk.Prizma "$app"
+codesign --verify --strict "$app"
+echo "$app"

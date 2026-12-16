@@ -191,7 +191,7 @@ def clock_state(label):
     return cfg
 
 
-def transfer_pairs(pairs):
+def transfer_pairs(pairs, *, close=True):
     args = lt.gate(True)
     last = None
     for reg, val in pairs:
@@ -200,13 +200,13 @@ def transfer_pairs(pairs):
             args += lt.write_pair(0xFF, last)
         args += lt.write_pair(reg & 255, val)
     try:
-        call(TOOL, "-f", "-y", "1", *args, *lt.gate(False), timeout=3)
+        call(TOOL, "-f", "-y", "1", *args, *(lt.gate(False) if close else ()), timeout=3)
     except BaseException:
         call(TOOL, "-f", "-y", "1", *lt.gate(False), timeout=3)
         raise
 
 
-def relock(cfg):
+def relock(cfg, *, grouped=False):
     require(
         ACTIVE.exists()
         and DIRTY.exists()
@@ -216,16 +216,21 @@ def relock(cfg):
         and ready(),
         "TX relock not armed",
     )
-    # Never leave the two controls deliberately asserted on an I/O failure.
+    # Never return register access to the firmware with a half-applied
+    # reset or calibration pulse. The final restore closes each group.
+    # Preserve the original lab sequencing unless explicitly requested.
     try:
-        transfer_pairs([(0x900F, 0xDF), (0xB044, cfg & 0xBF)])
+        transfer_pairs([(0x900F, 0xDF), (0xB044, cfg & 0xBF)], close=not grouped)
         time.sleep(0.001)
     finally:
         transfer_pairs([(0x900F, 0xFF), (0xB044, cfg)])
     time.sleep(0.1)
+    if grouped:
+        require(clock_state("clock-after") == cfg, "clock control changed")
+        return
     try:
         for v in (0, 1):
-            transfer_pairs([(0xB81E, v)])
+            transfer_pairs([(0xB81E, v)], close=not grouped)
             time.sleep(0.01)
     finally:
         transfer_pairs([(0xB81E, 3)])
@@ -233,7 +238,7 @@ def relock(cfg):
     require(clock_state("clock-after") == cfg, "clock control changed")
 
 
-def program(revert=False, restart_tx=False):
+def program(revert=False, restart_tx=False, *, grouped=False):
     require(
         RESET.exists() and ACTIVE.exists() and not MOD.exists() and ready(), "not armed"
     )
@@ -254,7 +259,7 @@ def program(revert=False, restart_tx=False):
             hardware("divider-readback") == TARGET[:1] + ORIGINAL[1:],
             "divider did not latch",
         )
-        relock(cfg)
+        relock(cfg, grouped=grouped)
         transfer_pairs(pairs[1:])
     else:
         transfer_pairs(pairs)

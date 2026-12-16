@@ -28,11 +28,15 @@ static void *pump4(void *arg){
         }
         if(b.index>=f->count || b.flags&V4L2_BUF_FLAG_ERROR || pl.data_offset ||
            pl.bytesused<3*FP4 || pl.bytesused>f->size[b.index])break;
+        // Validate every dequeued slot, before the latest-frame queue can
+        // intentionally skip superseded frames on an overloaded encoder.
+        if(session_mode && f->seen>=8 && b.sequence!=f->last+1)break;
         if(f->seen && b.sequence!=f->last+1)f->skip++;
         f->last=b.sequence;
         f->seen++;
         uint64_t stamp=b.timestamp.tv_sec*1000000ull+b.timestamp.tv_usec;
         if(!stamp || stamp>au_clock())break;
+        if(session_mode && f->seen>8 && !cadence4(f->prev,stamp,0))break;
         if(f->desktop && !cadence4(f->prev,stamp,f->skip))break;
         f->prev=stamp;
         unsigned mask=publish4(&f->q,(Slot4){(int)b.index,b.sequence,stamp});
@@ -83,14 +87,22 @@ static int camera4(int native,int desktop){
     pthread_t pump;
     CHECK4(!pthread_create(&pump,NULL,pump4,&feed));
     Slot4 slot;
-    while(au_clock()<until){
+    while(session_mode || au_clock()<until){
         if(native){
             struct stat st;
             if(!au_recent(&st) || st.st_ino!=session4 || !au_demand())break;
         }
         if(!take4(&feed.q,&slot)){success=0;break;}
         if(direct4)rgb_sync4(&imported[slot.index],0);
-        if(desktop && armed4(&proof)){
+        if(session_mode){
+            // This path accepts arbitrary HDMI desktops. Do not examine
+            // content for calibration. A desktop cannot prove pixel phase.
+            // Allow startup jitter before qualification, never mid-stream.
+            if(++verified>=12){
+                process_rgb4(buf[slot.index],slot.stamp,imported[slot.index].mpp);
+                unmarked++;
+            }
+        }else if(desktop && armed4(&proof)){
             // Pixel phase is no longer observable on arbitrary content.
             // Check buffer sizes, sequence, cadence and session ownership.
             process4(buf[slot.index],slot.stamp,1,0);

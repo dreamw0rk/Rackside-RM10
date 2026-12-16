@@ -22,7 +22,7 @@ static Detail4 a,b,*cache=&a,*next=&b;
 static uint8_t raw[3*FP4], au[2*FP4+SEI_LIMIT];
 static Encoder *main_enc,*detail_enc;
 #include "rgb-input.h"
-static int busy,disabled;
+static int busy,disabled,session_mode;
 static atomic_int done;
 static pthread_t thread;
 static void *compress4(void *arg){
@@ -102,7 +102,8 @@ static void output4(int n,uint64_t p,uint64_t m){
         CHECK4(fwrite(hdr,sizeof(hdr),1,stdout)==1 && fwrite(au,n+extra,1,stdout)==1);
     }
     bytes+=n+extra;side_bytes+=extra;
-    if(job.index%30==0)fprintf(stderr,"i=%u good=%u pack=%llu enc=%llu match=%llu age=%llu bytes=%d extra=%zu\n",
+    if(session_mode && job.index%60==0)alarm(7);
+    if(job.index%(session_mode?600:30)==0)fprintf(stderr,"i=%u good=%u pack=%llu enc=%llu match=%llu age=%llu bytes=%d extra=%zu\n",
         job.index,good,(unsigned long long)(job.pack),(unsigned long long)(m-p),(unsigned long long)(e-m),
         (unsigned long long)(e-stamp),n,extra);
 }
@@ -221,7 +222,8 @@ int main(int argc,char **argv){
     const struct rlimit no_core={0,0};
     CHECK4(argc==2 && getuid()!=0 && !setrlimit(RLIMIT_CORE,&no_core));
     int fixture=!strcmp(argv[1],"dma-bars") || !strcmp(argv[1],"dma-bars-bgr");
-    direct4=fixture || !strcmp(argv[1],"dma") || !strcmp(argv[1],"dma444");
+    session_mode=!strcmp(argv[1],"session444");
+    direct4=session_mode || fixture || !strcmp(argv[1],"dma") || !strcmp(argv[1],"dma444");
     if(!strcmp(argv[1],"dma-bars-bgr") || (direct4 && !fixture && getenv("RM10_BGR") &&
        !strcmp(getenv("RM10_BGR"),"1")))rgb_fmt4=MPP_FMT_BGR888;
     int desktop=!strcmp(argv[1],"desktop");
@@ -239,8 +241,22 @@ int main(int argc,char **argv){
         CHECK4(au_recent(&st) && au_demand());
         session4=st.st_ino;
     }
-    main_enc=ve_create(FW4,FH4,265,30000,60);
-    if(!plain)detail_enc=ve_create(FW4,FH4,265,20000,1);
+    int primary=30000,secondary=20000;
+    if(session_mode){
+        // Honor both the session lease and the configured ceiling. The
+        // auxiliary context emits at most two independent IDRs per second.
+        const char *kbps=getenv("RM10_RGB_KBPS");
+        char *end;
+        CHECK4(kbps);
+        long rate=strtol(kbps,&end,10);
+        CHECK4(!*end && rate>=1000 && rate<=60000);
+        secondary=rate/3;
+        primary=rate-secondary;
+        alarm(9);
+        fprintf(stderr,"rgb444 target=%ld main=%d detail=%d\n",rate,primary,secondary);
+    }
+    main_enc=ve_create(FW4,FH4,265,primary,60);
+    if(!plain)detail_enc=ve_create(FW4,FH4,265,secondary,1);
     disabled=!detail_enc;
     CHECK4(main_enc && (plain || detail_enc));
     if(fixture){rgb_fixture4();ve_free(main_enc);return 0;}
@@ -271,5 +287,5 @@ int main(int argc,char **argv){
         frames,elapsed,frames/elapsed,tagged,requested,updates,repeats,oversize,
         (unsigned long long)bytes,(unsigned long long)side_bytes,
         (unsigned long long)(packed_us/frames),(unsigned long long)(main_us/frames),(unsigned long long)(match_us/frames));
-    return success && (plain || (updates && tagged))?0:3;
+    return success && (session_mode || plain || (updates && tagged))?0:3;
 }

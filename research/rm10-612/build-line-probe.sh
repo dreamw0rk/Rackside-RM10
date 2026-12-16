@@ -25,6 +25,16 @@ case "${RM10_HEVC_ADAPTIVE:-0}:$name" in
     1:picture-probe) adaptive_flag=-DVE_ADAPTIVE=1 ;;
     *) echo "RM10_HEVC_ADAPTIVE=1 requires picture-probe" >&2; exit 2 ;;
 esac
+case "${RM10_HEVC_REUSE:-0}:$adaptive_flag" in
+    0:*) reuse_flag= ;;
+    1:-DVE_ADAPTIVE=1) reuse_flag=-DVE_REUSE422=1 ;;
+    *) echo "RM10_HEVC_REUSE=1 requires RM10_HEVC_ADAPTIVE=1" >&2; exit 2 ;;
+esac
+case "${RM10_HEVC_SCHEDULE:-0}:$reuse_flag" in
+    0:*) schedule_flag= ;;
+    1:-DVE_REUSE422=1) schedule_flag=-DVE_ISP_SCHEDULE=1 ;;
+    *) echo "RM10_HEVC_SCHEDULE=1 needs the adaptive reuse build" >&2; exit 2 ;;
+esac
 "$ZIG" cc -target aarch64-linux-gnu.2.31 -O3 -Wall -Wextra -Werror \
-    $text_flag $adaptive_flag -I"$MPP_SRC/inc" "$lab/$name.c" -L"$RM10_LIB" -lrockchip_mpp -lpthread \
+    $text_flag $adaptive_flag $reuse_flag $schedule_flag -I"$MPP_SRC/inc" "$lab/$name.c" -L"$RM10_LIB" -lrockchip_mpp -lpthread \
     -o "${1:-$name}"

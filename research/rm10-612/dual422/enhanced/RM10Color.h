@@ -53,6 +53,11 @@ static void RM10Restore(CVPixelBufferRef frame, const uint8_t *dirty, uint8_t *o
 - (uint32_t)prepare:(const uint8_t *)data length:(int)length;
 - (BOOL)attach:(CVPixelBufferRef)frame number:(uint32_t)n generation:(uint32_t)generation;
 - (BOOL)attach:(CVPixelBufferRef)frame number:(uint32_t)n generation:(uint32_t)generation matched:(unsigned *)count;
+// Resolve generation and frame continuity once for either compositor.
+// The caller owns the returned detail and previous buffers on success.
+- (CVPixelBufferRef)copySelectedDetail:(CVPixelBufferRef)frame number:(uint32_t)n
+                       generation:(uint32_t)generation previous:(CVPixelBufferRef *)prior
+                       mask:(uint8_t *)mask CF_RETURNS_RETAINED;
 @end
 
 @implementation RM10Color {
@@ -130,19 +135,15 @@ static void RM10Restore(CVPixelBufferRef frame, const uint8_t *dirty, uint8_t *o
     return 0;
 }
 
-- (BOOL)attach:(CVPixelBufferRef)frame number:(uint32_t)n generation:(uint32_t)generation {
-    return [self attach:frame number:n generation:generation matched:NULL];
-}
-- (BOOL)attach:(CVPixelBufferRef)frame number:(uint32_t)n generation:(uint32_t)generation matched:(unsigned *)count {
-    if (count) *count=0;
-    if (!frame) return NO;
-    CVBufferRemoveAttachment(frame,RM10Plane);
-    if (CVPixelBufferGetPixelFormatType(frame)!=kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
-        CVPixelBufferGetWidth(frame)!=W || CVPixelBufferGetHeight(frame)!=H ||
-        CVPixelBufferGetPlaneCount(frame)!=2 || STRIDE(frame,1)<W) return NO;
+// Resolve generation and frame continuity once for either compositor.
+// The caller owns the returned detail and previous buffers on success.
+- (CVPixelBufferRef)copySelectedDetail:(CVPixelBufferRef)frame number:(uint32_t)n
+                       generation:(uint32_t)generation previous:(CVPixelBufferRef *)prior
+                       mask:(uint8_t *)mask CF_RETURNS_RETAINED {
+    *prior=NULL;
     CVPixelBufferRef previous=NULL,side=NULL;
     uint32_t last;
-    uint8_t mask[GRID_BYTES];
+    memset(mask,0xff,GRID_BYTES);
     BOOL partial=(generation&0x40000000u)!=0;
     @synchronized(self) {
         previous=_last;
@@ -163,8 +164,29 @@ static void RM10Restore(CVPixelBufferRef frame, const uint8_t *dirty, uint8_t *o
     if (!ok) {
         if (previous) CVPixelBufferRelease(previous);
         if (side) CVPixelBufferRelease(side);
-        return NO;
+        return NULL;
     }
+    if (delayed) *prior=previous;
+    else if (previous) CVPixelBufferRelease(previous);
+    return side;
+}
+
+- (BOOL)attach:(CVPixelBufferRef)frame number:(uint32_t)n generation:(uint32_t)generation {
+    return [self attach:frame number:n generation:generation matched:NULL];
+}
+- (BOOL)attach:(CVPixelBufferRef)frame number:(uint32_t)n generation:(uint32_t)generation matched:(unsigned *)count {
+    if (count) *count=0;
+    if (!frame) return NO;
+    CVBufferRemoveAttachment(frame,RM10Plane);
+    if (CVPixelBufferGetPixelFormatType(frame)!=kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
+        CVPixelBufferGetWidth(frame)!=W || CVPixelBufferGetHeight(frame)!=H ||
+        CVPixelBufferGetPlaneCount(frame)!=2 || STRIDE(frame,1)<W) return NO;
+    CVPixelBufferRef previous=NULL;
+    uint8_t mask[GRID_BYTES];
+    CVPixelBufferRef side=[self copySelectedDetail:frame number:n generation:generation
+                                      previous:&previous mask:mask];
+    if (!side) return NO;
+    BOOL ok=YES,delayed=previous!=NULL,partial=(generation&0x40000000u)!=0;
     CVPixelBufferRef uv=NULL;
     NSDictionary *limit=@{(id)kCVPixelBufferPoolAllocationThresholdKey:@8};
     if (ok && !CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(NULL,_pool,

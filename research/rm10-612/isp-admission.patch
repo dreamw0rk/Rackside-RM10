@@ -1,0 +1,52 @@
+--- a/drivers/video/rockchip/dvbm/rm10-gate.inc
++++ b/drivers/video/rockchip/dvbm/rm10-gate.inc
+@@ -42,0 +43 @@
++#include "isp-admission.h"
+@@ -339 +340,3 @@
+-	bool live, ready = false, continuous, attached;
++	bool live, ready = false, continuous, attached, retried = false;
++	u32 baseline;
++	u64 deadline, now, timeout_us;
+@@ -365,0 +369,2 @@
++	/* Share one bounded poll budget across both attempts. */
++	deadline = ktime_get_ns() + 41000000ULL;
+@@ -366,0 +372 @@
++	baseline = attached ? online.retained_seq : producer.seq;
+@@ -386,0 +393,7 @@
++	now = ktime_get_ns();
++	if (now >= deadline) {
++		writel(0, base + V511_DVBM);
++		goto out;
++	}
++	/* A zero timeout would mean an unbounded Linux poll. */
++	timeout_us = DIV_ROUND_UP_ULL(deadline - now, 1000);
+@@ -392 +405 @@
+-		(value & 0x3fff) >= 16 && (value & 0x3fff) <= (continuous ? 512 : 88), 60, 41000);
++		(value & 0x3fff) >= 16 && (value & 0x3fff) <= (continuous ? 512 : 88), 60, timeout_us);
+@@ -400,9 +412,0 @@
+-	/* ISP can advance during the unlocked poll, even when userspace
+-	 * submitted on time. Never start a retained FIFO across an ID gap.
+-	 * No job has been armed. Retry exactly once, disconnected. */
+-	if (attached && !ret &&
+-	    ((u32)(producer.seq - online.retained_seq) != 1 ||
+-	     (u8)(ids.isp >> 16) != (u8)(online.retained_id + 1))) {
+-		attached = false;
+-		goto rearm;
+-	}
+@@ -410,0 +415,16 @@
++	if (live && ktime_get_ns() >= deadline)
++		ret = -ETIMEDOUT;
++	if (live && !ret &&
++	    !rm10_isp_admit(attached, baseline, producer.seq, online.retained_id,
++			    (u8)(value >> 16), (u8)(ids.isp >> 16), index)) {
++		/* No consumer ID or start command has been issued. */
++		pr_info_ratelimited("rm10: rearm seq=%u/%u id=%u slot=%u keep=%d retry=%d\n",
++				     baseline, producer.seq, (u8)(ids.isp >> 16),
++				     index, attached, retried);
++		if (!retried) {
++			retried = true;
++			attached = false;
++			goto rearm;
++		}
++		ret = -ESTALE;
++	}

@@ -59,6 +59,11 @@ static int same_scene(const uint8_t *a, const uint8_t *b) {
 static void side_worker(int sock,struct tuning t) {
     char go;
     if(recv(sock,&go,1,0)!=1 || go!='G') return;
+#ifdef VE_ISP_SCHEDULE
+    const char *reuse=getenv("RM10_REUSE");
+    int cache_active=reuse && !strcmp(reuse,"1");
+    const int job_trace=getenv("RM10_SESSION_TRACE")!=NULL;
+#endif
     struct side_cam cam;
     if(side_open(&cam)) return;
 #ifdef VE_NPU_ROI
@@ -77,6 +82,10 @@ static void side_worker(int sock,struct tuning t) {
     struct grid g={0};
 #else
     int64_t since=0,attempt=0;
+#ifdef VE_REUSE422
+    int cached_bytes=0;
+    unsigned reused=0,encoded=0;
+#endif
 #endif
     int produced=0;
     for(;;) {
@@ -114,6 +123,9 @@ static void side_worker(int sock,struct tuning t) {
         int same=since && same_scene(pic,prior);
         if(!same) {
             since=sof;
+#ifdef VE_REUSE422
+            cached_bytes=0;
+#endif
             valid=0;
             produced=0;
             memcpy(prior+P,pic+P,P);
@@ -134,6 +146,27 @@ static void side_worker(int sock,struct tuning t) {
         if(!settled || produced || (valid && sof-attempt<(int64_t)t.repeat*1000000) ||
            sof-attempt<500000000) continue;
         attempt=sof;
+#ifdef VE_REUSE422
+        // Only the full-plane worker proves equality of all NV16 UV
+        // bytes. Re-publish its last valid independent picture on schedule.
+        // note->data survives send(). A UV change cancels an unsent repeat.
+        if(valid && cached_bytes
+#ifdef VE_ISP_SCHEDULE
+           && cache_active
+#endif
+        ) {
+            produced=cached_bytes;
+            reused++;
+#ifdef VE_ISP_SCHEDULE
+            if(job_trace) fprintf(stderr,"NV16 job %" PRId64 " 0 0 0 1\n",sof);
+#endif
+            continue;
+        }
+        encoded++;
+#endif
+#endif
+#ifdef VE_ISP_SCHEDULE
+        int64_t packing=ns();
 #endif
         if(mpp_buffer_sync_begin(enc->buffer)) break;
         split_uv(prior+P,NULL,mapped);
@@ -141,7 +174,13 @@ static void side_worker(int sock,struct tuning t) {
         if(g.stable<GRID_COUNT) grid_neutral(mapped,g.steady);
 #endif
         if(mpp_buffer_sync_end(enc->buffer)) break;
+#ifdef VE_ISP_SCHEDULE
+        int64_t submit=ns();
+#endif
         int n=ve_frame(enc,mapped,P/2,out,P,1);
+#ifdef VE_ISP_SCHEDULE
+        if(job_trace) fprintf(stderr,"NV16 job %" PRId64 " %" PRId64 " %" PRId64 " %" PRId64 " 0\n",sof,packing,submit,ns());
+#endif
         if(n<6) break;
         if(n>DETAIL_LIMIT) continue;
         memcpy(note->data,out,(size_t)n);
@@ -150,8 +189,14 @@ static void side_worker(int sock,struct tuning t) {
 #ifdef VE_BLOCK422
         if(valid>=0x40000000u) break;
         memcpy(g.valid,g.steady,GRID_BYTES);
+#elif defined(VE_REUSE422)
+        cached_bytes=n;
 #endif
     }
+#if defined(VE_REUSE422) && !defined(VE_BLOCK422)
+    if(getenv("RM10_SESSION_TRACE"))
+        fprintf(stderr,"NV16 side encodes=%u reuse=%u\n",encoded,reused);
+#endif
 done:
 #ifdef VE_NPU_ROI
     text_stop(&client);
@@ -264,6 +309,11 @@ static int augment(struct enhancement *s,int64_t sof,int64_t end,uint8_t *out,in
 #endif
         s->waiting=d->generation!=0;
         if(d->bytes && d->generation) {
+#if defined(VE_REUSE422) && !defined(VE_BLOCK422)
+            // A periodic repeat repairs a missing residual, even for a
+            // client that has not received an intervening main HEVC IDR.
+            if(d->generation==s->cache_id) s->published=0;
+#endif
             s->len=detail_sei(s->encoded,sizeof(s->encoded),d->generation | (!s->deadline_us ? 0x80000000u : 0),d->data,d->bytes);
 #ifdef VE_BLOCK422
             memcpy(s->payload,d->data,d->bytes);

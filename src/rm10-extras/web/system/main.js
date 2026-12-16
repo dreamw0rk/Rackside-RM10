@@ -550,14 +550,15 @@ function moonlightPanel() {
 		// Show saved server preferences separately from the editable draft.
 		// A requested color layer does not prove a client has applied it.
 		const ready = s.ready === "dvbm" && s.signal === "2304x1440";
+		const rgb = s.ready === "rgb444";
 		const configured = s.video.adaptive === 1;
-		const color = !configured ? "4:2:0" : ready ? "Adaptive 4:2:2 selected" : "4:2:0 · adaptive unavailable";
+		const color = rgb ? "Adaptive 4:4:4 selected" : !configured ? "4:2:0" : ready ? "Adaptive 4:2:2 selected" : "4:2:0 · adaptive unavailable";
 		$("ml-summary").textContent = (s.signal ? s.signal.replace("x", " × ") : "No signal") + " · " + color;
-		$("ml-main-rate").textContent = ready && s.video.cap ?
+		$("ml-main-rate").textContent = (ready || rgb) && s.video.cap ?
 			"Limit " + s.video.cap + " Mbps" : "Client · up to 60 Mbps";
-		$("ml-color-rate").textContent = !configured ? "Off" : !ready ? "Unavailable" :
+		$("ml-color-rate").textContent = rgb ? "On demand · part of total" : !configured ? "Off" : !ready ? "Unavailable" :
 			s.video.aux + " Mbps target · on demand";
-		const warning = !dvbm ? "Adaptive color needs DVBM and 2304 × 1440. Full frame uses 4:2:0." :
+		const warning = rgb ? "Temporary RGB888 session. The saved DVBM profile returns after disconnect." : !dvbm ? "Adaptive color needs DVBM and 2304 × 1440. Full frame uses 4:2:0." :
 			adaptive.value === "1" ? "In Moonlight RM10, press F9 to toggle extra color on still areas. Standard clients show the 4:2:0 base." :
 			"Standard Moonlight uses H.265 at 4:2:0. Choose Adaptive for finer color on still text in Moonlight RM10.";
 		const recovery = s.videoFallback ? "The saved profile could not be read. Defaults are in use. Edit and apply to save a new profile. " : "";
@@ -591,14 +592,14 @@ function moonlightPanel() {
 		current = s;
 		const waiting = s.busy || updating;
 		const fallback = s.ready === "normal" && s.requested === "dvbm";
-		const locked = waiting || s.session;
+		const locked = waiting || s.session || s.ready === "rgb444";
 		showVideo(s, locked);
 		const label = waiting ? "Checking…" : s.session ? "Connected" : s.running ? "Ready" : s.enabled ? "Unavailable" : "Off";
 		$("ml-state").textContent = label;
 		$("ml-state").className = "sy-badge" + (waiting || fallback || (!s.running && s.enabled) ? " warn" : s.running ? " ok" : "");
 		const colors = {srgb: "sRGB", bt709: "BT.709", bt601: "BT.601", bt2020: "BT.2020"};
 		$("ml-color").textContent = "HDMI input · " + (colors[s.hdmi] || "Unknown color space") + " · Base video · 8-bit 4:2:0";
-		const path = s.ready === "dvbm" ? "DVBM" : "Full frame";
+		const path = s.ready === "rgb444" ? "RGB888" : s.ready === "dvbm" ? "DVBM" : "Full frame";
 		const mode = s.running ? path + (fallback ? " (fallback)" : "") + " · " : "";
 		$("ml-detail").textContent = updating ? "Applying settings…" : mode + (s.enabled ? "Starts at boot" : "Autostart off");
 		$("ml-power").textContent = s.running ? "Turn off" : s.enabled ? "Restart" : "Turn on";

@@ -430,7 +430,7 @@ def stream(session, info, app, pem, seconds, mbps, endpoint):
                                      input=json.dumps(payload).encode(), capture_output=True,
                                      timeout=seconds + 28)
         rows = [v for v in app_run.stdout.splitlines()
-                if re.fullmatch(rb"RM10 [RQDGPSETLB] [0-9]+ [0-9]+ [0-9]+", v)]
+                if re.fullmatch(rb"RM10 [RQDGPSETLBMVH] [0-9]+ [0-9]+ [0-9]+", v)]
         base.with_suffix(".metal").write_bytes(b"".join(v[5:] + b"\n" for v in rows))
         counts = {chr(k): sum(v[5] == k for v in rows) for k in b"RDQGPS"}
         print("Enhanced", app_run.returncode, counts, flush=True)

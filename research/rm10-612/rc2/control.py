@@ -274,10 +274,11 @@ def status():
     if hdmi not in {"bt709", "bt601", "bt2020", "srgb"}:
         hdmi = "unknown"
     video, invalid = saved_video()
+    rgb = (RUN.parent / "rm10-rgb/owned").is_file()
     return dict(video=video, videoFallback=invalid, signal=timing(), hdmi=hdmi, configured=configured(), enabled=ENABLED.exists(), running=running,
                 busy=active in {"activating", "deactivating", "reloading"} or reason == "checking",
                 session=session, requested=requested,
-                ready=("dvbm" if ready else "normal") if running else "off", reason=reason)
+                ready=("rgb444" if rgb else "dvbm" if ready else "normal") if running else "off", reason=reason)
 
 
 def apply_web(action):
@@ -344,7 +345,7 @@ def main(args):
     peer, ip = addresses(os.environ.get("SSH_CONNECTION", ""))
     if args == ["status"]:
         print("autostart", ENABLED.exists(), "requested", MODE.read_text().strip() if MODE.exists() else "normal",
-              "ready", "dvbm" if (RUN / "early").is_file() else "normal",
+              "ready", status()["ready"],
               "session", (RUN / "state/hdmi.lease").exists())
         sp.run(["systemctl", "is-active", UNIT, "rm10-ml-demand", "rm10-isp"])
         return
