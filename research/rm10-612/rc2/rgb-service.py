@@ -28,8 +28,13 @@ THERMAL = Path("/sys/class/thermal/thermal_zone0/temp")
 CSI = Path("/proc/rkcif-mipi-lvds")
 HD = (1920, 1080)
 WIDE = (2304, 1440)
+FULL = os.getenv("RM10_RGB_WIDE", "0") == "1"
+SIZE = WIDE if FULL else HD
+SUFFIX = "-wide" if FULL else ""
+AVI = "12080800" if FULL else "12280410"
+OWNER_MODE = b"wide" if FULL else b"hd"
 NOTES = "3e31fe4a4fa61de5f4e4193c0e56aa9543c33bec817bc3e3b0b2e1fa8550f072"
-MODULE = "2e708703c10c95c7876b0b3fe9d0039cff58f727875d88743437fc4c385efbae"
+MODULE = "5306674e045cb5c794fbfd629d7dfe9eed0811b69e9033cf26a2c3f8bd67e068"
 
 
 def notify(text):
@@ -98,61 +103,44 @@ def prepare():
         f.write(SKIP)
     # A normal UI mode change may already have published 90-rm10-display.
     # Layer our temporary 99 override above it, without modifying that file.
-    hw.DISPLAY.parent.mkdir(exist_ok=True)
-    with hw.DISPLAY.open("x") as f:
-        f.write(hw.SETTINGS)
+    if not FULL:
+        hw.DISPLAY.parent.mkdir(exist_ok=True)
+        with hw.DISPLAY.open("x") as f:
+            f.write(hw.SETTINGS)
     hw.ctl("daemon-reload")
-    hw.ctl("restart","lt86102d")
-    hw.quiet(HD,4,22)
-    hw.load(False)
-    hw.quiet(HD,12,20)
-    for attempt in range(2):
-        # Qualify a short normal capture first. The LT transmitter can
-        # still be in standby until the first STREAMON after a hotplug.
-        sp.run([ROOT/"grab","yuv"],user="kvmd",group="kvmd",extra_groups=["video"],
-               stdin=sp.DEVNULL,stdout=sp.DEVNULL,timeout=8,check=True)
-        d=hw.wait(HD,"after-uyvy")
-        require(d["tx"]==hw.NORMAL and d["mode"]==hw.ORIG and d["avi"]=="12280410"
-                and d["csc"]==[0,236] and hw.hardware("init")==hw.ORIGINAL and hw.ready(),
-                "unqualified HDMI color or bridge")
-        hw.RESET.touch()
-        try:
-            hw.program(restart_tx=True,grouped=True)
-            d=hw.wait(HD,"programmed")
-            if (d["tx"]==hw.RGB and d["avi"]=="12280410" and d["csc"]==[0,0]
-                    and hw.hardware("rgb")==hw.TARGET):
-                # A clock rollback can occur after a correct first read.
-                hw.quiet(HD,1.5,8)
-                if hw.hardware("settled")==hw.TARGET:
-                    break
-        except RuntimeError as exc:
-            if str(exc)!="physical readback mismatch":
-                raise
-        # A retry is allowed only after a complete independent firmware reset.
-        require(attempt==0 and hw.ready(), "lost RGB mode")
-        hw.quiet(HD,2,14)
-        d=hw.snapshot("after-relock")
-        require(d["tx"]==hw.NORMAL and d["mode"]==hw.ORIG and d["avi"]=="12280410"
-                and d["csc"]==[0,236] and hw.ready(),"unstable relock")
-        require(hw.hardware("reverted")==hw.ORIGINAL, "partial rollback")
-        hw.clock_state("reverted-clock")
-        hw.DIRTY.unlink()
-        # A recovered register image can still lose lock on every
-        # clock pulse. Start with a fresh receiver for the next try.
-        hw.event("reacquire", attempt=attempt+2)
+    # The wide path already has the right EDID and a stable HDMI clock.
+    # Mark both paths for a hardware reset during teardown, but prevent
+    # an unnecessary hotplug/second acquisition before the wide session.
+    hw.RESET.touch()
+    if FULL:
+        hw.quiet(SIZE,1.5,6)
+    else:
         reset_bridge()
         hw.ctl("restart","lt86102d")
-        hw.quiet(HD,9,23)
-    hw.load(True)
+        hw.quiet(SIZE,9,23)
+    hw.load(False,wide=FULL)
+    sp.run([ROOT/("grab"+SUFFIX),"yuv"],user="kvmd",group="kvmd",extra_groups=["video"],
+           stdin=sp.DEVNULL,stdout=sp.DEVNULL,timeout=8,check=True)
+    d=hw.wait(SIZE,"after-uyvy")
+    require(d["tx"]==hw.NORMAL and d["mode"]==hw.ORIG and d["avi"]==AVI
+            and d["csc"]==[0,hw.ORIGINAL[1]] and hw.hardware("init")==hw.ORIGINAL and hw.ready(),
+            "unqualified HDMI color or bridge")
+    hw.program(restart_tx=True,grouped=True)
+    d=hw.wait(SIZE,"programmed")
+    require(d["tx"]==hw.RGB and d["avi"]==AVI and d["csc"]==[4 if FULL else 0,0]
+            and hw.hardware("rgb")==hw.TARGET, "lost RGB mode")
+    hw.quiet(SIZE,1.5,8)
+    require(hw.hardware("settled")==hw.TARGET,"RGB clock changed")
+    hw.load(True,wide=FULL)
     require("RGB888_1X24" in hw.fmt() and "'RGB3'" in hw.call("v4l2-ctl","-d","/dev/video0","--list-formats")
-            and hw.hardware("armed")==hw.TARGET and hw.status()==HD, "RGB format unavailable")
+            and hw.hardware("armed")==hw.TARGET and hw.status()==SIZE, "RGB format unavailable")
 
 
 def serve(ceiling):
     # 'early' directs the regular paired server's input bridge to HID only.
     session.READY.touch(mode=0o644)
     hw.ctl("start",hw.MOON)
-    require(not session.OWNER.exists() and session.READY.exists() and hw.status()==HD
+    require(not session.OWNER.exists() and session.READY.exists() and hw.status()==SIZE
             and hw.ctl("is-active",hw.MOON).strip()=="active", "RGB server failed")
     notify("READY=1\nSTATUS=RGB888 waiting for one authenticated Moonlight session")
     deadline=time.monotonic()+25
@@ -166,12 +154,12 @@ def serve(ceiling):
     if not key:
         return
     # The input may have been unplugged during the connection window.
-    require(hw.status()==HD and hw.hardware("connected")==hw.TARGET
+    require(hw.status()==SIZE and hw.hardware("connected")==hw.TARGET
             and session.lease()==key,"changed RGB input or session")
     rate=min(ceiling or 60000,key[1])
     notify("WATCHDOG=1\nSTATUS=RGB888 streaming Adaptive 4:4:4")
     last=None
-    with sp.Popen([ROOT/"sender","session444"], user="kvmd", group="kvmd", extra_groups=["video"],
+    with sp.Popen([ROOT/("sender"+SUFFIX),"session444"], user="kvmd", group="kvmd", extra_groups=["video"],
                   cwd=session.STATE, stdin=sp.DEVNULL, stdout=sp.DEVNULL,
                   env={"RM10_RGB_KBPS":str(rate)}) as worker:
         try:
@@ -206,7 +194,7 @@ def start():
     with exclusive(BASE/"dvbm/picture","rb"):
         data,cap=validate_initial()
         PROJECTION.write_bytes(data)
-        OWNED.touch()
+        OWNED.write_bytes(OWNER_MODE)
         hw.ctl("stop",hw.MOON)
         hw.ACTIVE.touch()
         prepare()
@@ -217,6 +205,9 @@ def restore(final=False):
     if not OWNED.exists():
         # Start can fail after validating the profile but before taking ownership.
         PROJECTION.unlink(missing_ok=True)
+        return
+    # A refused second unit cannot tear down the other unit's lease.
+    if OWNED.read_bytes()!=OWNER_MODE:
         return
     with exclusive(BASE/"dvbm/picture","rb"):
         # ExecStopPost runs in a different process, after all senders exited.
@@ -277,7 +268,12 @@ def main(cmd):
     require(hashlib.sha256(Path("/sys/kernel/notes").read_bytes()).hexdigest()==NOTES and
             hashlib.sha256((ROOT/"rm10_rgb.ko").read_bytes()).hexdigest()==MODULE,"unsupported kernel or module")
     hw.TOOL=hw.lt.identify()[0]
-    hw.TARGET=(0x22,*hw.TARGET[1:])
+    if FULL:
+        hw.REGS += (0xA050,)
+        hw.ORIGINAL=(0x23,0xfc,0,0x24,0x1e,0)
+        hw.TARGET=(0x33,0,0,0x26,0x24,4)
+    else:
+        hw.TARGET=(0x22,*hw.TARGET[1:])
     STATE.mkdir(mode=0o700,exist_ok=True)
     require(STATE.lstat().st_uid==0 and STATE.lstat().st_mode & 0o7777==0o700 and not STATE.is_symlink(),"unsafe state")
     os.chdir(STATE)

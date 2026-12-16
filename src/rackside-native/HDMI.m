@@ -36,14 +36,15 @@ static BOOL validProfile(NSDictionary *q) {
 }
 - (NSDictionary *)request:(NSString *)action {
     BOOL read=[action isEqual:@"status"];
-    BOOL rgb=[action isEqual:@"start444"];
+    BOOL wide=[action isEqual:@"start444wide"];
+    BOOL rgb=wide || [action isEqual:@"start444"];
     NSTask *task=[NSTask new];
     task.executableURL=[NSURL fileURLWithPath:@"/usr/bin/ssh"];
     NSArray *options=@[@"-F",@"/dev/null",@"-T",@"-o",@"BatchMode=yes",@"-o",@"ConnectTimeout=4",
         @"-o",@"StrictHostKeyChecking=yes",@"-o",@"UpdateHostKeys=no",@"-o",@"ForwardAgent=no",
         @"-o",@"ServerAliveInterval=5",@"-o",@"ServerAliveCountMax=3",
         [@"root@" stringByAppendingString:_host]];
-    NSArray *command=rgb ? @[@"/usr/bin/systemctl",@"start",@"rm10-rgb.service"] :
+    NSArray *command=rgb ? @[@"/usr/bin/systemctl",@"start",wide ? @"rm10-rgb-wide.service" : @"rm10-rgb.service"] :
         @[@"/usr/libexec/rm10/hevc/moonlight",@"web",action];
     task.arguments=[options arrayByAddingObjectsFromArray:command];
     NSPipe *out=[NSPipe pipe];
@@ -64,7 +65,7 @@ static BOOL validProfile(NSDictionary *q) {
     }
     if (task.terminationStatus) {
         if (rgb) {
-            self.problem=@"RM10 не запустил RGB888. Проверьте прошивку RC2.5, сигнал HDMI и выход loop-out.";
+            self.problem=wide ? @"RM10 не подтвердил RGB888 2304 × 1440. Нужна служба RGB Wide. Дождитесь возврата DVBM." : @"RM10 не запустил RGB888. Проверьте прошивку RC2.5, сигнал HDMI и выход loop-out.";
             return nil;
         }
         // Only the controller's explicit preflight refusal is safe to
@@ -106,7 +107,8 @@ static BOOL validProfile(NSDictionary *q) {
     else return YES;
     return NO;
 }
-- (BOOL)beginRGB {
+- (BOOL)beginRGB { return [self beginRGBWide:NO]; }
+- (BOOL)beginRGBWide:(BOOL)wide {
     self.problem=nil;
     for (int i=0;i<10;i++) {
         NSDictionary *d=[self status];
@@ -118,10 +120,11 @@ static BOOL validProfile(NSDictionary *q) {
                 self.problem=@"Для RGB сначала включите DVBM и Adaptive 4:2:2 при 2304 × 1440 на RM10.";
                 return NO;
             }
-            if (atomic_load(&stopping) || ![self request:@"start444"]) return NO;
+            if (atomic_load(&stopping) || ![self request:wide ? @"start444wide" : @"start444"]) return NO;
             NSDictionary *after=[self status];
             if (![self available:after]) return NO;
-            if ([after[@"signal"] isEqual:@"1920x1080"] && [after[@"video"] isEqual:d[@"video"]])
+            if ([after[@"signal"] isEqual:wide ? @"2304x1440" : @"1920x1080"] &&
+                [after[@"ready"] isEqual:@"rgb444"] && [after[@"video"] isEqual:d[@"video"]])
                 return YES;
             self.problem=@"Сигнал RGB888 не подтверждён. Дождитесь возврата основного режима.";
             return NO;

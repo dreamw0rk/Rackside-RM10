@@ -89,6 +89,12 @@ s=s.replace('    [NSApp activate];','''    _host.stringValue=@"192.168.1.36";
     _inSession=_transportReady=YES;
     _screen.videoSize=CGSizeMake(2304,1440);
     [self updateMode];
+    [_hudAdaptive selectItemWithTag:445]; [self optionsChanged:_hudAdaptive];
+    assert(_reconnect && _rgbApproved && !_transportReady && _detail.selectedTag==445);
+    _reconnect=_rgbApproved=NO;
+    _transportReady=_rgbSession=YES;
+    [self updateMode];
+    assert(_hudAdaptive.selectedTag==445 && _adaptive.state);
     [_hudAdaptive selectItemWithTag:444]; [self optionsChanged:_hudAdaptive];
     assert(_reconnect && _rgbApproved && !_transportReady && _detail.selectedTag==444);
     _reconnect=_rgbApproved=NO;
@@ -98,7 +104,7 @@ s=s.replace('    [NSApp activate];','''    _host.stringValue=@"192.168.1.36";
     [_hudAdaptive selectItemWithTag:422]; [self optionsChanged:_hudAdaptive];
     assert(_reconnect && !_rgbApproved && !_transportReady && _detail.selectedTag==422);
     exit(0);''')
-s=s.replace('- (BOOL)confirmSwitch:(BOOL)rgb {', '- (BOOL)confirmSwitch:(BOOL)rgb { return YES; }\n- (BOOL)unusedSwitch:(BOOL)rgb {')
+s=s.replace('- (BOOL)confirmSwitch:(RNChroma)target {', '- (BOOL)confirmSwitch:(RNChroma)target { return YES; }\n- (BOOL)unusedSwitch:(RNChroma)target {')
 assert '    [NSApp activate];' not in s and '_host.stringValue=@"192.168.1.36";' in s
 assert '[_window makeKeyAndOrderFront:nil];' not in s
 s=s.replace('NSUserDefaults.standardUserDefaults','[NSUserDefaults rnTestDefaults]')

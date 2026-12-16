@@ -5,7 +5,13 @@
 #include <string.h>
 #include <stdio.h>
 #include <arm_neon.h>
+#ifdef RM10_WIDE444
+enum { ROW_BYTES=6912, ROWS=1440, RAIL_BYTES=72 };
+#else
 enum { ROW_BYTES=5760, ROWS=1080, RAIL_BYTES=72 };
+#endif
+enum { RAIL_START=(ROW_BYTES-RAIL_BYTES)/3 };
+_Static_assert((RAIL_START-24)%16==0,"whole NEON chunks between markers");
 typedef struct { int ok, left, right, top, mid, end, phase, counter, first_y, first_x, last_y, last_x, bad, outside; unsigned edge; } Marker;
 
 static inline int read_marker(const uint8_t *p,int y){
@@ -36,8 +42,8 @@ static inline Marker markers(const uint8_t *buf){
         s.right+=r<0 || r!=s.counter;
     }
     s.top=locate_marker(buf,1);
-    s.mid=locate_marker(buf,540);
-    s.end=locate_marker(buf,1079);
+    s.mid=locate_marker(buf,ROWS/2);
+    s.end=locate_marker(buf,ROWS-1);
     // Match sixteen pixels at once in the common case. Fall back to
     // scalar diagnostics if even one element is outside the inner band.
     static const uint8_t top[12]={0,255,0,0,255,0,255,0,255,255,0,255};
@@ -51,18 +57,18 @@ static inline Marker markers(const uint8_t *buf){
         for(int j=0;j<48;j++)expected[j]=k?bottom[j%6]:top[j%12];
         uint8x16_t ref0=vld1q_u8(expected),ref1=vld1q_u8(expected+16),ref2=vld1q_u8(expected+32);
         uint8x16_t wrong=vdupq_n_u8(0);
-        for(int x=24;x<1896;x+=16){
+        for(int x=24;x<RAIL_START;x+=16){
             const uint8_t *a=p+3*x;
             wrong=vmaxq_u8(wrong,veorq_u8(vld1q_u8(a),ref0));
             wrong=vmaxq_u8(wrong,veorq_u8(vld1q_u8(a+16),ref1));
             wrong=vmaxq_u8(wrong,veorq_u8(vld1q_u8(a+32),ref2));
         }
         if(vmaxvq_u8(wrong)<=24)continue;
-        for(int x=24;x<1896;x++){
+        for(int x=24;x<RAIL_START;x++){
             const uint8_t *v=p+3*x;
             int a=k?!(x&1):!!(x&2), b=!k&&!a, c=k?!a:a;
             if((a?v[0]<207:v[0]>24)||(b?v[1]<207:v[1]>24)||(c?v[2]<207:v[2]>24)){
-                if(y<1077 || x<874 || x>882)s.outside++;
+                if(ROWS!=1080 || y<1077 || x<874 || x>882)s.outside++;
                 else s.edge|=1u<<((y-1077)*9+x-874);
                 if(!s.bad){s.first_x=x;s.first_y=y;}
                 if(!s.bad || s.last_y!=y)s.phase++;

@@ -90,6 +90,49 @@ class TestRGB(unittest.TestCase):
         f = hw["relock"]
         return f, {k: root / k for k in ("RESET", "ACTIVE", "MOD", "DIRTY")}
 
+    def test_post_stop_does_not_touch_other_mode(self):
+        f = self.m["restore"]
+        tmp = self.hw.RUN
+        for mine, other in ((b"hd", b"wide"), (b"wide", b"hd")):
+            (tmp / "owned").write_bytes(other)
+            (tmp / "profile").write_bytes(self.video)
+            lock = Mock(side_effect=AssertionError("foreign owner"))
+            with patch.dict(f.__globals__, OWNED=tmp / "owned", PROJECTION=tmp / "profile",
+                            OWNER_MODE=mine, exclusive=lock):
+                f()
+                lock.assert_not_called()
+                self.assertEqual((tmp / "owned").read_bytes(), other)
+                self.assertEqual((tmp / "profile").read_bytes(), self.video)
+
+    def test_wide_grouped_apply_and_revert(self):
+        relock, paths = self.armed_relock()
+        paths["DIRTY"].unlink()
+        program = relock.__globals__["program"]
+        regs = (0xb041, 0xa055, 0xa057, 0xc217, 0xc212, 0xa050)
+        before = (0x23, 0xfc, 0, 0x24, 0x1e, 0)
+        target = (0x33, 0, 0, 0x26, 0x24, 4)
+        # Match the partial state seen in a failed 1440p acquisition.
+        partial = (0x33, *before[1:])
+        for observed in (target, partial):
+            writes = []
+            def write(pairs):
+                writes.append(tuple(pairs))
+            read = Mock(side_effect=[before, observed, before])
+            clock = Mock(return_value=0xd0)
+            with patch.dict(program.__globals__, **paths, REGS=regs, ORIGINAL=before,
+                            TARGET=target, ready=lambda: True, hardware=read,
+                            transfer_pairs=write, clock_state=clock, time=Mock()):
+                if observed == target:
+                    program(restart_tx=True, grouped=True)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "physical readback mismatch"):
+                        program(restart_tx=True, grouped=True)
+                self.assertTrue(paths["DIRTY"].exists())
+                self.assertEqual(clock.call_args_list, [call("clock-before"), call("clock-after")])
+                program(revert=True)
+                self.assertEqual(writes, [tuple(zip(regs, target)), tuple(zip(regs, before))[::-1]])
+                paths["DIRTY"].unlink()
+
     def test_grouped_relock_preserves_calibration_and_checks_clock(self):
         f, paths = self.armed_relock()
         write = Mock()
@@ -98,8 +141,8 @@ class TestRGB(unittest.TestCase):
                         clock_state=read, time=Mock()):
             f(0xd0, grouped=True)
             self.assertEqual(write.call_args_list, [
-                call([(0x900F, 0xDF), (0xB044, 0x90)], close=False),
-                call([(0x900F, 0xFF), (0xB044, 0xd0)]),
+                call([(0xB044, 0x90)], close=False),
+                call([(0xB044, 0xd0)]),
             ])
             read.assert_called_once_with("clock-after")
             with self.assertRaisesRegex(RuntimeError, "clock control changed"):
@@ -113,7 +156,7 @@ class TestRGB(unittest.TestCase):
                 f(0xd0, grouped=True)
             self.assertTrue(paths["DIRTY"].exists())
             self.assertEqual(write.call_count, 2)
-            write.assert_called_with([(0x900F, 0xFF), (0xB044, 0xd0)])
+            write.assert_called_with([(0xB044, 0xd0)])
 
 
 if __name__ == "__main__":

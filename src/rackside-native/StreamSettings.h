@@ -22,12 +22,16 @@ static inline BOOL RNCanColor(CGSize size) {
     return size.width==2304 && size.height==1440;
 }
 typedef NS_ENUM(NSInteger, RNChroma) {
-    RNChromaAuto=0, RNBase=420, RNAdaptive422=422, RNAdaptive444=444
+    RNChromaAuto=0, RNBase=420, RNAdaptive422=422, RNAdaptive444=444, RNWide444=445
 };
 static inline RNChroma RNChromaPref(NSInteger value) {
-    return value==420 || value==422 || value==444 ? (RNChroma)value : RNChromaAuto;
+    return value==420 || value==422 || value==444 || value==445 ? (RNChroma)value : RNChromaAuto;
+}
+static inline BOOL RNRGB(RNChroma mode) {
+    return mode==RNAdaptive444 || mode==RNWide444;
 }
 static inline RNChroma RNChromaForSize(CGSize size, RNChroma mode) {
+    if (mode==RNWide444 && RNCanColor(size)) return RNWide444;
     if ((mode==RNChromaAuto || mode==RNAdaptive422) && RNCanColor(size)) return RNAdaptive422;
     if ((mode==RNChromaAuto || mode==RNAdaptive444) && size.width==1920 && size.height==1080) return RNAdaptive444;
     return RNBase;

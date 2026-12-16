@@ -1,4 +1,8 @@
-# Adaptive 4:4:4 on RM10 RC2.4
+# Adaptive 4:4:4 on RM10
+
+For the current DMA-BUF sender, see [Prizma 0.13 and RC2.6](../rc2/RGB.md) and [measurements](../rc2/RGB-RESULTS.md). Use the test page with the query `?mode=wide` for 2304 × 1440 at 1:1. The default is 1920 × 1080. Only 1080p supports the historical six-pixel pointer diagnostic.
+
+## Original RC2.4 experiment
 
 This directory contains a reversible 1920×1080p60 SDR lab experiment. The installed firmware still uses 2304×1440 UYVY, ISP and DVBM. None of this code changes the default firmware, EDID or client. Start with [RGB capture prerequisites](../rgb888/README.md). A kernel crash can require physical access. Loading the companion can leave the out-of-tree-module taint until reboot.
 

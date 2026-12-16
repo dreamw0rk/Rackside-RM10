@@ -8,6 +8,8 @@
 #include <linux/utsname.h>
 static bool reset_bridge;
 module_param(reset_bridge, bool, 0400);
+static bool wide;
+module_param(wide, bool, 0400);
 static bool active;
 module_param(active, bool, 0400);
 static struct device *bridge;
@@ -74,10 +76,10 @@ static int set_mode(bool restore)
 			st->mbus_fmt_code = MEDIA_BUS_FMT_UYVY8_2X8;
 		ret = st->mbus_fmt_code == MEDIA_BUS_FMT_UYVY8_2X8 ? 0 : -EIO;
 	} else if (st->mbus_fmt_code != MEDIA_BUS_FMT_UYVY8_2X8 ||
-		   st->nosignal || st->timings.bt.width != 1920 ||
-		   st->timings.bt.height != 1080 || st->timings.bt.interlaced ||
-		   st->timings.bt.pixelclock < 147500000 ||
-		   st->timings.bt.pixelclock > 149500000) {
+		   st->nosignal || st->timings.bt.width != (wide ? 2304 : 1920) ||
+		   st->timings.bt.height != (wide ? 1440 : 1080) || st->timings.bt.interlaced ||
+		   st->timings.bt.pixelclock < (wide ? 218000000 : 147500000) ||
+		   st->timings.bt.pixelclock > (wide ? 220000000 : 149500000)) {
 		ret = -ERANGE;
 	} else {
 		ret = active ? read_type(cl) : 0;
@@ -115,5 +117,5 @@ static void __exit lab_exit(void)
 }
 module_init(lab_init);
 module_exit(lab_exit);
-MODULE_DESCRIPTION("RM10 1080p60 temporary LT6911C media bus format for validated RGB packets");
+MODULE_DESCRIPTION("RM10 1080p60 / 2304x1440p60 temporary LT6911C media bus format for validated RGB packets");
 MODULE_LICENSE("GPL");

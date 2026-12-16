@@ -21,6 +21,12 @@ int main(void){
         assert(!read_grid(net+4,m-4,&gen,scratch,&n,readmask,NULL));
         assert(!read4(net+4,m-5,&gen,scratch,&n,readmask));
     }
+    size_t tag=sei4(net,sizeof(net),17,NULL,0,mask);
+    assert(tag>GRID_BYTES);
+    assert(budget4(net,sizeof(net),AU_BUDGET4-tag,17,NULL,0,mask)==tag);
+    assert(!budget4(net,sizeof(net),AU_BUDGET4-tag+1,17,NULL,0,mask));
+    assert(!budget4(net,sizeof(net),AU_BUDGET4+1,17,NULL,0,mask));
+    assert(!budget4(net,sizeof(net),AU_BUDGET4-2048,17,payload,2000,mask));
     size_t m=grid_sei(net,sizeof(net),17,payload,0,mask);
     assert(!read4(net+4,m-4,&gen,scratch,&n,readmask));
     mask[NM4-1]|=128;
@@ -52,7 +58,7 @@ int main(void){
     assert(dirty[NT4-1]);
     grid_set(mask,NT4-1,0);
     assert(join4(main4+FP4,FW4,side4,FW4,side4+FP4,FW4,out,FW4*2,mask)==NT4-1);
-    for(int y=1056;y<1080;y++)for(int x=1856;x<1920;x++)for(int c=0;c<2;c++)
+    for(int y=(NY4-1)*TH4;y<FH4;y++)for(int x=FW4-TW4;x<FW4;x++)for(int c=0;c<2;c++)
         assert(out[2*(y*FW4+x)+c]==main4[FP4+y/2*FW4+(x&~1)+c]);
     // DMA mode has no base destination. A second pass over the same
     // input must match all residuals, including the final, short tile.
@@ -72,5 +78,5 @@ int main(void){
     stripe4(frame,NULL,NULL,second,dirty,0,FH4);
     assert(dirty[NT4-1]);
     for(int i=0;i<NT4-1;i++)assert(!dirty[i]);
-    printf("SEI v1/v2/v3 separation, max payload, bounds, random RGB, 1020 tiles, partial edge OK. Before HEVC: chroma RMSE %.3f -> %.3f, max %d\n",sqrt(ref/(FP4*2)),sqrt(se/(FP4*2)),max);
+    printf("SEI v1/v2/v3 separation, max payload, bounds, random RGB, %d tiles, last edge OK. Before HEVC: chroma RMSE %.3f -> %.3f, max %d\n",NT4,sqrt(ref/(FP4*2)),sqrt(se/(FP4*2)),max);
 }

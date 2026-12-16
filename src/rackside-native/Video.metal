@@ -102,17 +102,17 @@ vertex void rejectChanged(texture2d<half,access::read> y [[texture(0)]],
 
 // The RGB888 lab sender stores a vertical delta in auxiliary UV and two
 // horizontal deltas in auxiliary Y. Saturate after EACH axis, like join4.
-// A bit in the current AU enables a 64x32 tile, with 24 rows in the last.
+// A bit in the current AU enables a 64x32 tile, in a grid matching the decoded width.
 inline float2 restore444(uint2 p,texture2d<float,access::read> uv,
                          texture2d<float,access::read> auxY,texture2d<float,access::read> auxUV,
                          constant uchar *mask) {
-    uint tile=(p.y/32)*30+p.x/64;
+    uint tile=(p.y/32)*(auxY.get_width()/64)+p.x/64;
     uint2 c=p/2;
     float2 base=uv.read(c).rg;
     if (!(mask[tile/8]&(1u<<(tile%8)))) return base;
     float2 dv=auxUV.read(c).rg-128.f/255.f;
     float2 row=saturate((p.y&1) ? base-dv : base+dv);
-    float2 dh=float2(auxY.read(uint2(c.x,p.y)).r,auxY.read(uint2(c.x+960,p.y)).r)-128.f/255.f;
+    float2 dh=float2(auxY.read(uint2(c.x,p.y)).r,auxY.read(uint2(c.x+auxY.get_width()/2,p.y)).r)-128.f/255.f;
     return saturate((p.x&1) ? row-dh : row+dh);
 }
 fragment float4 composite444(Raster v [[stage_in]], texture2d<float,access::read> y [[texture(0)]],

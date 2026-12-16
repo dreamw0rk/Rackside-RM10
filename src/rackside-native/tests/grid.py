@@ -25,8 +25,8 @@ def grid(mask, aux, version=2, generation=0x80000001):
     return s + b"\x80"
 
 
-def feed(exe, rgb=False):
-    width,height=(1920,1080) if rgb else (2304,1440)
+def feed(exe, rgb=False, wide=False):
+    width,height=(1920,1080) if rgb and not wide else (2304,1440)
     parts = [b"\0\0\0\1"+a for a in re.split(b"\0\0\0?\1", unit(height, "gray", 100, width)) if a]
     ps = [(k, next(a for a in parts if a[4] >> 1 == n)) for k, n in [(3, 32), (1, 33), (2, 34)]]
     pictures = []
@@ -36,7 +36,7 @@ def feed(exe, rgb=False):
         if a[4] >> 1 < 32:
             pictures[-1] += a
     assert len(pictures) == 100
-    aux = unit(1080 if rgb else 480, "silver", width=width)
+    aux = unit(height if rgb else 480, "silver", width=width)
     half = b"\x55"*202 + b"\x05"
     full = b"\xff"*202 + b"\x0f"
     invalid = b"\xff"*203
@@ -65,6 +65,9 @@ def feed(exe, rgb=False):
                 if n>40: mask=b"\xff"*127+b"\x0f"+bytes(75)
                 if 40<n<=50: mask=mask[:128]+b"\1"+bytes(74)
                 if 80<n<=90: mask=bytes(127)+b"\x08"+bytes(75)
+                if wide:
+                    mask = half if n<=40 else invalid if n<=50 else full
+                    if 80<n<=90: mask=bytes(202)+b"\x08"
                 sei=grid(mask,aux if n<6 else b"",2 if 90<n<=95 else 3,2 if 50<n<=60 else 1) if n<=95 else b""
             key = int(16 <= (pictures[n-1][4] >> 1) <= 23)
             fragments = (ps if key else []) + [(0, pictures[n-1] + sei)]
@@ -83,14 +86,16 @@ def feed(exe, rgb=False):
     gpu = {int(n):int(b) for _, k, n, _, b in rows if k == b"G"}
     checks = ([(11,40,510), (41,50,0), (51,60,0), (61,80,1020), (81,90,1), (91,95,0), (96,100,0)] if rgb else
               [(11,40,810), (41,60,0), (61,80,1620), (81,100,0)])
+    if wide: checks=[(lo,hi,{510:810,1020:1620}.get(c,c)) for lo,hi,c in checks]
     for start, end, count in checks:
         errors = {n: blocks.get(n) for n in range(start,end+1) if blocks.get(n) != count}
         assert not errors, (f"expected {count} tiles, None means missing GPU result", errors)
         flags = [gpu[n] for n in range(start,end+1) if n in gpu]
         assert len(flags) >= end-start-2 and all(bool(f & 1) == bool(count) for f in flags), (start, len(flags), flags)
-        print(f"{start}–{end}   {count}/{1020 if rgb else 1620} tiles    {len(flags)} GPU completions")
+        print(f"{start}–{end}   {count}/{1020 if rgb and not wide else 1620} tiles    {len(flags)} GPU completions")
 
 
 if __name__ == "__main__":
     feed(sys.argv[1])
     feed(sys.argv[1],rgb=True)
+    feed(sys.argv[1],rgb=True,wide=True)

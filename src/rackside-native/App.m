@@ -272,7 +272,7 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     RNChroma choice=RNChromaPref(_detail.selectedTag);
     // Temporary RGB never writes a persistent 1080p EDID. Restore the
     // saved display selection when leaving this mode on the home page.
-    BOOL temporary=choice==RNAdaptive444;
+    BOOL temporary=RNRGB(choice);
     if (temporary && _resolution.numberOfItems==5) {
         _previousResolution=_resolution.indexOfSelectedItem;
         [_resolution addItemWithTitle:@"1920 × 1080 · на сеанс"];
@@ -281,25 +281,29 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
         [_resolution removeItemAtIndex:5];
         [_resolution selectItemAtIndex:choice==RNAdaptive422 ? 0 : _previousResolution];
     }
+    if (temporary) [_resolution itemAtIndex:5].title=choice==RNWide444 ?
+        @"2304 × 1440 · на сеанс" : @"1920 × 1080 · на сеанс";
     _resolution.enabled=!_working && !temporary;
     BOOL automatic=[self.resolution isEqual:@"auto"];
     CGSize selected=RNSize(self.resolution);
     for (NSMenuItem *item in _detail.itemArray)
-        item.enabled=automatic || item.tag==RNAdaptive444 || [self canChoose:item.tag size:selected];
+        item.enabled=automatic || RNRGB(item.tag) || [self canChoose:item.tag size:selected];
     for (NSMenuItem *item in _hudAdaptive.itemArray)
         item.enabled=[self canChoose:item.tag size:_screen.videoSize] ||
-            (item.tag==RNAdaptive444 && RNCanColor(_screen.videoSize)) ||
+            (RNRGB(item.tag) && (RNCanColor(_screen.videoSize) || _rgbSession)) ||
             (item.tag==RNAdaptive422 && _rgbSession);
     [_hudAdaptive selectItemWithTag:[self canChoose:choice size:_screen.videoSize] ? choice : RNBase];
     RNChroma available=RNChromaForSize(_inSession ? _screen.videoSize : selected,RNChromaAuto);
     BOOL supported=available!=RNBase || (!_inSession && automatic);
-    BOOL applying=choice!=RNBase && (choice==RNChromaAuto || choice==available || (!_inSession && automatic));
+    BOOL applying=choice!=RNBase && (choice==RNChromaAuto || (_inSession && [self canChoose:choice size:_screen.videoSize]) || choice==available || (!_inSession && automatic));
     _adaptive.state=_menuMode.state=supported && applying;
     _detail.enabled=!_working;
     _adaptive.enabled=_hudAdaptive.enabled=supported;
     _menuMode.enabled=supported;
     if (!_inSession) {
-        if (choice==RNAdaptive444)
+        if (choice==RNWide444)
+            _hint.stringValue=@"Экспериментальный RGB888 при 2304 × 1440. Нужна служба RGB Wide на RM10.";
+        else if (choice==RNAdaptive444)
             _hint.stringValue=@"RGB888 на один сеанс. После отключения RM10 вернёт 2304 × 1440 и DVBM.";
         else if (choice==RNAdaptive422)
             _hint.stringValue=@"4:2:2 работает при 2304 × 1440 с DVBM и включённым дополнительным слоем.";
@@ -321,10 +325,12 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     [_hudRateLimit selectItemWithTag:mbps];
     [self updateMode];
 }
-- (BOOL)confirmSwitch:(BOOL)rgb {
+- (BOOL)confirmSwitch:(RNChroma)target {
+    BOOL rgb=RNRGB(target);
     NSAlert *a=[NSAlert new];
     a.messageText=rgb ? @"Включить RGB888 и Adaptive 4:4:4?" : @"Вернуться к DVBM и Adaptive 4:2:2?";
-    a.informativeText=rgb ?
+    a.informativeText=target==RNWide444 ?
+        @"Включится экспериментальный RGB888 при 2304 × 1440. Нужны служба RGB Wide, SSH и свободный выход HDMI. При смене режима экран погаснет, может потребоваться повторный вход в VDI. При отключении RM10 вернёт DVBM." : rgb ?
         @"Для одного сеанса RM10 переключит HDMI на 1920 × 1080. Нужны RC2.5, SSH, профиль DVBM 2304 × 1440 с Adaptive 4:2:2 и свободный выход HDMI. При отключении исходный режим вернётся. Экран погаснет примерно на полминуты. Может потребоваться повторный вход в VDI." :
         @"Приложение завершит RGB-сеанс, дождётся сигнала 2304 × 1440 и подключится заново. Экран ненадолго погаснет. Может потребоваться повторный вход в VDI.";
     [a addButtonWithTitle:@"Отмена"];
@@ -344,12 +350,12 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     if (sender==_hudRateLimit) [_bitrate selectItemWithTag:_hudRateLimit.selectedTag];
     if (sender==_hudAdaptive) {
         RNChroma target=RNChromaPref(_hudAdaptive.selectedTag);
-        BOOL rgb=target==RNAdaptive444;
+        BOOL rgb=RNRGB(target);
         if (!_transportReady || _reconnect) { [self updateMode]; return; }
-        if ((rgb && !_rgbSession) || (target==RNAdaptive422 && _rgbSession)) {
+        if ((rgb && (!_rgbSession || (target==RNWide444)!=RNCanColor(_screen.videoSize))) || (target==RNAdaptive422 && _rgbSession)) {
             // The modal loop can process a remote disconnect.
             Video *current=_video;
-            if (![self confirmSwitch:rgb] || !_transportReady || _video!=current || _quitting) {
+            if (![self confirmSwitch:target] || !_transportReady || _video!=current || _quitting) {
                 [self updateMode];
                 return;
             }
@@ -375,7 +381,7 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     [d setInteger:choice forKey:@"ChromaMode"];
     [d setBool:choice==RNBase forKey:@"BaseOnly"];
     [self updateMode];
-    if (choice!=RNAdaptive444) [d setObject:self.resolution forKey:@"HDMIMode"];
+    if (!RNRGB(choice)) [d setObject:self.resolution forKey:@"HDMIMode"];
     [d setInteger:RNDisplayFPS(_fps.selectedTag) forKey:@"DisplayFPS"];
     [d setInteger:RNMbps(_bitrate.selectedTag) forKey:@"VideoMbps"];
     [d setBool:_fullscreen.state==NSControlStateValueOn forKey:@"EnterFullscreen"];
@@ -430,7 +436,7 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     NSString *format=RNSizeTitle(_screen.videoSize);
     RNChroma layer=RNChromaForSize(_screen.videoSize,RNChromaPref(_detail.selectedTag));
     NSString *chroma=layer!=RNBase && frames && enh ?
-        [NSString stringWithFormat:@"%@ · %.0f%%",layer==RNAdaptive444 ? @"4:4:4" : @"4:2:2",100.*MIN(enh,frames)/frames] :
+        [NSString stringWithFormat:@"%@ · %.0f%%",(RNRGB(layer) || _rgbSession) ? @"4:4:4" : @"4:2:2",100.*MIN(enh,frames)/frames] :
         (frames ? @"4:2:0" : @"—");
     _stats.stringValue=frames ? [NSString stringWithFormat:@"%@   %.1f %@   %.1f Мбит/с",
         format,frames/dt,shown?@"FPS":@"GPU/с",rate] : @"HEVC   Ожидание кадра…";
@@ -524,9 +530,9 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     unsigned mbps=RNMbps(_bitrate.selectedTag);
     _requestMbps=mbps;
     RNChroma choice=RNChromaPref(_detail.selectedTag);
-    BOOL rgb=choice==RNAdaptive444;
-    if (rgb && !approved && ![self confirmSwitch:YES]) return;
-    if (rgb) mode=@"1920x1080";
+    BOOL rgb=RNRGB(choice);
+    if (rgb && !approved && ![self confirmSwitch:choice]) return;
+    if (rgb) mode=choice==RNWide444 ? @"2304x1440" : @"1920x1080";
     BOOL color=RNChromaForSize(RNSize(mode),choice)==RNAdaptive422;
     _screen.videoSize=RNSize(mode);
     _adaptive.title=@"Адаптивный";
@@ -559,7 +565,7 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
             BOOL startedRGB=NO;
             if (ready && rgb && !atomic_load(&stopping)) {
                 board=[[RNBoard alloc] initWithHost:ip];
-                ready=[c check] && !c.occupied && [board beginRGB];
+                ready=[c check] && !c.occupied && [board beginRGBWide:choice==RNWide444];
                 startedRGB=ready;
             } else if (ready && ![mode isEqual:@"auto"] && !atomic_load(&stopping)) {
                 board=[[RNBoard alloc] initWithHost:ip];
@@ -748,8 +754,8 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     [_bitrate selectItemWithTag:RNMbps([defaults integerForKey:@"VideoMbps"])];
     _bitrate.toolTip=@"Запрос к серверу при подключении. Фактический поток зависит от изображения и ограничений RM10.";
     _detail=[self popup:body label:@"Режим цвета" y:16
-        titles:@[@"Авто · по потоку",@"4:2:0 · базовый",@"Adaptive 4:2:2",@"Adaptive 4:4:4 · RGB"]
-        tags:@[@0,@420,@422,@444]];
+        titles:@[@"Авто · по потоку",@"4:2:0 · базовый",@"Adaptive 4:2:2",@"4:4:4 · 1080p RGB",@"4:4:4 · 1440p RGB"]
+        tags:@[@0,@420,@422,@444,@445]];
     _detail.autoenablesItems=NO;
     _detail.toolTip=@"Между 4:2:2 и 4:4:4 приложение переподключается. Авто и 4:2:0 меняют обработку только на Mac.";
     RNChroma preference=[defaults objectForKey:@"ChromaMode"] ?

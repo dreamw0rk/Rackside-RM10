@@ -441,8 +441,12 @@ static unsigned matchedTiles(id<MTLBuffer> buffer) {
     id<MTLTexture> target=indicator ? _benchmark : drawable.texture;
     RNChroma active=atomic_load(&adaptive) && target.width==size.width && target.height==size.height ?
         RNChromaForSize(size,atomic_load(&_chroma)) : RNBase;
-    BOOL enabled=active==RNAdaptive422;
-    BOOL full=active==RNAdaptive444 && _fullColor && frame->detail && frame->matched &&
+    // At 2304x1440 both formats are legal. Never feed an RGB side picture
+    // to the 422 comparator or use a 422 mask with the RGB fragment shader.
+    BOOL enabled=active==RNAdaptive422 && !frame->chroma444;
+    BOOL full=frame->chroma444 && (RNRGB(active) || (active==RNAdaptive422 && atomic_load(&_chroma)==RNChromaAuto)) &&
+        _fullColor && frame->detail && frame->matched &&
+        CVPixelBufferGetWidth(frame->detail)==target.width && CVPixelBufferGetHeight(frame->detail)==target.height &&
         mapPlanes(frame,_cache,frame->detail,2);
     BOOL gpu=enabled && _useGPU && matchPlanes(frame,_compare,_graphics,buf,_cache,_tilePool,_prior,_side,_offline);
     if (_prior) {
@@ -637,12 +641,12 @@ static unsigned matchedTiles(id<MTLBuffer> buffer) {
     bool grid=dim.width==W && dim.height==H;
     RNChroma mode=atomic_load(&adaptive) ? RNChromaForSize(CGSizeMake(dim.width,dim.height),atomic_load(&_chroma)) : RNBase;
     RN444Tag tag={0};
-    if (mode==RNAdaptive444 && a.suffix && _fullColor) {
-        if (!_rgb) _rgb=[RNChroma444 new];
+    if ((RNRGB(mode) || (grid && mode==RNAdaptive422 && atomic_load(&_chroma)==RNChromaAuto)) && a.suffix && _fullColor) {
+        if (!_rgb) _rgb=[[RNChroma444 alloc] initWithWide:grid];
         tag=[_rgb parse:au length:n];
     }
     bool enabled=mode==RNAdaptive422 || tag.generation;
-    const uint32_t gen=grid && enabled && a.suffix ? [_color prepare:au length:n] : tag.generation;
+    const uint32_t gen=grid && mode==RNAdaptive422 && !tag.generation && a.suffix ? [_color prepare:au length:n] : tag.generation;
     if (measuring) stamp('M',idn,nowUS(),a.suffix+2*!!gen+4*a.compact+8*enabled);
     bool render=RNShouldRender(&_gate,atomic_load(&_displayLimit),idn);
     uint8_t *vcl=packAU(au,n,&a);
@@ -669,16 +673,17 @@ static unsigned matchedTiles(id<MTLBuffer> buffer) {
                 frame->number=idn;
                 frame->arrival=arrived;
                 frame->generation=atomic_load(&adaptive)?gen:0;
-                if (tag.generation && render && frame->generation) {
+                frame->chroma444=tag.generation!=0 || RNRGB(mode);
+                if (frame->chroma444 && tag.generation && render && frame->generation) {
                     frame->detail=[self->_rgb copyDetail:tag.generation];
                     if (frame->detail) {
                         frame->matched=tag.tiles;
                         memcpy(frame->mask,tag.mask,sizeof(tag.mask));
                     }
-                } else if (grid && self->_useGPU) {
+                } else if (!frame->chroma444 && grid && self->_useGPU) {
                     frame->detail=[self->_color copySelectedDetail:image number:idn
                         generation:frame->generation previous:&frame->previous mask:frame->mask];
-                } else if (grid) {
+                } else if (!frame->chroma444 && grid) {
                     [self->_color attach:image number:idn generation:frame->generation matched:&frame->matched];
                 }
                 // D indicates decoder readiness. B and G report exact coverage

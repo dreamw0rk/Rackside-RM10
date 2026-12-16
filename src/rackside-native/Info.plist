@@ -7,8 +7,8 @@
 <key>CFBundleDisplayName</key><string>Prizma</string>
 <key>CFBundleName</key><string>Prizma</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>12</string>
-<key>CFBundleShortVersionString</key><string>0.12</string>
+<key>CFBundleVersion</key><string>13</string>
+<key>CFBundleShortVersionString</key><string>0.13</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSLocalNetworkUsageDescription</key><string>Просмотр HDMI и передача мыши и клавиатуры на ваш RM10.</string>

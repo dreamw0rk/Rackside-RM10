@@ -16,7 +16,7 @@ spec.loader.exec_module(slot)
 base=slot.base
 require=base.require
 RC24="25737ebe595d6c2d560d4525ffd2b329c59b0b2931f0cc028e85e278979f3abc"
-MODULE="2e708703c10c95c7876b0b3fe9d0039cff58f727875d88743437fc4c385efbae"
+MODULE="5306674e045cb5c794fbfd629d7dfe9eed0811b69e9033cf26a2c3f8bd67e068"
 UNIT="rm10-rgb.service"
 TARGET="usr/libexec/rm10/hevc/rgb"
 
@@ -45,6 +45,10 @@ def payload(sender,module):
     require(grab[:6]==b"\x7fELF\x02\x01" and grab[18:20]==b"\xb7\x00","need grab")
     d={"grab":grab,"service.py":(HERE/"rgb-service.py").read_bytes(),"bridge.py":bridge(),
        "lt_read.py":(ROOT/"rgb888/lt_read.py").read_bytes(),"sender":binary,"rm10_rgb.ko":module.read_bytes()}
+    for name in ("grab-wide","sender-wide"):
+        blob=sender.with_name(name).read_bytes()
+        require(blob[:6]==b"\x7fELF\x02\x01" and blob[18:20]==b"\xb7\x00","need AArch64 "+name)
+        d[name]=blob
     for name,blob in d.items():
         if name.endswith(".py"):
             compile(blob,name,"exec")
@@ -63,12 +67,13 @@ def image(source,target,d,unit):
             entries[key]=("D" if blob is None else "R",[epoch,mode,"0","0"],blob)
         add(TARGET,None,"755")
         for k,data in d.items():
-            add(TARGET+"/"+k,data,"755" if k in ("sender","grab") else "600" if k.endswith(".ko") else "644")
+            add(TARGET+"/"+k,data,"755" if k in ("sender","grab","sender-wide","grab-wide") else "600" if k.endswith(".ko") else "644")
         add("usr/lib/systemd/system/"+UNIT,unit)
+        add("usr/lib/systemd/system/rm10-rgb-wide.service",(HERE/"rm10-rgb-wide.service").read_bytes())
         key="usr/lib/os-release"
         kind,attrs,data=entries[key]
         require(b"VARIANT_ID=hevc612rc24" in data,"release mismatch")
-        entries[key]=(kind,attrs,data.replace(b"hevc612rc24",b"hevc612rc25").replace(b"HEVC RC2.4",b"HEVC RC2.5"))
+        entries[key]=(kind,attrs,data.replace(b"hevc612rc24",b"hevc612rc26").replace(b"HEVC RC2.4",b"HEVC RC2.6"))
         replacements={
             "usr/libexec/rm10/hevc/moonlight":(HERE/"control.py","715063e1d7217fbad6af390f869a0ce9945c36646d0cf4d668e81db14eda6572"),
             "usr/share/kvmd/web/system/main.js":(ROOT.parents[1]/"src/rm10-extras/web/system/main.js","48fadbad00284901572ed1b6f8cc76d134e67bfb6f7b3f3008e5bc7530707acb"),
@@ -79,7 +84,7 @@ def image(source,target,d,unit):
             entries[path]=(kind,attrs,src.read_bytes())
         require(all(k==key or k in replacements or entries[k]==v for k,v in original.items()),"unrelated changes")
         base.write_fs(entries,root/"manifest")
-        out=root/"rc25.squashfs"
+        out=root/"rc26.squashfs"
         subprocess.run(["mksquashfs","-",out,"-pf",root/"manifest","-noappend","-no-xattrs","-exit-on-error",
             "-no-progress","-comp","xz","-b","131072","-processors","4","-mkfs-time",epoch],check=True)
         require(base.read_fs(out,root/"after")==entries,"round trip failed")
@@ -101,6 +106,8 @@ def main():
     for k,data in d.items():
         (opt.stage/k).write_bytes(data)
     (opt.stage/UNIT).write_bytes(unit.replace(("/"+TARGET).encode(),b"/run/rm10-rgb-payload"))
+    wide="rm10-rgb-wide.service"
+    (opt.stage/wide).write_bytes((HERE/wide).read_bytes().replace(("/"+TARGET).encode(),b"/run/rm10-rgb-payload"))
     if opt.source:
         image(opt.source,opt.output,d,unit)
 

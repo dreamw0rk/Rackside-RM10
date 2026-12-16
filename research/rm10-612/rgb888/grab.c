@@ -20,7 +20,12 @@ int main(int argc, char **argv) {
     REQUIRE(argc==2 && (!strcmp(argv[1],"rgb") || !strcmp(argv[1],"yuv")));
     int rgb=!strcmp(argv[1],"rgb");
     const unsigned fourcc=rgb?V4L2_PIX_FMT_RGB24:V4L2_PIX_FMT_UYVY;
-    const unsigned stride=1920U*(rgb?3:2), bytes=stride*1080U;
+#ifdef RM10_WIDE444
+    enum { WIDTH=2304, HEIGHT=1440 };
+#else
+    enum { WIDTH=1920, HEIGHT=1080 };
+#endif
+    const unsigned stride=WIDTH*(rgb?3:2), bytes=stride*HEIGHT;
 #ifdef RM10_MARKERS
     REQUIRE(rgb);
     const int count=368;
@@ -34,12 +39,12 @@ int main(int argc, char **argv) {
     enum v4l2_buf_type type=V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
     struct v4l2_format f={.type=type};
     struct v4l2_pix_format_mplane *p=&f.fmt.pix_mp;
-    p->width=1920; p->height=1080; p->field=V4L2_FIELD_NONE;
+    p->width=WIDTH; p->height=HEIGHT; p->field=V4L2_FIELD_NONE;
     p->pixelformat=fourcc; p->num_planes=1;
     REQUIRE(!ioctl(fd,VIDIOC_S_FMT,&f));
     fprintf(stderr,"CIF %ux%u %.4s stride=%u size=%u\n",p->width,p->height,
             (char*)&p->pixelformat,p->plane_fmt[0].bytesperline,p->plane_fmt[0].sizeimage);
-    REQUIRE(p->width==1920 && p->height==1080 && p->num_planes==1 &&
+    REQUIRE(p->width==WIDTH && p->height==HEIGHT && p->num_planes==1 &&
             p->pixelformat==fourcc && p->plane_fmt[0].bytesperline==stride &&
             p->plane_fmt[0].sizeimage>=bytes);
     struct v4l2_requestbuffers req={.type=type,.memory=V4L2_MEMORY_MMAP,.count=4};

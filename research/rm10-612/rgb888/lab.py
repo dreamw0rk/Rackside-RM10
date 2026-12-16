@@ -167,11 +167,16 @@ def hardware(label):
     )
     data = lt.transfer(TOOL, fields)
     mode = tuple(block[-1] for block in [data[1], *data[3:]])
+    # Full-range HDMI needs a distinct CSC control. Include it in the
+    # checked, reversible profile instead of ignoring a prefix mismatch.
+    wide = 0xA050 in REGS
+    if wide:
+        mode += (data[2][0],)
     event(
         label, prefix=(data[0] + data[1][:3] + data[2]).hex(), profile=bytes(mode).hex()
     )
     require(
-        data[0] + data[1][:3] + data[2] == bytes.fromhex("380110101000"),
+        data[0] + data[1][:3] == bytes.fromhex("3801101010") and (wide or data[2] == b"\0"),
         "clock/CSC do not match",
     )
     return mode
@@ -219,11 +224,15 @@ def relock(cfg, *, grouped=False):
     # Never return register access to the firmware with a half-applied
     # reset or calibration pulse. The final restore closes each group.
     # Preserve the original lab sequencing unless explicitly requested.
+    # The supervised HD path only needs the PLL control. Toggling 900F
+    # as in the lab protocol can trigger HDMI re-detection.
+    down = [] if grouped else [(0x900F, 0xDF)]
+    up = [] if grouped else [(0x900F, 0xFF)]
     try:
-        transfer_pairs([(0x900F, 0xDF), (0xB044, cfg & 0xBF)], close=not grouped)
+        transfer_pairs(down + [(0xB044, cfg & 0xBF)], close=not grouped)
         time.sleep(0.001)
     finally:
-        transfer_pairs([(0x900F, 0xFF), (0xB044, cfg)])
+        transfer_pairs(up + [(0xB044, cfg)])
     time.sleep(0.1)
     if grouped:
         require(clock_state("clock-after") == cfg, "clock control changed")
@@ -253,6 +262,12 @@ def program(revert=False, restart_tx=False, *, grouped=False):
     pairs = list(zip(REGS, ORIGINAL if revert else TARGET))
     if revert:
         transfer_pairs(reversed(pairs))
+    elif restart_tx and grouped and 0xA050 in REGS:
+        # 2304x1440: one uninterrupted I2C transaction. Preserve both the
+        # original TX clock control and the calibrated B81E across the change.
+        transfer_pairs(pairs)
+        time.sleep(0.1)
+        require(clock_state("clock-after") == cfg, "clock control changed")
     elif restart_tx:
         transfer_pairs(pairs[:1])
         require(
@@ -442,10 +457,10 @@ def capture(rgb):
         require(stable, "format changed after chart capture")
 
 
-def load(active):
+def load(active, *, wide=False):
     require(not MOD.exists() and ready(), "module or capture busy")
     LOADED.touch()
-    call("insmod", str(HERE / "rm10_rgb.ko"), "active=" + str(int(active)))
+    call("insmod", str(HERE / "rm10_rgb.ko"), "active=" + str(int(active)), *(["wide=1"] if wide else []))
     require(MOD.exists(), "insmod failed")
     if not active:
         call("rmmod", "rm10_rgb")

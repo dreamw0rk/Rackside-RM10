@@ -96,6 +96,14 @@ int main(void) {
         rgb[@"ready"]=@"rgb444";
         x=fixture(@[active,@{},rgb]);
         assert([x beginRGB] && x.actions.count==3 && [x.actions[1] isEqual:@"start444"]);
+        NSMutableDictionary *wideRGB=rgb.mutableCopy;
+        wideRGB[@"signal"]=wide;
+        x=fixture(@[active,@{},wideRGB]);
+        assert([x beginRGBWide:YES] && [x.actions[1] isEqual:@"start444wide"]);
+        x=fixture(@[active,@{},active]);
+        assert(![x beginRGBWide:YES]); // A normal 1440p signal is not sufficient
+        x=fixture(@[active,@{},rgb]);
+        assert(![x beginRGBWide:YES]);
         x=fixture(@[active,@{},b]);  // Persistent 1080p is not transient RGB.
         assert(![x beginRGB]);
         x=fixture(@[b]);

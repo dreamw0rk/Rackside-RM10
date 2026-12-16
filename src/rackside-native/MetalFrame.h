@@ -39,6 +39,7 @@
     uint32_t number, generation;
     uint64_t arrival;
     unsigned matched;
+    BOOL chroma444;
     id<MTLBuffer> valid;
     TileMask *maskLease;
 }

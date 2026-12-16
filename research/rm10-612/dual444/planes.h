@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0
-// 1080p SDR. One ordinary 4:2:0 image plus three Haar differences per
+// 1080p or 2304x1440 SDR. One ordinary 4:2:0 image plus three Haar differences per
 // component per 2x2 block. Neither input requires a 4:4:4 hardware codec.
 #pragma once
 #include <stdint.h>
 #include <string.h>
 #include <arm_neon.h>
-enum { FW4=1920,FH4=1080,FP4=FW4*FH4, FN4=FP4*3/2,
+#ifdef RM10_WIDE444
+enum { FW4=2304,FH4=1440 };
+#else
+enum { FW4=1920,FH4=1080 };
+#endif
+enum { FP4=FW4*FH4, FN4=FP4*3/2,
        TW4=64,TH4=32,NX4=FW4/TW4,NY4=(FH4+TH4-1)/TH4,NT4=NX4*NY4, NM4=(NT4+7)/8 };
 _Static_assert(FW4%TW4==0 && TW4%32==0 && FH4%2==0 && TH4%2==0,"tile geometry");
 static inline int rows4(int top){return top+TH4>FH4?FH4-top:TH4;}

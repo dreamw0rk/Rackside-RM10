@@ -88,11 +88,14 @@ static void output4(int n,uint64_t p,uint64_t m){
         // Reannounce on IDRs or once per second. An unsent generation must
         // never be used for a tag without its independent detail picture.
         int full=announced!=job.generation || !last_idr || key || m-last_idr>=1000000;
-        if(!full || n+job.ref->bytes<170000){
-            extra=sei4(au+n,sizeof(au)-n,job.generation,job.ref->output,full?(size_t)job.ref->bytes:0,mask);
-            if(extra && full){announced=job.generation;last_idr=m;repeats++;}
-            if(extra)tagged++;
-        }else oversize++;
+        if(full){
+            extra=budget4(au+n,sizeof(au)-n,n,job.generation,job.ref->output,job.ref->bytes,mask);
+            if(extra){announced=job.generation;last_idr=m;repeats++;}
+            else oversize++;
+        }
+        if(!extra && announced==job.generation)
+            extra=budget4(au+n,sizeof(au)-n,n,job.generation,NULL,0,mask);
+        if(extra)tagged++;
     }
     uint64_t e=au_clock();
     packed_us+=job.pack;main_us+=m-p;match_us+=e-m;
@@ -202,9 +205,17 @@ static void process_rgb4(const uint8_t *rgb,uint64_t stamp,MppBuffer input){
     rgb_key4=key;
     pthread_barrier_wait(&start4);
     uint64_t t=au_clock();
-    int snapshot=!disabled && !busy && frames>=8 && t-last_job>=500000;
+    // A tile mismatch is always checked for the current picture. Only
+    // materialize a new full-size residual when the previous mask actually
+    // requested it. Cursor-sized changes need not occupy the encoder twice
+    // per second. Unmatched tiles continue to use their current base UV.
+    static unsigned invalid;
+    uint64_t age=t-last_job;
+    int snapshot=!disabled && !busy && frames>=8 && age>=500000 &&
+        (!cache->bytes || invalid>NT4/50 || (invalid && age>=2000000));
     if(snapshot || cache->bytes){
         job.good=convert4(rgb,NULL,snapshot?next->data:NULL,cache->bytes?cache->data:NULL,job.mask);
+        invalid=NT4-job.good;
         job.pack=au_clock()-t;
     }
     pthread_barrier_wait(&end4);

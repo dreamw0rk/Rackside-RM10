@@ -33,7 +33,7 @@ int main(void) {
              "texture2d<float,access::read> ay [[texture(1)]],texture2d<float,access::read> ac [[texture(2)]],"
              "constant uchar *mask [[buffer(0)]],device uchar2 *result [[buffer(1)]],"
              "uint2 p [[thread_position_in_grid]]) {"
-             "result[p.y*1920+p.x]=uchar2(round(restore444(p,uv,ay,ac,mask)*255.f)); }"];
+             "result[p.y*ay.get_width()+p.x]=uchar2(round(restore444(p,uv,ay,ac,mask)*255.f)); }"];
         NSError *err=nil;
         id<MTLLibrary> lib=[device newLibraryWithSource:source options:nil error:&err];
         if (!lib) NSLog(@"%@",err);

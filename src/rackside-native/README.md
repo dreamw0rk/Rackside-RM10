@@ -6,6 +6,12 @@ Experimental single-window KVM client for the RM10 HDMI application. Four HDMI m
 
 The main decoder requests hardware VideoToolbox, passes NV12 via CoreVideo textures to Metal and keeps only the latest pending picture. The common four-byte Annex B slice layout is repacked in place after fragment assembly. Three-byte prefixes and discontinuous slices have a separate conversion path. Native 0.2 compares decoded blocks on the GPU and reconstructs chroma while rendering. Both VideoToolbox surfaces remain GPU inputs. The default shader uses a vertex-only prepass with no rasterization. A compute pipeline and the CPU reference are fallbacks. See the shared [Adaptive 4:2:2 adapter](../../research/rm10-612/dual422/enhanced/RM10Color.h). A delayed residual is only applied to matching 64 × 32 blocks of consecutive frames. Generation mismatch, missing detail or a malformed grid leaves the base picture available.
 
+## Prizma 0.13
+
+**⌘I → Режим цвета** offers separate **4:4:4 · 1080p RGB** and **4:4:4 · 1440p RGB** entries. The latter uses 2304 × 1440 and requires the experimental RM10 RGB Wide service. An installed RC2.5 supports only the 1080p RGB option. Keep Auto or Adaptive 4:2:2 for everyday use. Neither RGB option persists an EDID or enables a service at boot.
+
+The wide mode reuses the paired host, v3 generation and 203-byte mask. The RGB grid has 36 × 45 blocks at 2304 × 1440. Auto can distinguish this from v2 Adaptive 4:2:2 at identical dimensions. Metal reconstructs matching tiles and uses base chroma on the rest. The percentage of frames with any detail is not a measure of tile coverage. Both HEVC tracks are lossy. See [live measurements and limitations](../../research/rm10-612/rc2/RGB-RESULTS.md).
+
 ## Prizma 0.12
 
 Prizma is an independent macOS client. The host application remains RM10 HDMI. The old directory name in this checkout is kept for the benchmark scripts. On first use, Prizma imports only the connection and video preferences of local.rackside.Native. New settings stay under local.mindw0rk.Prizma. If the new per-host profile is absent, the app reads the original local certificate and key in place. Keep that Application Support directory. A network filter may need a new rule for the new executable.

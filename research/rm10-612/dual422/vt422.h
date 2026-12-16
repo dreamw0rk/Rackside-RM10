@@ -16,9 +16,19 @@ typedef struct {
     VTDecompressionSessionRef session;
     CMVideoFormatDescriptionRef format;
     CVPixelBufferRef pic;
+#ifdef RM10_DYNAMIC_444
+    int width, height;
+#endif
     uint8_t scratch[2*P+64];
 } Decoder;
-#ifdef RM10_METAL_ADAPTER
+#ifdef RM10_DYNAMIC_444
+static inline int expected_width(Decoder *d) { return d->width; }
+#else
+static inline int expected_width(Decoder *d) { (void)d;return W; }
+#endif
+#ifdef RM10_DYNAMIC_444
+static inline int expected_height(Decoder *d) { return d->height; }
+#elif defined(RM10_METAL_ADAPTER)
 static inline int expected_height(Decoder *d) { (void)d;return AH; }
 #else
 static Decoder primary;
@@ -58,7 +68,7 @@ static int vt_setup(Decoder *d,const uint8_t **ps,size_t *sizes) {
     if (!ps[0] || !ps[1] || !ps[2] ||
         CMVideoFormatDescriptionCreateFromHEVCParameterSets(NULL,3,ps,sizes,4,NULL,&d->format)) return 1;
     CMVideoDimensions dims=CMVideoFormatDescriptionGetDimensions(d->format);
-    if (dims.width!=W || dims.height!=expected_height(d)) return 2;
+    if (dims.width!=expected_width(d) || dims.height!=expected_height(d)) return 2;
     VTDecompressionOutputCallbackRecord callback={vt_output,d};
     CFMutableDictionaryRef opts=CFDictionaryCreateMutable(NULL,1,&kCFTypeDictionaryKeyCallBacks,
                                                           &kCFTypeDictionaryValueCallBacks);
@@ -119,10 +129,10 @@ static int decode(Decoder *d,const uint8_t *au,int n) {
     if (block) CFRelease(block);
     if (err || !d->pic) return 9;
     CVPixelBufferRef pic=d->pic;
-    if (CVPixelBufferGetWidth(pic)!=W || CVPixelBufferGetHeight(pic)!=(size_t)expected_height(d) ||
+    if (CVPixelBufferGetWidth(pic)!=(size_t)expected_width(d) || CVPixelBufferGetHeight(pic)!=(size_t)expected_height(d) ||
         CVPixelBufferGetPixelFormatType(pic)!=kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
-        CVPixelBufferGetPlaneCount(pic)!=2 || CVPixelBufferGetBytesPerRowOfPlane(pic,0)<W ||
-        CVPixelBufferGetBytesPerRowOfPlane(pic,1)<W) return 10;
+        CVPixelBufferGetPlaneCount(pic)!=2 || CVPixelBufferGetBytesPerRowOfPlane(pic,0)<(size_t)expected_width(d) ||
+        CVPixelBufferGetBytesPerRowOfPlane(pic,1)<(size_t)expected_width(d)) return 10;
     return 0;
 }
 #define ADDR(a,b) ((uint8_t *)CVPixelBufferGetBaseAddressOfPlane((a),(b)))

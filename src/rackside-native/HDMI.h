@@ -11,6 +11,7 @@ typedef BOOL (^RNConfirmHDMI)(NSString *from,NSString *to,BOOL color);
 - (instancetype)initWithHost:(NSString *)host;
 - (NSDictionary *)status;
 - (BOOL)beginRGB;
+- (BOOL)beginRGBWide:(BOOL)wide;
 - (BOOL)waitForDVBM;
 - (BOOL)prepare:(NSString *)target color:(BOOL)color confirm:(RNConfirmHDMI)confirm;
 @end

@@ -11,6 +11,11 @@ for t in markers planes desktop;do
         "$lab/test-$t.c" -o "test-$t"
     "./test-$t"
 done
+for t in markers planes;do
+    clang -O2 -Wall -Wextra -Werror -DRM10_WIDE444 -I"$base" -fsanitize=address,undefined \
+        "$lab/test-$t.c" -o "wide-$t"
+    "./wide-$t"
+done
 clang -O2 -Wall -Wextra -Werror -fsanitize=thread "$lab/test-queue.c" -o test-queue
 ./test-queue
 for t in check check_sei test-grid;do
