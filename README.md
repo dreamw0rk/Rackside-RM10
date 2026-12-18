@@ -13,6 +13,15 @@ New software for the GL.iNet Comet Pro (GL-RM10) that keeps it private, simple a
 > mode. Try it if you are comfortable replacing a device's firmware: going back to the original is
 > always possible.
 
+## Prizma and RM10 streaming in this fork
+
+This branch adds the [Moonlight host for RM10](src/moonlight/README.md) and two Prizma clients. Start with the client guide for your platform.
+
+- [Prizma 0.23 for macOS](src/rackside-native/README.md) supports display and network profiles, local cursor rendering, keyboard shortcuts and MetalFX scaling.
+- [Prizma 0.4 for iPhone and iPad](src/prizma-ios/README.md) supports direct taps, trackpad controls, pinch zoom, an on-screen keyboard and external displays.
+
+MetalFX scales the decoded video locally up to 3840 × 2160, preserving the HDMI aspect ratio. The [Linux 6.12 experiments](research/rm10-612/VEPU511-SCHEDULING.md) cover DVBM startup and encoder scheduling. Experimental kernel patches and research utilities are separate from the standard installation instructions below.
+
 ## What is this?
 
 The Comet Pro is a **KVM over IP**: a small box that plugs into a computer like a monitor and a keyboard
