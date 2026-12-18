@@ -14,7 +14,28 @@
 #include <sys/mman.h>
 #include <linux/videodev2.h>
 #define CHECK4(x) do{if(!(x)){fprintf(stderr,"check %d errno=%d\n",__LINE__,errno);exit(2);}}while(0)
+#if defined(CHROMA_NPU) && defined(RM10_ASYNC444)
+#error "Choose a single RGB detail implementation"
+#endif
+#ifdef CHROMA_NPU
+#include "chroma/client.h"
+#endif
+#if defined(CHROMA_NPU) || defined(RM10_ASYNC444)
+#define ASYNC444
+#include "chroma/async.h"
+#ifdef RM10_ASYNC444
+#include "chroma/solid.h"
+#endif
+#endif
 typedef struct {
+#ifdef RM10_ASYNC444
+    Solid15 patterns;
+    int compact, mapped;
+#endif
+#ifdef ASYNC444
+    const uint8_t *pinned;
+    int slot,fd,use_npu;
+#endif
     uint8_t data[FN4], output[FP4*2];
     int bytes;
 } Detail4;
@@ -22,12 +43,63 @@ static Detail4 a,b,*cache=&a,*next=&b;
 static uint8_t raw[3*FP4], au[2*FP4+SEI_LIMIT];
 static Encoder *main_enc,*detail_enc;
 #include "rgb-input.h"
+#ifdef RM10_OVERLAP444
+#if !defined(RM10_ASYNC444) || defined(CHROMA_BENCH)
+#error "Overlap requires the inline async RGB sender"
+#endif
+#include "visibility4.h"
+static Visibility4 visible4;
+#endif
+#ifdef RM10_TIMING444
+#include "timing4.h"
+#endif
 static int busy,disabled,session_mode;
 static atomic_int done;
 static pthread_t thread;
 static void *compress4(void *arg){
     Detail4 *job=arg;
-    job->bytes=ve_frame(detail_enc,job->data,FN4,job->output,sizeof(job->output),1);
+    uint8_t *dst=job->data;
+#ifdef ASYNC444
+    if(job->pinned){
+#ifdef RM10_OVERLAP444
+        wait_visible4(&visible4,job->slot);
+#endif
+#ifdef CHROMA_NPU
+        uint64_t t=us14();
+        if(job->use_npu){
+            CHECK4(submit14(job->fd));
+            arrange14(job->data,NULL,NULL,0,FH4);
+        }else stripe4(job->pinned,NULL,job->data,NULL,NULL,0,FH4);
+        fprintf(stderr,"async14 %d %llu %u %u %u\n",job->use_npu,(unsigned long long)(us14()-t),
+            job->use_npu?np14.meta.rga:0,job->use_npu?np14.meta.run:0,job->use_npu?np14.meta.export_us:0);
+#else
+#ifdef CHROMA_BENCH
+        uint64_t t=au_clock();
+#endif
+        if(job->mapped){
+            CHECK4(mpp_buffer_get_size(detail_enc->buffer)>=FN4);
+            dst=mpp_buffer_get_ptr(detail_enc->buffer);
+            CHECK4(dst && !mpp_buffer_sync_begin(detail_enc->buffer));
+        }
+        if(job->compact){
+            // Build the index before this band leaves the cache.
+            memset(job->patterns.pattern,0,sizeof(job->patterns.pattern));
+            job->patterns.solid=0;
+            for(int y=0;y<FH4;y+=16){
+                int end=y+16>FH4?FH4:y+16;
+                stripe4(job->pinned,NULL,dst,NULL,NULL,y,end);
+                index15(&job->patterns,job->pinned,y,end);
+            }
+        }else stripe4(job->pinned,NULL,dst,NULL,NULL,0,FH4);
+        if(job->mapped)CHECK4(!mpp_buffer_sync_end(detail_enc->buffer));
+#ifdef CHROMA_BENCH
+        fprintf(stderr,"async14 0 %llu 0 0 0\n",(unsigned long long)(au_clock()-t));
+        if(job->compact)fprintf(stderr,"solid15 %u %u\n",job->patterns.solid,FH4*NX4);
+#endif
+#endif
+    }
+#endif
+    job->bytes=ve_frame(detail_enc,dst,FN4,job->output,sizeof(job->output),1);
     atomic_store_explicit(&done,1,memory_order_release);
     return NULL;
 }
@@ -76,6 +148,9 @@ static MppBuffer slots4[2];
 static unsigned announced;
 static uint64_t encode_begin4,encode_end4;
 static int rgb_key4,rgb_size4;
+#ifdef CHROMA_BENCH
+#include "chroma/bench.h"
+#endif
 static void output4(int n,uint64_t p,uint64_t m){
     uint64_t stamp=job.stamp;
     int native=job.native,export_test=job.export_test;
@@ -105,7 +180,11 @@ static void output4(int n,uint64_t p,uint64_t m){
         CHECK4(fwrite(hdr,sizeof(hdr),1,stdout)==1 && fwrite(au,n+extra,1,stdout)==1);
     }
     bytes+=n+extra;side_bytes+=extra;
+#ifdef CHROMA_BENCH
+    if(session_mode && job.index%20==0)alarm(7);
+#else
     if(session_mode && job.index%60==0)alarm(7);
+#endif
     if(job.index%(session_mode?600:30)==0)fprintf(stderr,"i=%u good=%u pack=%llu enc=%llu match=%llu age=%llu bytes=%d extra=%zu\n",
         job.index,good,(unsigned long long)(job.pack),(unsigned long long)(m-p),(unsigned long long)(e-m),
         (unsigned long long)(e-stamp),n,extra);
@@ -196,6 +275,9 @@ static void process_rgb4(const uint8_t *rgb,uint64_t stamp,MppBuffer input){
     if(!au_recent(&st) || st.st_ino!=session4)return;
     au_begin(&link4,st.st_ino,&key,stamp,FW4,FH4);
     if(link4.fd<0)return;
+#ifdef CHROMA_BENCH
+    begin14(stamp);
+#endif
     if(finish4()){
         gen=(gen+1)&0x3fffffffu;
         if(!gen)gen=1;
@@ -203,6 +285,14 @@ static void process_rgb4(const uint8_t *rgb,uint64_t stamp,MppBuffer input){
     }
     job=(Job4){.stamp=stamp,.index=frames,.native=1,.buffer=input,.ref=cache,.generation=gen};
     rgb_key4=key;
+#ifdef RM10_ASYNC444
+#ifdef CHROMA_BENCH
+    inline15=mode14==INLINE15;
+#else
+    inline15=session_mode;
+#endif
+    if(!inline15)
+#endif
     pthread_barrier_wait(&start4);
     uint64_t t=au_clock();
     // A tile mismatch is always checked for the current picture. Only
@@ -210,22 +300,113 @@ static void process_rgb4(const uint8_t *rgb,uint64_t stamp,MppBuffer input){
     // requested it. Cursor-sized changes need not occupy the encoder twice
     // per second. Unmatched tiles continue to use their current base UV.
     static unsigned invalid;
+#ifdef CHROMA_NPU
+    const int background=mode14==ASYNC_CPU14 || mode14==ASYNC_NPU14;
+#elif defined(RM10_ASYNC444)
+    const int background=session_mode;
+#endif
     uint64_t age=t-last_job;
     int snapshot=!disabled && !busy && frames>=8 && age>=500000 &&
         (!cache->bytes || invalid>NT4/50 || (invalid && age>=2000000));
+#ifdef CHROMA_BENCH
+    if(mode14==BASE14 || mode14==SHADOW14){
+        snapshot=mode14==SHADOW14 && !busy && age>=500000;
+        invalid=0;
+        // Keep good=0 and the mask empty even after a shadow completion.
+    }else
+#endif
+#ifdef ASYNC444
+    if(background){
+#ifdef RM10_ASYNC444
+        if(inline15){
+            // The consumer is the sole MPP owner. Never wake a fifth
+            // foreground thread just to send the completed frame.
+            if(cache->bytes){
+                CHECK4(cache->pinned);
+                compare_rgb14=1;
+                pool4.rgb=rgb;pool4.ref=cache->pinned;
+                memset(pool4.dirty,0,sizeof(pool4.dirty));
+                pthread_barrier_wait(&pool4.start);
+            }
+            encode_begin4=au_clock();
+            rgb_size4=rgb_encode4(input,key);
+            encode_end4=au_clock();
+            if(cache->bytes){
+                pthread_barrier_wait(&pool4.finish);
+                compare_rgb14=0;
+                for(int i=0;i<NT4;i++)if(!pool4.dirty[i]){
+                    grid_set(job.mask,i,1);
+                    job.good++;
+                }
+                for(int n=1;n<WORKERS4;n++)
+                    if(finished15[n]-t>job.pack)job.pack=finished15[n]-t;
+            }
+            invalid=NT4-job.good;
+        }else
+#endif
+        if(cache->bytes){
+            CHECK4(cache->pinned);
+            compare_rgb14=1;
+            job.good=convert4(rgb,NULL,NULL,cache->pinned,job.mask);
+            compare_rgb14=0;
+            invalid=NT4-job.good;
+            job.pack=au_clock()-t;
+        }else invalid=NT4;
+    }else
+#endif
     if(snapshot || cache->bytes){
+#ifdef CHROMA_NPU
+        if(mode14==NPU14){
+            CHECK4(submit14(mpp_buffer_get_fd(input)));
+            rgb=(const uint8_t*)np14.ptr;
+        }
+#endif
         job.good=convert4(rgb,NULL,snapshot?next->data:NULL,cache->bytes?cache->data:NULL,job.mask);
         invalid=NT4-job.good;
         job.pack=au_clock()-t;
     }
+#ifdef CHROMA_BENCH
+    uint64_t pack_end=au_clock();
+#ifdef RM10_ASYNC444
+    if(inline15)pack_end=t+job.pack;
+#endif
+    unsigned prior=requested;
+#endif
+#ifdef RM10_ASYNC444
+    if(!inline15)
+#endif
     pthread_barrier_wait(&end4);
     output4(rgb_size4,encode_begin4,encode_end4);
+#ifdef RM10_TIMING444
+    if(frames>=60){
+        sample_time4(&submit_time4,encode_begin4-stamp);
+        sample_time4(&encode_time4,encode_end4-encode_begin4);
+        sample_time4(&tail_time4,au_clock()-encode_end4);
+    }
+#endif
     job.buffer=NULL;
     if(snapshot && job.good<NT4){
+#ifdef ASYNC444
+        next->pinned=background?rgb:NULL;
+        next->slot=current14;
+#ifdef CHROMA_NPU
+        next->use_npu=mode14==ASYNC_NPU14;
+        next->fd=mpp_buffer_get_fd(input);
+#elif defined(CHROMA_BENCH)
+        next->compact=mode14==SOLID15;
+        next->mapped=mode14>=MAPPED15;
+#else
+        next->compact=0;
+        next->mapped=1;
+#endif
+#endif
         last_job=au_clock();
         if(!launch4())disabled=1;
         else requested++;
     }
+#ifdef CHROMA_BENCH
+    end14(pack_end,requested!=prior);
+#endif
     frames++;
 }
 #include "capture.h"
@@ -249,7 +430,7 @@ int main(int argc,char **argv){
     }
     if(moon){
         struct stat st;
-        CHECK4(au_recent(&st) && au_demand());
+        CHECK4(!lease4(&st,NULL));
         session4=st.st_ino;
     }
     int primary=30000,secondary=20000;
@@ -270,6 +451,9 @@ int main(int argc,char **argv){
     if(!plain)detail_enc=ve_create(FW4,FH4,265,secondary,1);
     disabled=!detail_enc;
     CHECK4(main_enc && (plain || detail_enc));
+#ifdef CHROMA_BENCH
+    CHECK4(session_mode && FW4==2304 && FH4==1440);
+#endif
     if(fixture){rgb_fixture4();ve_free(main_enc);return 0;}
     if(!direct4 || !plain)init4();
     pipe_init4();
@@ -287,6 +471,12 @@ int main(int argc,char **argv){
         }
     }else success=camera4(moon,desktop);
     pipe_stop4();
+#ifdef CHROMA_BENCH
+    dump14();
+#ifdef CHROMA_NPU
+    close14();
+#endif
+#endif
     double elapsed=(au_clock()-start)/1e6;
     if(!direct4 || !plain)stop4();
     if(busy)CHECK4(!pthread_join(thread,NULL));

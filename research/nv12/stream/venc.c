@@ -134,7 +134,8 @@ Encoder *ve_create_parts(int w, int h, int codec, int kbps, int gop, int rows) {
 #endif
     v->w=w; v->h=h;
     MppCodingType type = codec==264 ? MPP_VIDEO_CodingAVC : MPP_VIDEO_CodingHEVC;
-    int rate = kbps*1000, fps = (w<=2560 && h<=1440 && codec==265) || h<=1080 ? 60 : 30;
+    int rate = kbps*1000, fps = w==3440 && h==1440 && codec==265 ? 40 :
+        (w<=2560 && h<=1440 && codec==265) || h<=1080 ? 60 : 30;
     MppPollType timeout = (MppPollType)2000;
     MppEncHeaderMode header = MPP_ENC_HEADER_MODE_EACH_IDR;
     TRY(mpp_check_support_format(MPP_CTX_ENC,type));
@@ -159,7 +160,7 @@ Encoder *ve_create_parts(int w, int h, int codec, int kbps, int gop, int rows) {
     SET("rc:gop", gop);
     SET("codec:type", type);
 #if defined(VE_ADAPTIVE)
-    if (codec==265 && w==2304 && h==1440 && rows==23) {
+    if (codec==265 && rows==23) {
         SET("h265:cb_qp_offset", -(int)ve_text_boost);
         SET("h265:cr_qp_offset", -(int)ve_text_boost);
     }

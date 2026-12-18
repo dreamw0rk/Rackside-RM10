@@ -1,0 +1,60 @@
+--- a/drivers/video/rockchip/dvbm/rm10-gate.inc
++++ b/drivers/video/rockchip/dvbm/rm10-gate.inc
+@@ -419,0 +420,4 @@
++	/* One 60 Hz period plus margin. Leave time for a new SOF if the
++	 * connected producer stopped advancing. Proof modes keep 41 ms. */
++	if (live && !retried && timeout_us > 20500)
++		timeout_us = 20500;
+@@ -437 +441 @@
+-	if (live && !ret &&
++	if (live && (ret ||
+@@ -439 +443 @@
+-			    (u8)(value >> 16), (u8)(ids.isp >> 16), index)) {
++			    (u8)(value >> 16), (u8)(ids.isp >> 16), index))) {
+@@ -441 +445 @@
+-		pr_info_ratelimited("rm10: rearm seq=%u/%u id=%u slot=%u keep=%d retry=%d\n",
++		pr_info_ratelimited("rm10: rearm seq=%u/%u id=%u slot=%u keep=%d retry=%d poll=%d\n",
+@@ -443,2 +447,2 @@
+-				     index, attached, retried);
+-		if (!retried) {
++				     index, attached, retried, ret);
++		if (!retried && ktime_get_ns() < deadline) {
+@@ -450 +454 @@
+-		ret = -ESTALE;
++		ret = ret ?: -ESTALE;
+--- a/drivers/video/rockchip/mpp/mpp_rkvenc2.c
++++ b/drivers/video/rockchip/mpp/mpp_rkvenc2.c
+@@ -2811,0 +2812,20 @@
++/* A refused DVBM job never produces a slice IRQ. The MPP terminal
++ * wake-up signals DONE even on timeout. A wait on the FIFO alone would
++ * return to sleep forever. VEPU511 userspace polls until LAST, including
++ * on ioctl errors, so use the same zero-length terminator as the IRQ
++ * fixup. Do not return stale hardware registers as an encoded picture. */
++static bool rm10_next_slice(struct rkvenc_task *enc,
++			    union rkvenc2_slice_len_info *info)
++{
++	struct mpp_task *task = &enc->mpp_task;
++
++	if (kfifo_out(&enc->slice_info, info, 1))
++		return true;
++	if (!enc->rm10_token || !test_bit(TASK_STATE_DONE, &task->state) ||
++	    !test_bit(TASK_STATE_TIMEOUT, &task->state))
++		return false;
++	info->val = 0;
++	info->last = 1;
++	return true;
++}
++
+@@ -2845,0 +2866,4 @@
++		if (enc_task->rm10_token && test_bit(TASK_STATE_TIMEOUT, &task->state)) {
++			rkvenc2_task_pop_pending(task);
++			return -ETIMEDOUT;
++		}
+@@ -2853,2 +2877 @@
+-			ret = wait_event_interruptible(task->wait, kfifo_out(&enc_task->slice_info,
+-									     &slice_info, 1));
++			ret = wait_event_interruptible(task->wait, rm10_next_slice(enc_task, &slice_info));
+@@ -2881,2 +2904 @@
+-		ret = wait_event_interruptible(task->wait, kfifo_out(&enc_task->slice_info,
+-								     &slice_info, 1));
++		ret = wait_event_interruptible(task->wait, rm10_next_slice(enc_task, &slice_info));

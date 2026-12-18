@@ -3,8 +3,14 @@
 set -eu
 lab=$(cd "$(dirname "$0")" && pwd)
 : "${ZIG:=zig}"
+size=${RM10_SIZE:-2304x1440}
+case "$size" in
+    1920x1080|1920x1200|2304x1440|2560x1440|3440x1440) ;;
+    *) echo "Unsupported ISP size" >&2; exit 2 ;;
+esac
+geometry="-DRM10_WIDTH=${size%x*} -DRM10_HEIGHT=${size#*x}"
 if [ "${RM10_PROBE:-}" = isp-source ]; then
-    exec "$ZIG" cc -target aarch64-linux-gnu.2.31 -O2 -Wall -Wextra -Werror \
+    exec "$ZIG" cc -target aarch64-linux-gnu.2.31 $geometry -O2 -Wall -Wextra -Werror \
         "$lab/isp-source.c" -o "${1:-isp-source}"
 fi
 : "${MPP_SRC:?set MPP_SRC to the matching Rockchip MPP source}"
@@ -22,7 +28,8 @@ case "${RM10_HEVC_TEXT:-0}:$name" in
 esac
 case "${RM10_HEVC_ADAPTIVE:-0}:$name" in
     0:*) adaptive_flag= ;;
-    1:picture-probe) adaptive_flag=-DVE_ADAPTIVE=1 ;;
+    1:picture-probe) adaptive_flag=-DVE_ADAPTIVE=1
+        if [ "${RM10_BLOCK422:-0}" = 1 ]; then geometry="$geometry -DVE_BLOCK422=1"; fi ;;
     *) echo "RM10_HEVC_ADAPTIVE=1 requires picture-probe" >&2; exit 2 ;;
 esac
 case "${RM10_HEVC_REUSE:-0}:$adaptive_flag" in
@@ -35,6 +42,6 @@ case "${RM10_HEVC_SCHEDULE:-0}:$reuse_flag" in
     1:-DVE_REUSE422=1) schedule_flag=-DVE_ISP_SCHEDULE=1 ;;
     *) echo "RM10_HEVC_SCHEDULE=1 needs the adaptive reuse build" >&2; exit 2 ;;
 esac
-"$ZIG" cc -target aarch64-linux-gnu.2.31 -O3 -Wall -Wextra -Werror \
+"$ZIG" cc -target aarch64-linux-gnu.2.31 $geometry -O3 -Wall -Wextra -Werror \
     $text_flag $adaptive_flag $reuse_flag $schedule_flag -I"$MPP_SRC/inc" "$lab/$name.c" -L"$RM10_LIB" -lrockchip_mpp -lpthread \
     -o "${1:-$name}"

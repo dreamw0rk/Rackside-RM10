@@ -106,6 +106,9 @@ text = once(
     """    if (!s) return NULL;
     s->au.fd=s->trace_au=-1;""",
 )
+# Only the Moonlight variant may accept ultrawide. It never enters the
+# browser tile path, including when its authenticated lease expires.
+text = once(text, "w>2560 || h>1440", "(w>2560 && !(w==3440 && h==1440)) || h>1440")
 text = once(text, "s->video=ve_create(", "s->video=ve_create_parts(")
 text = once(
     text, "265,20000,0", "265,s->moon_kbps ? s->moon_kbps : 20000,0,s->moon_rows"
@@ -126,7 +129,7 @@ src.write_text(
     // loss of demand, a killed source, or a stalled session.
     struct stat st;
     int active = 0;
-    if (((w==1920 && (h==1080 || h==1200)) || ((w==2560 || w==2304) && h==1440)) && stride==w &&
+    if (((w==1920 && (h==1080 || h==1200)) || ((w==2560 || w==2304 || w==3440) && h==1440)) && stride==w &&
         au_recent(&st)) active=1;
     if (active && (!s->moon || s->moon_inode!=st.st_ino)) {
         // The source atomically replaces the lease for every new session.
@@ -197,6 +200,7 @@ src.write_text(
         if (s->moon_early && !early && *key) post_prefix(&now,NULL,0);
         return bytes>0 ? bytes+1 : -1;
     }
+    if (w==3440) return -1;
     if (s->moon) {
         au_close(&s->au);
         if(s->trace_au>=0) close(s->trace_au);

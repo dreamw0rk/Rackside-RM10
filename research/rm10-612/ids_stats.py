@@ -5,6 +5,16 @@ import sys
 
 from isp_stats import require
 
+HEIGHT = 1440
+
+def poison():
+    return 448 if HEIGHT in (1080, 1200) else 768
+
+
+def phases():
+    return (64, poison()-160, poison()-128)
+
+
 
 class BoundarySample(ValueError):
     """A possible frame boundary lacked independent confirmation."""
@@ -26,13 +36,13 @@ def verified_end(rows, fid, source):
         return False
     tag = 0xc0000000 | source << 24 | fid << 16
     def tail(value):
-        return 1400 <= value <= 1440 or value == 0x7fff
+        return HEIGHT - 40 <= value <= HEIGHT or value == 0x7fff
 
     for j in range(3, 11, 2):
         if not all((r[j] & 0xffff0000) == tag for r in rows):
             continue
         last = prev[j] & 0xffff
-        if not 1400 <= last <= 1440 or abs(last - (prev[1] & 0x3fff)) > 8:
+        if not HEIGHT - 40 <= last <= HEIGHT or abs(last - (prev[1] & 0x3fff)) > 8:
             continue
         if not (last <= (edge[j] & 0xffff) and tail(edge[j] & 0xffff)
                 and nxt[j] & 0xffff == 0x7fff):
@@ -40,9 +50,9 @@ def verified_end(rows, fid, source):
         if not tail(edge[j+1] & 0xffff) or nxt[j+1] & 0xffff != 0x7fff:
             continue
         # Require independent producer/consumer progress before the sentinel.
-        if not 1280 <= ((prev[j+1] >> 16) & 0x3fff) <= (prev[j+1] & 0x3fff) <= 1440:
+        if not HEIGHT - 160 <= ((prev[j+1] >> 16) & 0x3fff) <= (prev[j+1] & 0x3fff) <= HEIGHT:
             continue
-        if (edge[j+1] & 0xffff) <= 1440 and ((edge[j+1] >> 16) & 0x3fff) > (edge[j+1] & 0x3fff):
+        if (edge[j+1] & 0xffff) <= HEIGHT and ((edge[j+1] >> 16) & 0x3fff) > (edge[j+1] & 0x3fff):
             continue
         return True
     return False
@@ -53,7 +63,7 @@ def undersampled(report):
     trials = [r for r in report["trials"] if r["variant"] == 27]
     return (report["complete"] and not report["qualified"] and len(trials) == 3
             and all(r["same"] and not r["vpu_overrun_samples"]
-                    and r["selected_vpu_max"] >= 1280 and r["vpu_transitions"] >= 24
+                    and r["selected_vpu_max"] >= HEIGHT - 160 and r["vpu_transitions"] >= 24
                     for r in trials) and any(r["vpu_transitions"] < 30 for r in trials))
 
 
@@ -63,7 +73,7 @@ def fields(record, key, width):
 
 
 def score(variant, target, trace):
-    require(4 <= variant <= 68 and target in (64, 608, 640), "invalid mode")
+    require(4 <= variant <= 68 and target in phases(), "invalid mode")
     require(len(trace) >= 9, "short trace")
     hold = fields(trace[0], "hold", 10)
     armed, isp, slot, ctrl, want, actual, cfg, wm, end_id, end_cfg, end_wm = fields(trace[1], "ids", 11)
@@ -79,13 +89,13 @@ def score(variant, target, trace):
     require(samples[0][1] == first and samples[-1][1] == last
             and max(r[1] & 16383 for r in samples) == peak, "inconsistent counters")
     bad = [i for i, r in enumerate(samples)
-           if (r[1] & 16383) > 1440 and (r[1] & 65535) != 65535]
+           if (r[1] & 16383) > HEIGHT and (r[1] & 65535) != 65535]
     boundary = False
     if bad:
         i = bad[0]
         if len(bad) == 1 and 0 < i < len(samples)-1:
             prev, word, nxt = (row[1] for row in samples[i-1:i+2])
-            if (word & 65535 == 0x7fff and 1400 <= prev & 16383 <= 1440
+            if (word & 65535 == 0x7fff and HEIGHT - 40 <= prev & 16383 <= HEIGHT
                     and prev >> 16 == word >> 16 and nxt & 65535 == 0x8000
                     and ((nxt >> 16) - (word >> 16)) % 256 == 1):
                 if variant != 27 or not verified_end(samples[i-1:i+2], (isp >> 16) & 255, (slot >> 24) & 1):
@@ -112,7 +122,7 @@ def score(variant, target, trace):
     require(all(((word >> 16) & 255) == fid for word in [first, before, after]),
             "unexpected frame rollover")
     lo, hi = before & 16383, after & 16383
-    require(target <= lo <= hi < (256 if target == 64 else 768), "missed repair deadline")
+    require(target <= lo <= hi < (256 if target == 64 else poison()), "missed repair deadline")
     require(hold[1:] in [[r[2], *r[3:11:2], *r[4:11:2]] for r in samples if r[1] == before],
             "missing marker sample")
     require(target != 64 or equal, "early control failed")
@@ -126,7 +136,7 @@ def score(variant, target, trace):
                              y_min=min(y), y_max=max(y))
     # A consumer can still be finishing when the next frame begins.
     # Only count samples tagged by the selected producer's frame and source.
-    # End markers exceed 1440 and never count as active lines or progress.
+    # End markers exceed HEIGHT and never count as active lines or progress.
     active = []
     maximum = [0, 0, 0, 0]
     for row in samples:
@@ -134,11 +144,11 @@ def score(variant, target, trace):
             value = (row[4+2*k] >> 16) & 16383
             if value == 16383 and row[4+2*k] & (1 << 30):
                 continue
-            require(value <= 1440, "invalid consumer line")
+            require(value <= HEIGHT, "invalid consumer line")
             maximum[k] = max(maximum[k], value)
     for row in samples:
         elapsed, pos, c = row[:3]
-        if (pos >> 16) & 255 != fid or not pos & (1 << 27) or (pos & 16383) > 1440:
+        if (pos >> 16) & 255 != fid or not pos & (1 << 27) or (pos & 16383) > HEIGHT:
             continue
         for k in range(4):
             b, src = row[3+2*k:5+2*k]
@@ -176,7 +186,7 @@ def parse(path):
     i = 1
     while i < len(records):
         mode = None
-        for target in (64, 608, 640):
+        for target in phases():
             require(i < len(records), "truncated test")
             v, phase = fields(records[i], "test", 2)
             require(phase == target and mode in (None, v), "incomplete triplet")
@@ -205,7 +215,7 @@ def audit(paths):
     live = [r for r in rows if r["variant"] == 27]
     complete = negative and len(live) == 3
     qualified = complete and all(
-        r["same"] and r["vpu_transitions"] >= 30 and r["selected_vpu_max"] >= 1280
+        r["same"] and r["vpu_transitions"] >= 30 and r["selected_vpu_max"] >= HEIGHT - 160
         and not r["vpu_overrun_samples"] for r in live)
     return dict(variants=len(modes), complete=complete, qualified=qualified,
                 negative_control=negative, controls=len(modes),

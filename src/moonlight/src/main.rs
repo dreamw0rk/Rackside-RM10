@@ -1,5 +1,6 @@
 //! Single-viewer bridge. Only authenticated encrypted HEVC sessions acquire video.
 mod direct;
+mod hdmi_audio;
 mod input;
 use crossbeam_channel::{Receiver, Sender};
 use mooncrater::protocol::{
@@ -24,7 +25,7 @@ use std::{
 };
 
 // Local header mode index, shared with source.py.
-const SIZES: [(u32, u32); 4] = [(1920, 1080), (2560, 1440), (2304, 1440), (1920, 1200)];
+const SIZES: [(u32, u32); 5] = [(1920, 1080), (2560, 1440), (2304, 1440), (1920, 1200), (3440, 1440)];
 fn now_us() -> u64 {
     let mut ts = libc::timespec {
         tv_sec: 0,
@@ -84,7 +85,11 @@ fn forward(
         let us = u64::from_le_bytes(h[4..12].try_into().unwrap());
         let key = h[12] & 1 != 0;
         let partial = h[12] & 0x80 != 0;
-        if h[12] & 0x78 != 0 || (partial && key) {
+        let geometry = (h[12] & 15) >> 1;
+        if geometry as usize >= SIZES.len() {
+            return Err(io::Error::other("invalid source geometry"));
+        }
+        if h[12] & 0x70 != 0 || (partial && key) {
             return Err(io::Error::other("unexpected HEVC prefix"));
         }
         let (complete, tail) = if partial {
@@ -109,10 +114,6 @@ fn forward(
             requested = true;
         }
         if !wait_key {
-            let geometry = (h[12] & 7) >> 1;
-            if geometry as usize >= SIZES.len() {
-                return Err(io::Error::other("invalid source geometry"));
-            }
             mode.store(geometry, Ordering::Relaxed);
             let frame = EncodedFrame {
                 data,
@@ -185,6 +186,7 @@ fn negotiated_rate() {
 fn spawn_media(
     server: &ProtocolServer,
     channels: usize,
+    audio_requested: bool,
     requested_mode: u8,
     kbps: usize,
 ) -> io::Result<Media> {
@@ -228,10 +230,11 @@ fn spawn_media(
     // Keep the audio stream alive even on BIOS screens with no audio source.
     let (st, tx) = (stop.clone(), server.audio_frame_sender());
     let audio = thread::spawn(move || {
+        let mut capture = hdmi_audio::Capture::new(audio_requested);
         let mut tick = Instant::now();
         while !st.load(Ordering::Acquire) {
             let _ = tx.try_send(PcmFrame {
-                samples: vec![0.; channels * 480],
+                samples: capture.frame(channels),
                 capture_ts: Instant::now(),
             });
             tick += Duration::from_millis(10);
@@ -358,6 +361,10 @@ fn main() {
                     match spawn_media(
                         &srv,
                         a.audio_config.channels as usize,
+                        hdmi_audio::permitted(
+                            env::var("RM10_SOURCE").as_deref() == Ok("hdmi"),
+                            a.rm10_audio, a.encrypt_audio, a.audio_config.channels as usize,
+                        ),
                         SIZES
                             .iter()
                             .position(|size| *size == (v.width, v.height))

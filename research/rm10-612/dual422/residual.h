@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-// Fixed geometry for the 2304x1440 RM10 experiment. Both HEVC inputs are NV12.
+// Both HEVC inputs are NV12.
 // Main C=ceil((top+bottom)/2). Detail D=floor((top-bottom)/2)+128.
 // C+D-128 reconstructs top exactly before compression. C-D+128 has at
 // most one code of rounding error. Keep Cb and Cr apart in the auxiliary Y.
@@ -12,7 +12,7 @@ enum { AH=H/3, P=W*H };
 #else
 enum { W = 2304, H = 1440, AH = H/3, P = W*H, PANEL_W = 1200, PANEL_H = 780 };
 #endif
-_Static_assert(W % 32 == 0 && H % 6 == 0, "residual geometry");
+_Static_assert(W % 16 == 0 && H % 6 == 0, "residual geometry");
 
 static inline void split_uv(const uint8_t *restrict uv, uint8_t *restrict base,
                             uint8_t *restrict aux) {
@@ -20,7 +20,7 @@ static inline void split_uv(const uint8_t *restrict uv, uint8_t *restrict base,
     for (int y=0; y<H/2; ++y) {
         const uint8_t *s = uv + 2*y*W;
         uint8_t *a = aux ? aux+y*W : NULL;
-        for (int x=0; x<W; x+=32) {
+        for (int x=0; x+32<=W; x+=32) {
             uint8x16_t t = vld1q_u8(s+x), b = vld1q_u8(s+W+x);
             uint8x16_t u = vld1q_u8(s+x+16), v = vld1q_u8(s+W+x+16);
             if (base) {
@@ -38,6 +38,17 @@ static inline void split_uv(const uint8_t *restrict uv, uint8_t *restrict base,
                 vst1q_u8(a+x+16,e);
             }
         }
+        if (W%32) {
+            int x=W-16;
+            uint8x16_t t=vld1q_u8(s+x), b=vld1q_u8(s+W+x);
+            if (base) vst1q_u8(base+y*W+x,vrhaddq_u8(t,b));
+            if (!a) continue;
+            uint8x16_t d=veorq_u8(vhsubq_u8(t,b),sign);
+            if (y<AH) {
+                vst1_u8(a+x/2,vget_low_u8(vuzp1q_u8(d,d)));
+                vst1_u8(a+W/2+x/2,vget_low_u8(vuzp2q_u8(d,d)));
+            } else vst1q_u8(a+x,d);
+        }
     }
 }
 
@@ -47,7 +58,7 @@ static inline void join_uv(const uint8_t *base, size_t bs, const uint8_t *ay, si
     const uint8x16_t sign = vdupq_n_u8(128);
     for (int y=0; y<H/2; ++y) {
         const uint8_t *a = y < AH ? ay+y*ys : ac+(y-AH)*cs;
-        for (int x=0; x<W; x+=32) {
+        for (int x=0; x+32<=W; x+=32) {
             uint8x16_t d[2];
             if (y < AH) {
                 uint8x16_t u = vld1q_u8(a+x/2), v = vld1q_u8(a+W/2+x/2);
@@ -64,6 +75,12 @@ static inline void join_uv(const uint8_t *base, size_t bs, const uint8_t *ay, si
                 vst1q_u8(out+2*y*W+j, veorq_u8(vreinterpretq_u8_s8(vqaddq_s8(c,z)),sign));
                 vst1q_u8(out+(2*y+1)*W+j, veorq_u8(vreinterpretq_u8_s8(vqsubq_s8(c,z)),sign));
             }
+        }
+        for(int j=W-W%32;j<W;j++) {
+            int d=a[y<AH ? (j&1)*W/2+j/2 : j]-128;
+            int c=base[y*bs+j];
+            out[2*y*W+j]=(uint8_t)(c+d<0?0:c+d>255?255:c+d);
+            out[(2*y+1)*W+j]=(uint8_t)(c-d<0?0:c-d>255?255:c-d);
         }
     }
 }

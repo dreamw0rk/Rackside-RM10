@@ -29,6 +29,9 @@ int main(void){
     assert(take4(&test,&s));
     release4(&test,2);
     assert(publish4(&test,(Slot4){3,3,0})==6);
+#ifdef RM10_ASYNC444
+    q.burst=1;
+#endif
     assert(!pthread_create(&t,NULL,consumer,NULL));
     unsigned available=(1u<<SLOTS4)-1;
     for(unsigned i=1;i<=100000;i++){
@@ -43,6 +46,6 @@ int main(void){
     }
     close4(&q);
     assert(!pthread_join(t,NULL));
-    assert(taken && taken+q.dropped+(q.latest.index>=0)==100000);
+    assert(taken && taken+q.dropped+(q.latest.index>=0)+(q.spare.index>=0)==100000);
     puts("100000 ownership transfers verified");
 }

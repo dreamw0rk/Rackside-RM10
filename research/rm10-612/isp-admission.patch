@@ -10,9 +10,11 @@
 @@ -365,0 +369,2 @@
 +	/* Share one bounded poll budget across both attempts. */
 +	deadline = ktime_get_ns() + 41000000ULL;
-@@ -366,0 +372 @@
+@@ -366,0 +372,3 @@
 +	baseline = attached ? online.retained_seq : producer.seq;
-@@ -386,0 +393,7 @@
++	if (live && !attached)
++		rm10_fresh++;
+@@ -386,0 +395,7 @@
 +	now = ktime_get_ns();
 +	if (now >= deadline) {
 +		writel(0, base + V511_DVBM);
@@ -20,10 +22,10 @@
 +	}
 +	/* A zero timeout would mean an unbounded Linux poll. */
 +	timeout_us = DIV_ROUND_UP_ULL(deadline - now, 1000);
-@@ -392 +405 @@
+@@ -392 +407 @@
 -		(value & 0x3fff) >= 16 && (value & 0x3fff) <= (continuous ? 512 : 88), 60, 41000);
 +		(value & 0x3fff) >= 16 && (value & 0x3fff) <= (continuous ? 512 : 88), 60, timeout_us);
-@@ -400,9 +412,0 @@
+@@ -400,9 +414,0 @@
 -	/* ISP can advance during the unlocked poll, even when userspace
 -	 * submitted on time. Never start a retained FIFO across an ID gap.
 -	 * No job has been armed. Retry exactly once, disconnected. */
@@ -33,7 +35,7 @@
 -		attached = false;
 -		goto rearm;
 -	}
-@@ -410,0 +415,16 @@
+@@ -410,0 +417,17 @@
 +	if (live && ktime_get_ns() >= deadline)
 +		ret = -ETIMEDOUT;
 +	if (live && !ret &&
@@ -44,6 +46,7 @@
 +				     baseline, producer.seq, (u8)(ids.isp >> 16),
 +				     index, attached, retried);
 +		if (!retried) {
++			rm10_rearms++;
 +			retried = true;
 +			attached = false;
 +			goto rearm;

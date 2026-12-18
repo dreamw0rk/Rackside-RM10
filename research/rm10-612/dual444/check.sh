@@ -6,7 +6,7 @@ base="$lab/../dual422"
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 cd "$out"
-for t in markers planes desktop;do
+for t in markers planes desktop lease4;do
     clang -O2 -Wall -Wextra -Werror -I"$base" -fsanitize=address,undefined \
         "$lab/test-$t.c" -o "test-$t"
     "./test-$t"
@@ -18,6 +18,16 @@ for t in markers planes;do
 done
 clang -O2 -Wall -Wextra -Werror -fsanitize=thread "$lab/test-queue.c" -o test-queue
 ./test-queue
+clang -O2 -DRM10_ASYNC444 -Wall -Wextra -Werror -fsanitize=thread "$lab/test-queue.c" -o test-queue-async
+./test-queue-async
+clang -O2 -DRM10_ASYNC444 -Wall -Wextra -Werror -fsanitize=address,undefined \
+    "$lab/chroma/test-burst.c" -o chroma-burst
+./chroma-burst
+for t in hold compare solid;do
+    clang -O2 -DRM10_WIDE444 -Wall -Wextra -Werror -fsanitize=address,undefined \
+        "$lab/chroma/test-$t.c" -o "chroma-$t"
+    "./chroma-$t"
+done
 for t in check check_sei test-grid;do
     clang -O3 -Wall -Wextra -Werror -fsanitize=address,undefined "$base/$t.c" -o "$t"
     "./$t"

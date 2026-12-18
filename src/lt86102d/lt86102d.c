@@ -766,7 +766,13 @@ static void add_qhd_timing(struct cea *c, uint8_t *base)
 		0x28, 0x3c, 0x80, 0xa0, 0x70, 0xb0, 0x23, 0x40, 0x30, 0x20, 0x36, 0x00,
 		0x00, 0x00, 0x00, 0x00, 0x00, 0x1a,
 	};
-	const uint8_t *timing = aspect_mode == 'M' ? mac : aspect_mode == 'W' ? wuxga : qhd;
+	/* 3440x1440p40, 3600x1474 total, 212.26 MHz below 300 MHz. */
+	static const uint8_t ultra[18] = {
+		0xea, 0x52, 0x70, 0xa0, 0xd0, 0xa0, 0x22, 0x50, 0x30, 0x20, 0x3a, 0x00,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x1a,
+	};
+	const uint8_t *timing = aspect_mode == 'U' ? ultra :
+		aspect_mode == 'M' ? mac : aspect_mode == 'W' ? wuxga : qhd;
 	if (c->ndtd >= 6 || cea_size(c) + 18 > 127)
 		return;
 	for (int i = 54; i <= 108; i += 18)
@@ -1457,14 +1463,14 @@ int main(int argc, char **argv)
 	aspect_mode = 'M';
 #endif
 	int opt;
-	while ((opt = getopt(argc, argv, "vFHqQMWl:p:w:")) != -1) {
+	while ((opt = getopt(argc, argv, "vFHqQMWUl:p:w:")) != -1) {
 		if (opt == 'v')
 			verbose = 1;
 		else if (opt == 'H')
 			headless_1080 = true;
 		else if (opt == 'F')
 			mac_fallback = true;
-		else if (opt == 'q' || opt == 'Q' || opt == 'M' || opt == 'W') {
+		else if (opt == 'q' || opt == 'Q' || opt == 'M' || opt == 'W' || opt == 'U') {
 			offer_qhd = true;
 			prefer_qhd = opt != 'q';
 			aspect_mode = opt;
@@ -1475,7 +1481,7 @@ int main(int argc, char **argv)
 		else if (opt == 'w')
 			watch_path = optarg;
 		else {
-			fprintf(stderr, "usage: %s [-v] [-q|-Q|-M [-F]|-W|-H] [-l hpd_low_ms] [-p privacy_file] [-w watch_path]\n", argv[0]);
+			fprintf(stderr, "usage: %s [-v] [-q|-Q|-M [-F]|-W|-U|-H] [-l hpd_low_ms] [-p privacy_file] [-w watch_path]\n", argv[0]);
 			return 2;
 		}
 	}

@@ -16,17 +16,17 @@ typedef struct {
     VTDecompressionSessionRef session;
     CMVideoFormatDescriptionRef format;
     CVPixelBufferRef pic;
-#ifdef RM10_DYNAMIC_444
+#if defined(RM10_DYNAMIC_444) || defined(RM10_DYNAMIC_422)
     int width, height;
 #endif
     uint8_t scratch[2*P+64];
 } Decoder;
-#ifdef RM10_DYNAMIC_444
+#if defined(RM10_DYNAMIC_444) || defined(RM10_DYNAMIC_422)
 static inline int expected_width(Decoder *d) { return d->width; }
 #else
 static inline int expected_width(Decoder *d) { (void)d;return W; }
 #endif
-#ifdef RM10_DYNAMIC_444
+#if defined(RM10_DYNAMIC_444) || defined(RM10_DYNAMIC_422)
 static inline int expected_height(Decoder *d) { return d->height; }
 #elif defined(RM10_METAL_ADAPTER)
 static inline int expected_height(Decoder *d) { (void)d;return AH; }

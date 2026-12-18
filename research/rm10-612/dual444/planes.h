@@ -45,7 +45,7 @@ static inline void stripe4(const uint8_t *restrict rgb,uint8_t *restrict base,
             p[i][j]=vld3q_u8(rgb+3*off);
             if(base)vst1q_u8(base+off,color4(p[i][j],0,0));
         }
-        uint8x16x2_t mean,v;
+        uint8x16x2_t mean={0},v={0};
         for(int c=0;c<2;c++){
             uint8x16_t row[2];
             for(int i=0;i<2;i++){
@@ -90,7 +90,7 @@ static inline unsigned join4(const uint8_t *uv,size_t us,const uint8_t *sy,size_
             uint8x16x2_t avg=vld2q_u8(uv+y/2*us+x),v;
             if(on) v=vld2q_u8(sc+y/2*cs+x);
             for(int i=0;i<2;i++){
-                uint8x16x4_t pairs;
+                uint8x16x4_t pairs={0};
                 for(int c=0;c<2;c++){
                     uint8x16_t a=avg.val[c];
                     if(on){

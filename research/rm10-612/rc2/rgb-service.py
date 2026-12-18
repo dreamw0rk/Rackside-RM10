@@ -25,6 +25,7 @@ ISP = Path("/run/systemd/system/rm10-isp.service.d/95-rgb.conf")
 SKIP = "[Unit]\nConditionPathExists=!/run/rm10-rgb/owned\n"
 ORIGINAL = Path("/run/systemd/system/lt86102d.service.d/90-rm10-display.conf")
 THERMAL = Path("/sys/class/thermal/thermal_zone0/temp")
+LOOP_OUT = Path("/sys/bus/i2c/devices/3-0038/hdmi_out")
 CSI = Path("/proc/rkcif-mipi-lvds")
 HD = (1920, 1080)
 WIDE = (2304, 1440)
@@ -78,7 +79,7 @@ def validate_initial():
             "nonstandard display override")
     require(not ORIGINAL.exists() or ORIGINAL.read_text()==hw.SETTINGS.replace("-H -p","-F -M -p"),
             "persistent override does not match the profile")
-    require(Path("/sys/bus/i2c/devices/3-0038/hdmi_out").read_text().strip()=="disconnected",
+    require(LOOP_OUT.read_text().strip()=="disconnected",
             "disconnect loop-out first")
     require(hw.status()==WIDE and hw.ready() and session.WIRE.read_text().strip()=="0" and
             "UYVY8_2X8" in hw.fmt() and not Path("/proc/mpp_service/rkvenc0/sessions-info").read_text().strip(),
@@ -96,6 +97,186 @@ def reset_bridge():
     hw.LOADED.unlink()
 
 
+def bridge_irq():
+    # The supported board has a dedicated line. Detect a complete loss and
+    # re-lock even if two V4L2 timing queries report identical dimensions.
+    rows = [s.split() for s in Path("/proc/interrupts").read_text().splitlines()
+            if s.rstrip().lower().endswith(" lt6911c")]
+    require(len(rows) == 1, "missing or ambiguous LT6911C IRQ")
+    counters = []
+    for word in rows[0][1:]:
+        if not word.isdecimal():
+            break
+        counters.append(int(word))
+    require(counters, "missing LT6911C IRQ counters")
+    return sum(counters)
+
+
+def wide_read(tool, fields):
+    # Hold the MCU for at most four fields per I2C_RDWR. Each transfer
+    # closes 80EE before yielding. The caller fences the entire observation
+    # with the dedicated IRQ count, including the gaps between transfers.
+    blocks = []
+    for start in range(0, len(fields), 4):
+        if start:
+            time.sleep(0.060)
+        blocks.extend(hw.lt.transfer(tool, fields[start:start + 4]))
+    return blocks
+
+
+def qualify_source(d):
+    require(d["tx"] == hw.NORMAL and d["mode"] == hw.ORIG and d["avi"] == AVI
+            and d["csc"] == [0, hw.ORIGINAL[1]]
+            and hw.hardware("init", reader=wide_read if FULL else None) == hw.ORIGINAL
+            and hw.ready(), "unqualified HDMI color or bridge")
+
+
+def commit_wide(rearm):
+    # The bus runs at 100 kHz. Opening 80EE holds the MCU. Use the bank
+    # already selected after each group of writes to verify all six fields.
+    # Clock controls and calibration are read during qualification only.
+    require(hw.REGS == (0xB041,0xA055,0xA057,0xC217,0xC212,0xA050)
+            and hw.TARGET == (0x33,0,0,0x26,0x24,4), "unknown wide profile")
+    ops = hw.lt.gate(True)
+    bank = None
+    for reg, val in zip(hw.REGS, hw.TARGET):
+        if reg >> 8 != bank:
+            bank = reg >> 8
+            ops += hw.lt.write_pair(0xff, bank)
+        ops += hw.lt.write_pair(reg & 255, val)
+        if reg == 0xC217:
+            continue  # Both C2 registers are checked after writing C212.
+        ops += ["w1@0x2b", hex(reg & 255), "r6" if reg == 0xC212 else "r1"]
+    ops += hw.lt.gate(False)
+    require(sum(x.startswith(("w","r")) for x in ops) == 24, "unexpected wide transfer")
+    if rearm:
+        require(hw.DIRTY.is_file(), "missing recovery marker")
+    else:
+        hw.DIRTY.touch(exist_ok=False)
+    try:
+        reply = hw.call(hw.TOOL, "-f", "-y", "1", *ops, timeout=3)
+    except BaseException:
+        hw.call(hw.TOOL, "-f", "-y", "1", *hw.lt.gate(False), timeout=3)
+        raise
+    data = bytes(int(v, 16) for v in reply.split())
+    require(len(data) == 10, "incomplete wide readback")
+    # B041, A055, A057, C212..C217, A050.
+    got = (data[0], data[1], data[2], data[8], data[3], data[9])
+    hw.event("in-transaction", profile=bytes(got).hex())
+    require(got == hw.TARGET, "wide readback mismatch")
+
+
+def qualify_wide(deadline):
+    # Sampling registers can disturb an in-progress re-lock. V4L2 uses
+    # cached timings here. Wait passively before opening the register gate.
+    deadline = min(deadline, time.monotonic() + 34)
+    # Do not phase-lock repeated observations to the firmware's recovery.
+    for n, settle in enumerate((0.55, 2.1, 2.7, 3.25, 3.8)):
+        if time.monotonic() >= deadline:
+            break
+        # Repeated IRQs can consume the old nine-second passive timeout
+        # even though the last lock is sound. Share the remaining time
+        # with the next observation. This never extends the write deadline.
+        budget = min(16 if n else 9, deadline-time.monotonic())
+        if budget <= settle:
+            break
+        hw.quiet(SIZE, settle, budget, precise=True)
+        epoch = bridge_irq()
+        d = hw.snapshot("after-uyvy", reader=wide_read)
+        # The interrupt can trail an apparently valid observation by ~275 ms.
+        time.sleep(0.32)
+        if bridge_irq() == epoch and hw.verified(d, SIZE):
+            # The two firmware mode bytes may settle after the physical
+            # path (observed 01 ff, 00 01 and 01 00). Keep the registers
+            # untouched until both bytes are exactly UYVY. Refuse a new
+            # input or any non-stock TX or CSC immediately.
+            if (d["mode"] != hw.ORIG and d["tx"] == hw.NORMAL
+                    and d["avi"] == AVI and d["csc"] == [0, hw.ORIGINAL[1]]):
+                hw.event("mode-not-ready", check=n+1)
+                continue
+            qualify_source(d)
+            time.sleep(0.10)
+            try:
+                cfg = hw.clock_state("clock-before")
+            except RuntimeError as exc:
+                if str(exc) != "unexpected clock state":
+                    raise
+                # 0x900f can still be in its firmware pulse (7f -> ff).
+                # Leave the gate closed and requalify. Never force the bit.
+                hw.event("clock-not-ready", check=n+1)
+                continue
+            # A lost IRQ invalidates all observations. Return to a full
+            # qualification instead of waiting for the old epoch to settle.
+            stable = hw.quiet(SIZE, 1.5, 6, precise=True, unchanged=lambda: bridge_irq()==epoch)
+            if stable is not False and hw.status() == SIZE and hw.ready() and bridge_irq() == epoch:
+                return epoch, cfg
+        hw.event("source-changed", check=n+1)
+    raise RuntimeError("no stable source before RGB")
+
+
+def settle_wide(epoch):
+    # Only an observed IRQ can classify a loss of timing as a relock.
+    # A mismatched read, short transfer or I/O error always fails closed.
+    def quiet(seconds):
+        try:
+            hw.quiet(SIZE, seconds, 7, precise=True)
+        except RuntimeError as exc:
+            if str(exc) != "no stable HDMI timing" or bridge_irq() == epoch:
+                raise
+            return False
+        return bridge_irq() == epoch
+
+    if not quiet(1.5):
+        return False
+    divider, lock, avi = hw.lt.transfer(hw.TOOL, ((0xB041,1), (0xD211,1), (0xC071,4)))
+    hw.event("settled", divider=divider.hex(), lock=lock[0], avi=avi.hex())
+    require(avi.hex() == AVI, "wide AVI changed")
+    require(lock == b"\x55" and divider == b"\x33", "wide divider changed")
+    return quiet(1.1)
+
+
+def check_rearm():
+    # We still hold both locks and have never started a viewer or loaded
+    # the RGB module. A changed route, owner or profile cancels recovery.
+    require(OWNED.read_bytes() == b"wide" and hw.ACTIVE.exists() and hw.RESET.exists()
+            and hw.DIRTY.is_file() and PROJECTION.read_bytes() == profile()[0]
+            and not session.OWNER.exists() and session.WIRE.read_text().strip() == "0"
+            and LOOP_OUT.read_text().strip() == "disconnected" and not hw.MOD.exists()
+            and hw.ready(), "wide recovery ownership changed")
+
+
+def prepare_wide():
+    require(FULL and SIZE == WIDE and hw.RESET.exists() and hw.ACTIVE.exists()
+            and not hw.MOD.exists() and not hw.DIRTY.exists() and hw.ready(), "wide not armed")
+    deadline = time.monotonic() + 43
+    epoch, cfg = qualify_wide(deadline)
+    for attempt in (1, 2):
+        if attempt == 2:
+            # The IRQ handler drops the mode on the first edge. It can
+            # publish the mode again by polling after FW_CHECK_MS (1500 ms),
+            # without a second edge. Require *both* an IRQ and a fresh,
+            # stable, fully qualified UYVY bridge. Never replay on IRQ alone.
+            check_rearm()
+            hw.quiet(SIZE, 3.8, 10)
+            new_epoch = bridge_irq()
+            require(new_epoch > epoch, "no new HDMI interrupt")
+            current, new_cfg = qualify_wide(deadline)
+            # Losses during read-only qualification restart its quiet
+            # window. Only use an uninterrupted observation of the source.
+            require(current >= new_epoch and new_cfg == cfg, "source changed during recovery")
+            check_rearm()
+            epoch = current
+            hw.event("rearmed", irq=epoch)
+        require(not hw.MOD.exists() and hw.ready() and hw.status() == SIZE
+                and bridge_irq() == epoch and time.monotonic() < deadline, "wide no longer idle")
+        commit_wide(attempt == 2)
+        hw.event("committed", irq=epoch, attempt=attempt)
+        if settle_wide(epoch):
+            return epoch
+        hw.event("post-commit-relock", irq=bridge_irq(), attempt=attempt)
+    raise RuntimeError("repeated HDMI re-lock before RGB")
+
+
 def prepare():
     require(hw.ready() and not hw.MOD.exists(), "busy")
     ISP.parent.mkdir(exist_ok=True)
@@ -107,13 +288,23 @@ def prepare():
         hw.DISPLAY.parent.mkdir(exist_ok=True)
         with hw.DISPLAY.open("x") as f:
             f.write(hw.SETTINGS)
+    if FULL:
+        initial_irq = bridge_irq()
+        require(hw.status()==WIDE, "unstable source before reload")
+        since = time.monotonic()
     hw.ctl("daemon-reload")
     # The wide path already has the right EDID and a stable HDMI clock.
     # Mark both paths for a hardware reset during teardown, but prevent
     # an unnecessary hotplug/second acquisition before the wide session.
     hw.RESET.touch()
     if FULL:
-        hw.quiet(SIZE,1.5,6)
+        # Reloading the systemd override does not touch HDMI. Credit
+        # elapsed time only if the same active mode and IRQ remain.
+        elapsed = time.monotonic()-since if bridge_irq()==initial_irq and hw.status()==WIDE else 0
+        hw.quiet(SIZE, max(.3, 1.5-elapsed), 6, precise=True)
+        if elapsed and bridge_irq()!=initial_irq:
+            hw.quiet(SIZE, 1.5, 6, precise=True)
+        hw.event("ready-uyvy")
     else:
         reset_bridge()
         hw.ctl("restart","lt86102d")
@@ -121,27 +312,32 @@ def prepare():
     hw.load(False,wide=FULL)
     sp.run([ROOT/("grab"+SUFFIX),"yuv"],user="kvmd",group="kvmd",extra_groups=["video"],
            stdin=sp.DEVNULL,stdout=sp.DEVNULL,timeout=8,check=True)
-    d=hw.wait(SIZE,"after-uyvy")
-    require(d["tx"]==hw.NORMAL and d["mode"]==hw.ORIG and d["avi"]==AVI
-            and d["csc"]==[0,hw.ORIGINAL[1]] and hw.hardware("init")==hw.ORIGINAL and hw.ready(),
-            "unqualified HDMI color or bridge")
-    hw.program(restart_tx=True,grouped=True)
-    d=hw.wait(SIZE,"programmed")
-    require(d["tx"]==hw.RGB and d["avi"]==AVI and d["csc"]==[4 if FULL else 0,0]
-            and hw.hardware("rgb")==hw.TARGET, "lost RGB mode")
-    hw.quiet(SIZE,1.5,8)
-    require(hw.hardware("settled")==hw.TARGET,"RGB clock changed")
+    if FULL:
+        epoch = prepare_wide()
+    else:
+        qualify_source(hw.wait(SIZE, "after-uyvy"))
+        hw.program(restart_tx=True,grouped=True)
+        d=hw.wait(SIZE,"programmed")
+        require(d["tx"]==hw.RGB and d["avi"]==AVI and d["csc"]==[0,0]
+                and hw.hardware("rgb")==hw.TARGET, "lost RGB mode")
+        hw.quiet(SIZE,1.5,8)
+        require(hw.hardware("settled")==hw.TARGET,"RGB clock changed")
     hw.load(True,wide=FULL)
     require("RGB888_1X24" in hw.fmt() and "'RGB3'" in hw.call("v4l2-ctl","-d","/dev/video0","--list-formats")
-            and hw.hardware("armed")==hw.TARGET and hw.status()==SIZE, "RGB format unavailable")
+            and (FULL or hw.hardware("armed")==hw.TARGET) and hw.status()==SIZE, "RGB format unavailable")
+    if FULL:
+        require(bridge_irq() == epoch, "source changed while arming")
+        return epoch
+    return None
 
 
-def serve(ceiling):
+def serve(ceiling, epoch):
     # 'early' directs the regular paired server's input bridge to HID only.
     session.READY.touch(mode=0o644)
     hw.ctl("start",hw.MOON)
     require(not session.OWNER.exists() and session.READY.exists() and hw.status()==SIZE
             and hw.ctl("is-active",hw.MOON).strip()=="active", "RGB server failed")
+    hw.event("stream-ready")
     notify("READY=1\nSTATUS=RGB888 waiting for one authenticated Moonlight session")
     deadline=time.monotonic()+25
     key=None
@@ -154,7 +350,7 @@ def serve(ceiling):
     if not key:
         return
     # The input may have been unplugged during the connection window.
-    require(hw.status()==SIZE and hw.hardware("connected")==hw.TARGET
+    require(hw.status()==SIZE and (bridge_irq()==epoch if FULL else hw.hardware("connected")==hw.TARGET)
             and session.lease()==key,"changed RGB input or session")
     rate=min(ceiling or 60000,key[1])
     notify("WATCHDOG=1\nSTATUS=RGB888 streaming Adaptive 4:4:4")
@@ -169,6 +365,8 @@ def serve(ceiling):
                     break
                 notify("WATCHDOG=1")
                 require(int(THERMAL.read_text())<81000, "temperature")
+                if FULL:
+                    require(bridge_irq() == epoch, "HDMI re-locked during RGB")
                 current=csi_errors(CSI.read_text())
                 require(last is None or current==last, "new CSI-2 errors")
                 last=current
@@ -193,12 +391,13 @@ def start():
         time.sleep(.25)
     with exclusive(BASE/"dvbm/picture","rb"):
         data,cap=validate_initial()
+        hw.event("validated")
         PROJECTION.write_bytes(data)
         OWNED.write_bytes(OWNER_MODE)
         hw.ctl("stop",hw.MOON)
         hw.ACTIVE.touch()
-        prepare()
-        serve(cap)
+        epoch = prepare()
+        serve(cap, epoch)
 
 
 def restore(final=False):

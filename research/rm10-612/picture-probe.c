@@ -76,7 +76,7 @@ static void prefix_send(void *opaque,const void *data,size_t n) {
     uint8_t hdr[13];
     uint32_t size=(uint32_t)n;
     int64_t us=p->sof/1000;
-    memcpy(hdr,&size,4); memcpy(hdr+4,&us,8); hdr[12]=0x84;
+    memcpy(hdr,&size,4); memcpy(hdr+4,&us,8); hdr[12]=0x80 | (au_mode(W,H)<<1);
     struct iovec v[2]={{hdr,sizeof(hdr)},{(void *)data,n}};
     send_vec(v,2);
     p->n=n;
@@ -89,7 +89,7 @@ static void publish(unsigned seq,int64_t sof,int64_t end,const uint8_t *p,int n,
     int64_t us=sof/1000;
     CHECK(prefix<(size_t)n && !(key && prefix));
     uint32_t size=(uint32_t)(n-prefix);
-    memcpy(hdr,&size,4); memcpy(hdr+4,&us,8); hdr[12]=prefix ? 0x44 : 4|key;
+    memcpy(hdr,&size,4); memcpy(hdr+4,&us,8); hdr[12]=(au_mode(W,H)<<1) | (prefix ? 0x40 : key);
     int64_t packed=ns();
     struct iovec v[5]={{hdr,sizeof(hdr)},{(void *)p,(size_t)n}};
     if (parts) memcpy(v+1,parts->vec,sizeof(parts->vec));

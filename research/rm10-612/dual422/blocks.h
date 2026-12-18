@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0
 #pragma once
 #include "extension.h"
+#ifdef RM10_MAIN_GEOMETRY
+enum { GRID_WIDTH=W, GRID_HEIGHT=H };
+#else
 enum { GRID_WIDTH=GRID_X*GRID_COLS, GRID_HEIGHT=GRID_Y*GRID_ROWS };
+#endif
+static inline int grid_span(int left,int step) { return left<step?left:step; }
 struct grid {
     int64_t changed[GRID_COUNT],last,attempt;
     uint8_t valid[GRID_BYTES],steady[GRID_BYTES];
@@ -21,18 +26,19 @@ static inline void grid_observe(struct grid *g,uint8_t *prior,const uint8_t *uv,
     } else if(memcmp(prior,uv,GRID_WIDTH*GRID_HEIGHT)) {
         for(int row=0;row<GRID_ROWS;row++) {
             int start=row*GRID_Y*GRID_WIDTH;
-            if(!memcmp(prior+start,uv+start,GRID_Y*GRID_WIDTH)) continue;
+            int rows=grid_span(GRID_HEIGHT-row*GRID_Y,GRID_Y);
+            if(!memcmp(prior+start,uv+start,rows*GRID_WIDTH)) continue;
             for(int col=0;col<GRID_COLS;col++) {
                 int i=row*GRID_COLS+col;
-                for(int y=0;y<GRID_Y;y++) {
+                for(int y=0;y<rows;y++) {
                     int off=start+y*GRID_WIDTH+col*GRID_X;
-                    if(!memcmp(prior+off,uv+off,GRID_X)) continue;
+                    if(!memcmp(prior+off,uv+off,grid_span(GRID_WIDTH-col*GRID_X,GRID_X))) continue;
                     grid_set(g->valid,i,0);
                     g->changed[i]=sof;
                     break;
                 }
             }
-            memcpy(prior+start,uv+start,GRID_Y*GRID_WIDTH);
+            memcpy(prior+start,uv+start,rows*GRID_WIDTH);
         }
     }
     g->stable=g->usable=0;
@@ -50,16 +56,17 @@ static inline int grid_due(struct grid *g,int64_t repeat_ns) {
         || g->stable>=g->usable+8;
 }
 // Use neutral residuals outside the stable region, including in the packed
-// 4:2:0 chroma plane of the 2304x480 auxiliary access unit.
+// 4:2:0 chroma plane of the auxiliary access unit.
 static inline void grid_neutral(uint8_t *packed,const uint8_t *steady) {
     for(int i=0;i<GRID_COUNT;i++) if(!grid_has(steady,i)) {
         int x=i%GRID_COLS*GRID_X, top=i/GRID_COLS*(GRID_Y/2);
-        for(int y=top;y<top+GRID_Y/2;y++) {
+        int span=grid_span(GRID_WIDTH-x,GRID_X);
+        for(int y=top;y<top+GRID_Y/2 && y<GRID_HEIGHT/2;y++) {
             uint8_t *p=packed+y*GRID_WIDTH;
-            if(y<480) {
-                memset(p+x/2,128,GRID_X/2);
-                memset(p+GRID_WIDTH/2+x/2,128,GRID_X/2);
-            } else memset(p+x,128,GRID_X);
+            if(y<GRID_HEIGHT/3) {
+                memset(p+x/2,128,span/2);
+                memset(p+GRID_WIDTH/2+x/2,128,span/2);
+            } else memset(p+x,128,span);
         }
     }
 }

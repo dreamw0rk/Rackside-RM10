@@ -54,6 +54,10 @@ static inline void au_close(AuLink *link) {
     link->fd = -1;
 }
 
+static inline unsigned au_mode(unsigned w,unsigned h) {
+    return w == 3440 ? 4 : w == 2560 ? 1 : w == 2304 ? 2 : h == 1200 ? 3 : 0;
+}
+
 static inline void au_begin(AuLink *link, ino_t ino, int *key, uint64_t stamp, int w, int h) {
     link->stamp = stamp;
     link->ready = 0;
@@ -86,7 +90,7 @@ static inline void au_begin(AuLink *link, ino_t ino, int *key, uint64_t stamp, i
         link->fd = fd;
         *key = 1;
     }
-    unsigned mode = w == 2560 ? 1 : w == 2304 ? 2 : h == 1200 ? 3 : 0;
+    unsigned mode = au_mode(w,h);
     link->flags = (uint8_t)((mode << 1) | !!*key);
 }
 

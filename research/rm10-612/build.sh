@@ -92,6 +92,16 @@ tar xzf "$tarball" -C linux --strip-components=1 "kernel-$id"
         after=$(cat "${ids[@]}" | sha256sum)
         test "${after%% *}" = 255e9a0d2afcce21abcb86d4a08e7ef05652e407461d38615b127891f4ad687c
     fi
+    if [[ ${RM10_LAB_MODES:-0} == 1 ]]; then
+        test "${RM10_LAB_IDS:-0}" = 1
+        # Multi-mode releases must also qualify the first FIFO slot. An
+        # explicit pair of zeros is reserved for reproducing the RC2.8 kernel.
+        : "${RM10_LAB_ISP_RETAIN:=1}" "${RM10_LAB_ISP_ADMISSION:=1}"
+        case "$RM10_LAB_ISP_RETAIN:$RM10_LAB_ISP_ADMISSION" in
+            1:1|0:0) ;;
+            *) echo "Multi-mode requires both FIFO guards or neither" >&2; exit 1 ;;
+        esac
+    fi
     if [[ ${RM10_LAB_ISP_RETAIN:-0} == 1 ]]; then
         test "${RM10_LAB_IDS:-0}" = 1
         git apply --unidiff-zero --whitespace=error --no-index "$lab/isp-retain.patch"
@@ -101,7 +111,23 @@ tar xzf "$tarball" -C linux --strip-components=1 "kernel-$id"
         test "${RM10_LAB_ISP_RETAIN:-0}" = 1
         git apply --unidiff-zero --whitespace=error --no-index "$lab/isp-admission.patch"
         cp "$lab/isp-admission.h" drivers/video/rockchip/dvbm/
-        echo "f7515b9be1ed0b7e6251e3f9b0cbc012a47f1991e7921a87225f6d0c8b21ef93  drivers/video/rockchip/dvbm/rm10-gate.inc" | sha256sum -c -
+        echo "ee05749e1ad97224b66a2a39257f0c7fc3fb05a06e566d0a821fecaa4e82df7f  drivers/video/rockchip/dvbm/rm10-gate.inc" | sha256sum -c -
+    fi
+    if [[ ${RM10_LAB_MODES:-0} == 1 ]]; then
+        git apply --unidiff-zero --whitespace=error --no-index "$lab/isp-modes.patch"
+        if [[ $RM10_LAB_ISP_ADMISSION == 1 ]]; then
+            gate=d17b5b76ba041063d6f4e0188c4ecfe5dbe95544b0e0bea53a99d86bb4af8033
+        else
+            gate=7edf9d941c9625930ab02dbd0123fc866143836d42ed3f05241ad40701f1f6cf
+        fi
+        echo "$gate  drivers/video/rockchip/dvbm/rm10-gate.inc" | sha256sum -c -
+    fi
+    if [[ ${RM10_LAB_MODES:-0} == 1 && ${RM10_LAB_ISP_ADMISSION:-0} == 1 ]]; then
+        echo "da9729d7c714ec4d16ca82b1ab4c406a16d0ab26f4351f4495db04f1bbfd8e21  drivers/video/rockchip/mpp/mpp_rkvenc2.c" | sha256sum -c -
+        git apply --unidiff-zero --whitespace=error --no-index "$lab/isp-timeout.patch"
+        echo "81de6e8e1eeb9c10ba5c34e96f83f2443c380ecc3144544ed274b537490a19c4  drivers/video/rockchip/dvbm/rm10-gate.inc" | sha256sum -c -
+        echo "01db66077591f0a4f2531bf50c60ef34ffa6e15da0653e6abeb11749a0edcf55  drivers/video/rockchip/mpp/mpp_rkvenc2.c" | sha256sum -c -
+        bash "$lab/test-isp-gate.sh" "$PWD"
     fi
     export ARCH=arm64 LOCALVERSION=-rm10-slice1
     make rv1126bp_gl_rm10_defconfig

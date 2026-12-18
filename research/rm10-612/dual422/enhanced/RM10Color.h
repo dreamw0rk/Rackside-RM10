@@ -4,7 +4,9 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #define RM10_METAL_ADAPTER 1
+#define RM10_DYNAMIC_422 1
 #include "vt422.h"
+#undef RM10_DYNAMIC_422
 #include "extension.h"
 #undef RM10_METAL_ADAPTER
 
@@ -49,7 +51,9 @@ static void RM10Restore(CVPixelBufferRef frame, const uint8_t *dirty, uint8_t *o
     }
 }
 
+enum { RM10MaxTiles=54*45, RM10MaxMask=(RM10MaxTiles+7)/8 };
 @interface RM10Color : NSObject
+- (instancetype)initWithWidth:(int)width height:(int)height;
 - (uint32_t)prepare:(const uint8_t *)data length:(int)length;
 - (BOOL)attach:(CVPixelBufferRef)frame number:(uint32_t)n generation:(uint32_t)generation;
 - (BOOL)attach:(CVPixelBufferRef)frame number:(uint32_t)n generation:(uint32_t)generation matched:(unsigned *)count;
@@ -65,12 +69,20 @@ static void RM10Restore(CVPixelBufferRef frame, const uint8_t *dirty, uint8_t *o
     CVPixelBufferPoolRef _pool;
     CVPixelBufferRef _last, _detail;
     uint32_t _lastNumber, _cache, _serial;
-    struct { uint32_t token,gen; uint8_t mask[GRID_BYTES]; } _masks[64];
+    struct { uint32_t token,gen; uint8_t mask[RM10MaxMask]; } _masks[64];
+    int _width,_height;
+    unsigned _tiles,_version;
     BOOL _pending;
     uint8_t *_scratch;
 }
-- (instancetype)init {
+- (instancetype)init { return [self initWithWidth:W height:H]; }
+- (instancetype)initWithWidth:(int)width height:(int)height {
     if (!(self=[super init])) return nil;
+    _version=grid_version(width,height);
+    if (!_version) return nil;
+    _width=width; _height=height;
+    _tiles=((width+63)/64)*((height+31)/32);
+    if (_tiles>RM10MaxTiles) return nil;
     NSDictionary *attrs=@{(id)kCVPixelBufferWidthKey:@(W/2),
         (id)kCVPixelBufferHeightKey:@(H),
         (id)kCVPixelBufferPixelFormatTypeKey:@(kCVPixelFormatType_TwoComponent8),
@@ -101,9 +113,9 @@ static void RM10Restore(CVPixelBufferRef frame, const uint8_t *dirty, uint8_t *o
         if (data[i-1]!=1 || data[i-2] || data[i-3]) continue;
         uint32_t gen=0;
         size_t bytes=0;
-        uint8_t mask[GRID_BYTES];
+        uint8_t mask[RM10MaxMask]={0};
         int partial=0;
-        if (!read_grid(data+i,end-i,&gen,_scratch,&bytes,mask,&partial) ||
+        if (!read_grid_geometry(data+i,end-i,&gen,_scratch,&bytes,mask,&partial,_version,_tiles) ||
             (gen&0x40000000u)) return 0;
         uint32_t ticket=gen;
         @synchronized(self) {
@@ -112,7 +124,7 @@ static void RM10Restore(CVPixelBufferRef frame, const uint8_t *dirty, uint8_t *o
                 unsigned slot=ticket%64;
                 _masks[slot].token=ticket;
                 _masks[slot].gen=gen;
-                memcpy(_masks[slot].mask,mask,GRID_BYTES);
+                memcpy(_masks[slot].mask,mask,(_tiles+7)/8);
             }
             if (!bytes || _cache==gen || _pending) return ticket;
             _pending=YES;
@@ -120,6 +132,10 @@ static void RM10Restore(CVPixelBufferRef frame, const uint8_t *dirty, uint8_t *o
         NSData *packet=[NSData dataWithBytes:_scratch length:bytes];
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
             if (!self->_decoder) self->_decoder=calloc(1,sizeof(Decoder));
+            if (self->_decoder) {
+                self->_decoder->width=self->_width;
+                self->_decoder->height=self->_height/3;
+            }
             BOOL ok=self->_decoder && decode(self->_decoder,packet.bytes,(int)packet.length)==0;
             @synchronized(self) {
                 if (ok) {
@@ -143,7 +159,7 @@ static void RM10Restore(CVPixelBufferRef frame, const uint8_t *dirty, uint8_t *o
     *prior=NULL;
     CVPixelBufferRef previous=NULL,side=NULL;
     uint32_t last;
-    memset(mask,0xff,GRID_BYTES);
+    memset(mask,0xff,(_tiles+7)/8);
     BOOL partial=(generation&0x40000000u)!=0;
     @synchronized(self) {
         previous=_last;
@@ -154,13 +170,16 @@ static void RM10Restore(CVPixelBufferRef frame, const uint8_t *dirty, uint8_t *o
             unsigned slot=generation%64;
             if (_masks[slot].token==generation) {
                 generation=_masks[slot].gen;
-                memcpy(mask,_masks[slot].mask,GRID_BYTES);
+                memcpy(mask,_masks[slot].mask,(_tiles+7)/8);
             } else generation=0;
         }
         if (generation && generation==_cache && _detail) side=CVPixelBufferRetain(_detail);
     }
     BOOL delayed=(generation&0x80000000u)!=0;
-    BOOL ok=side && (!delayed || (previous && n==last+1u));
+    BOOL ok=side && CVPixelBufferGetWidth(frame)==(size_t)_width &&
+        CVPixelBufferGetHeight(frame)==(size_t)_height &&
+        (!delayed || (previous && n==last+1u && CVPixelBufferGetWidth(previous)==(size_t)_width &&
+                      CVPixelBufferGetHeight(previous)==(size_t)_height));
     if (!ok) {
         if (previous) CVPixelBufferRelease(previous);
         if (side) CVPixelBufferRelease(side);
@@ -176,6 +195,7 @@ static void RM10Restore(CVPixelBufferRef frame, const uint8_t *dirty, uint8_t *o
 }
 - (BOOL)attach:(CVPixelBufferRef)frame number:(uint32_t)n generation:(uint32_t)generation matched:(unsigned *)count {
     if (count) *count=0;
+    if (_width!=W || _height!=H) return NO;
     if (!frame) return NO;
     CVBufferRemoveAttachment(frame,RM10Plane);
     if (CVPixelBufferGetPixelFormatType(frame)!=kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||

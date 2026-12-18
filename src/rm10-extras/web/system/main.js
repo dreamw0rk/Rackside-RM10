@@ -523,7 +523,8 @@ function moonlightPanel() {
 		proof: "The hardware check failed. Full-frame capture is available.",
 		late: "The encoder missed a frame. Full-frame capture took over.",
 		stream: "DVBM stopped during capture. Recheck before using it again.",
-		timing: "DVBM needs 2304 × 1440 at 60 Hz. Check the HDMI source.",
+		fullframe: "3440 × 1440 uses full-frame HEVC at 40 Hz without DVBM.",
+		timing: "Check the selected HDMI size and refresh rate.",
 	};
 	let updating = false;
 	let supported = false;
@@ -541,7 +542,9 @@ function moonlightPanel() {
 			for (const k of options) $("ml-" + k).value = String(s.video[k]);
 		}
 		const res = $("ml-resolution").value;
-		const dvbm = s.requested === "dvbm" && res === "2304x1440";
+		const profiles = Array.isArray(s.dvbmModes) ? s.dvbmModes : ["2304x1440"];
+		$("ml-resolution").querySelector('[value="3440x1440"]').disabled = !Array.isArray(s.hdmiModes) || !s.hdmiModes.includes("3440x1440");
+		const dvbm = s.requested === "dvbm" && profiles.includes(res);
 		const adaptive = $("ml-adaptive");
 		if (!dvbm && dirty) adaptive.value = "0";
 		adaptive.disabled = !dvbm;
@@ -549,7 +552,7 @@ function moonlightPanel() {
 		$("ml-extra").hidden = !dvbm || adaptive.value === "0";
 		// Show saved server preferences separately from the editable draft.
 		// A requested color layer does not prove a client has applied it.
-		const ready = s.ready === "dvbm" && s.signal === "2304x1440";
+		const ready = s.ready === "dvbm" && s.signal === s.video.resolution && profiles.includes(s.signal);
 		const rgb = s.ready === "rgb444";
 		const configured = s.video.adaptive === 1;
 		const color = rgb ? "Adaptive 4:4:4 selected" : !configured ? "4:2:0" : ready ? "Adaptive 4:2:2 selected" : "4:2:0 · adaptive unavailable";
@@ -558,9 +561,11 @@ function moonlightPanel() {
 			"Limit " + s.video.cap + " Mbps" : "Client · up to 60 Mbps";
 		$("ml-color-rate").textContent = rgb ? "On demand · part of total" : !configured ? "Off" : !ready ? "Unavailable" :
 			s.video.aux + " Mbps target · on demand";
-		const warning = rgb ? "Temporary RGB888 session. The saved DVBM profile returns after disconnect." : !dvbm ? "Adaptive color needs DVBM and 2304 × 1440. Full frame uses 4:2:0." :
-			adaptive.value === "1" ? "In Moonlight RM10, press F9 to toggle extra color on still areas. Standard clients show the 4:2:0 base." :
-			"Standard Moonlight uses H.265 at 4:2:0. Choose Adaptive for finer color on still text in Moonlight RM10.";
+		const warning = rgb ? "Temporary RGB888 session. The saved DVBM profile returns after disconnect." :
+			res === "3440x1440" ? reasons.fullframe :
+			!dvbm ? "Adaptive color needs a supported DVBM profile. Full frame uses 4:2:0." :
+			adaptive.value === "1" ? "Choose Adaptive 4:2:2 in Prizma for finer color on still areas. Standard clients show the 4:2:0 base." :
+			"Standard Moonlight uses H.265 at 4:2:0. Choose Adaptive for finer color on still text in Prizma.";
 		const recovery = s.videoFallback ? "The saved profile could not be read. Defaults are in use. Edit and apply to save a new profile. " : "";
 		$("ml-warning").textContent = recovery + warning + (res === s.video.resolution ? "" :
 			" Changing resolution interrupts HDMI. Your remote desktop may need to reconnect.");
@@ -591,7 +596,7 @@ function moonlightPanel() {
 	function render(s) {
 		current = s;
 		const waiting = s.busy || updating;
-		const fallback = s.ready === "normal" && s.requested === "dvbm";
+		const fallback = s.ready === "normal" && s.requested === "dvbm" && s.reason !== "fullframe";
 		const locked = waiting || s.session || s.ready === "rgb444";
 		showVideo(s, locked);
 		const label = waiting ? "Checking…" : s.session ? "Connected" : s.running ? "Ready" : s.enabled ? "Unavailable" : "Off";

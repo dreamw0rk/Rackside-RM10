@@ -65,9 +65,29 @@ class TestRC2(unittest.TestCase):
         lease.symlink_to(self.d / "other")
         self.assertIsNone(session.lease())
 
+    def test_ultrawide_bypasses_isp(self):
+        (self.d / "mode").write_text("dvbm")
+        (self.d / "video").write_text("0 0 9 20 150 5000 0 3440x1440")
+        with patch.object(session, "CONFIG", self.d), patch.object(session, "qualify_pair") as proof:
+            session.qualify()
+            session.monitor()
+            proof.assert_not_called()
+            self.assertFalse(session.READY.exists())
+            self.assertEqual((self.d / "issue").read_text().strip(), "fullframe")
+            with self.assertRaises(ValueError):
+                session.workers("3440x1440")
+
     def test_timing(self):
         text = "Active width: 2304\nActive height: 1440\nFrame format: progressive\n(59.94 frames per second)"
         self.assertTrue(session.valid_timing(text))
+        for size in session.SIZES:
+            w,h = size.split("x")
+            current = text.replace("2304", w).replace("1440", h)
+            if w == "3440":
+                self.assertFalse(session.valid_timing(current, size))
+                current = current.replace("59.94", "40.00")
+            self.assertTrue(session.valid_timing(current, size))
+            self.assertFalse(session.valid_timing(current.replace("progressive", "interlaced"), size))
         for before, after in [("2304", "2560"), ("1440", "1080"), ("progressive", "interlaced"),
                               ("59.94", "30.00"), ("59.94", "60.50")]:
             self.assertFalse(session.valid_timing(text.replace(before, after)))
@@ -133,6 +153,52 @@ class TestRC2(unittest.TestCase):
                 else:
                     lock.assert_called_once_with(21, fcntl.LOCK_SH)
 
+    def test_startup_clock_relock(self):
+        timing = "Active width: 2304\nActive height: 1440\nprogressive (59.94 frames per second)"
+        (self.d / "mode").write_text("dvbm")
+        replies = [session.sp.CalledProcessError(255, "query"), timing, "1080p",
+                   session.sp.TimeoutExpired("query", 2), timing, timing]
+        with patch.object(session, "CONFIG", self.d), patch.object(session.time, "sleep"), \
+                patch.object(session.sp, "check_output", side_effect=replies) as query:
+            session.wait_signal(session.time.monotonic()+10)
+            self.assertEqual(query.call_count, 6)
+            self.assertEqual(self.wire.read_text(), "0")
+
+    def test_timing_timeout_permits_only_one_idle_recheck(self):
+        (self.d / "mode").write_text("dvbm")
+        now = [0.]
+        with patch.object(session, "CONFIG", self.d), \
+                patch.object(session.time, "monotonic", side_effect=lambda: now[0]), \
+                patch.object(session.time, "sleep", side_effect=lambda t: now.__setitem__(0, now[0]+t)), \
+                patch.object(session, "timing_ok", return_value=False), patch.object(session, "exclusive") as lock:
+            session.main("qualify")
+            lock.assert_not_called()
+            self.assertFalse(self.ready.exists())
+            self.assertEqual((self.d/"issue").read_text(), "timing")
+            self.assertEqual(now[0], 12)
+            with patch.object(session, "timing_ok", return_value=True), patch.object(session, "qualify") as proof:
+                session.monitor()
+                proof.assert_called_once()
+            session.issue("proof")
+            with patch.object(session,"qualify") as proof:
+                session.monitor()
+                proof.assert_not_called()
+
+    def test_abort_during_relock(self):
+        for mode in ("viewer", "normal"):
+            (self.d / "mode").write_text("dvbm")
+            (self.d / "hdmi.lease").unlink(missing_ok=True)
+            def tick(_):
+                if mode == "viewer":
+                    (self.d / "hdmi.lease").touch()
+                else:
+                    (self.d / "mode").write_text("normal")
+            with patch.object(session, "CONFIG", self.d), patch.object(session, "timing_ok", return_value=True), \
+                    patch.object(session.time, "sleep", side_effect=tick), patch.object(session, "exclusive") as lock:
+                session.main("qualify")
+                self.assertFalse(self.ready.exists())
+                lock.assert_not_called()
+
     def test_retry_requires_new_complete_proof(self):
         (self.d / "mode").write_text("dvbm")
         late = ValueError("missed repair deadline")
@@ -151,7 +217,7 @@ class TestRC2(unittest.TestCase):
                 session.qualify()
                 self.assertEqual(probe.call_count, 2)
                 self.assertTrue(self.ready.exists())
-            with patch.object(session, "qualify_pair", side_effect=lambda: (self.d / "hdmi.lease").touch()):
+            with patch.object(session, "qualify_pair", side_effect=lambda deadline: (self.d / "hdmi.lease").touch()):
                 session.main("qualify")
                 self.assertFalse(self.ready.exists())
             with patch.object(session, "qualify_pair") as probe:

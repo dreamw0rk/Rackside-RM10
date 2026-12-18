@@ -80,3 +80,7 @@ python3 stats.py baseline.rows replay.rows
 ```
 
 R is app receipt, D is decoder completion including the color hook and G is GPU completion. Report local medians and inclusive p95 after the first ten frame numbers. Playback startup can bunch submissions. Do not infer display cadence from a local replay, or subtract host and client clock values. GPU completion excludes physical scanout. Sender age is sampled every 30th job from its V4L2 buffer timestamp to AU preparation, before the socket write.
+
+### Optional background NEON for 2304 × 1440
+
+The [wide NEON experiment](chroma/README.md#wide-neon-sender-with-bounded-overrun-handling) provides a separate sender for the supervised RGB session and the corresponding HDMI measurement builds. It leaves the standard build unchanged.

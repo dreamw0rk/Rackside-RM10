@@ -10,9 +10,43 @@ static struct {
     uint8_t *base,*side;
     uint8_t dirty[NT4];
 } pool4;
+#ifdef RM10_ASYNC444
+static int inline15;
+static uint64_t finished15[WORKERS4];
+#endif
 static void run4(int n){
     int first=NY4*n/WORKERS4*TH4;
     int end=n+1==WORKERS4?FH4:NY4*(n+1)/WORKERS4*TH4;
+#ifdef ASYNC444
+    if(compare_rgb14){
+#ifdef RM10_ASYNC444
+        if(inline15){
+#ifdef RM10_OVERLAP444
+            wait_visible4(&visible4,current14);
+#endif
+            first=NY4*(n-1)/(WORKERS4-1)*TH4;
+            end=n==WORKERS4-1?FH4:NY4*n/(WORKERS4-1)*TH4;
+            compare14(pool4.rgb,pool4.ref,pool4.dirty,first,end);
+            finished15[n]=au_clock();
+            return;
+        }
+#endif
+#ifdef RM10_ASYNC444
+        if(cache->compact){
+            match15(&cache->patterns,pool4.rgb,pool4.ref,pool4.dirty,first,end);
+            return;
+        }
+#endif
+        compare14(pool4.rgb,pool4.ref,pool4.dirty,first,end);
+        return;
+    }
+#endif
+#ifdef CHROMA_NPU
+    if(pool4.rgb==(const uint8_t*)np14.ptr){
+        arrange14(pool4.side,pool4.ref,pool4.dirty,first,end);
+        return;
+    }
+#endif
     stripe4(pool4.rgb,pool4.base,pool4.side,pool4.ref,pool4.dirty,first,end);
 }
 static void *worker4(void *arg){

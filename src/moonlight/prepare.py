@@ -1,4 +1,4 @@
-"""Prepare a private copy of the pinned upstream transport with a one-Mac allowlist."""
+"""Prepare a private copy of the pinned upstream transport with an opt-in private LAN allowlist."""
 
 import hashlib
 import re
@@ -27,11 +27,12 @@ def patch(name, before, after, n=1):
 
 for path, count in [("webserver/mod.rs", 2), ("rtsp.rs", 1)]:
     text = (root / path).read_text()
-    # Require a single configured peer before handling TCP, including pairing.
+    # Only the TLS/HTTP control plane admits new clients.
+    admission = "lan::admit" if path.startswith("webserver/") else "rm10_allowed"
 
     changed, n = re.subn(
         r"(let \(connection, address\) = listener\s+\.accept\(\)\s+\.await\s+\.map_err\([^;]+;)",
-        r"\1\n                                if !super::rm10_allowed(address) { continue; }",
+        r"\1\n                                if !super::" + admission + "(address) { continue; }",
         text,
     )
     if n != count:
@@ -52,12 +53,25 @@ patch(
     "",
 )
 patch("server.rs", "mdns: Some(mdns),", "mdns: None,")
+(root / "lan.rs").write_bytes(Path("transport/lan.rs").read_bytes())
 with (root / "mod.rs").open("a") as f:
-    f.write("""
-fn rm10_allowed(addr: std::net::SocketAddr) -> bool {
-    std::env::var("RM10_PEER").ok().and_then(|s|s.parse().ok()) == Some(addr.ip())
-}
-""")
+    f.write("\nmod lan;\nuse lan::owns as rm10_allowed;\n")
+
+web = "webserver/mod.rs"
+patch(web, "let address = connection.local_addr()", "let remote = address; let address = connection.local_addr()", 2)
+patch(web, "server.serve(", "server.serve(remote,", 2)
+patch(web, "async fn serve(\n\t\t&self,", "async fn serve(\n\t\t&self, remote: SocketAddr,")
+patch(web, "self.launch(params, local_address).await", "self.launch(remote, params, local_address).await")
+patch(web, "async fn launch(\n\t\t&self,", "async fn launch(\n\t\t&self, remote: SocketAddr,")
+patch(web, ".initialize_session(SessionContext {", ".initialize_session(SessionContext { rm10_peer: remote,")
+patch("session/mod.rs", "pub struct SessionContext {", "pub struct SessionContext {\n    pub rm10_peer: std::net::SocketAddr,")
+patch("session/manager.rs", "self.session = None;", "crate::transport::moonlight::lan::set_owner(None); self.session = None;")
+patch("session/manager.rs", "let session = InitializedSession::new(", "let owner = context.rm10_peer; let session = InitializedSession::new(")
+patch("session/manager.rs", "guard.keys_tx = Some(tx);",
+      "crate::transport::moonlight::lan::set_owner(Some(owner)); guard.keys_tx = Some(tx);")
+for action in ("self.resume(params, local_address).await", "self.cancel().await"):
+    patch(web, action, 'if !super::rm10_allowed(remote) { return Ok(unauthorized("Not the active viewer.")); } ' + action)
+patch(web, "=> self.unpair(params).await,", "=> { if let Some(err) = self.verify_paired_client(&peer_cert_fingerprint) { return Ok(err); } self.unpair(params).await },", 2)
 control = "session/stream/control/mod.rs"
 patch(
     control,
@@ -100,7 +114,7 @@ patch(
     + "".join(
         f"<DisplayMode><Width>{w}</Width><Height>{h}</Height>"
         "<RefreshRate>60</RefreshRate></DisplayMode>"
-        for w, h in ((1920, 1080), (2560, 1440), (2304, 1440), (1920, 1200))
+        for w, h in ((1920, 1080), (2560, 1440), (2304, 1440), (1920, 1200), (3440, 1440))
     )
     + "</SupportedDisplayMode>",
 )
@@ -158,3 +172,19 @@ prepare_slices(root, patch)
 from transport import prepare_transport  # noqa: E402
 
 prepare_transport(root, patch)
+
+# Audio is requested per authenticated launch. A later resume with new
+# session keys must opt in again. All ordinary Moonlight clients get silence.
+patch("session/mod.rs","pub audio_channels: AudioChannels,", "pub audio_channels: AudioChannels,\n    pub rm10_audio: bool,")
+patch("webserver/mod.rs","keys: SessionKeys::new(remote_input_key, remote_input_key_id),",
+      """keys: SessionKeys::new(remote_input_key, remote_input_key_id),
+                rm10_audio: params.get("prizmaaudio").map(String::as_str) == Some("1"),""")
+patch("session/manager.rs", "context.keys = SessionKeys::Keys(keys);",
+      "context.keys = SessionKeys::Keys(keys);\n        context.rm10_audio = false;")
+patch("../../seam/stream.rs","pub encrypt_audio: bool,", "pub encrypt_audio: bool,\n    pub rm10_audio: bool,")
+patch("../web/server.rs","encrypt_audio: false,", "encrypt_audio: false,\n            rm10_audio: false,")
+patch("rtsp.rs","let audio_stream_context = AudioStreamContext {",
+      """let rm10_audio = self.session_manager.get_session_context().await.ok().flatten()
+            .is_some_and(|session| session.rm10_audio);
+        let audio_stream_context = AudioStreamContext {
+            rm10_audio,""")

@@ -84,7 +84,7 @@ def fmt():
     return call("v4l2-ctl", "-d", BRIDGE, "--get-subdev-fmt", "pad=0")
 
 
-def snapshot(label=""):
+def snapshot(label="", *, reader=None):
     # Avoid reading timing scratch space during lock. No DPHY / PLL writes.
     fields = lt.CONTROL + (
         (0x022E, 1),
@@ -93,7 +93,7 @@ def snapshot(label=""):
         (0xA050, 1),
         (0xA055, 1),
     )
-    v = lt.transfer(TOOL, fields)
+    v = (reader or lt.transfer)(TOOL, fields)
     require(
         v[0] == bytes.fromhex("1605") and v[1][:5] == lt.VERSION, "wrong silicon/fw"
     )
@@ -115,11 +115,14 @@ def verified(d, wh):
     return d["lock"] == 85 and d["wh"] == wh
 
 
-def quiet(wh, seconds, limit=23):
+def quiet(wh, seconds, limit=23, *, precise=False, unchanged=None):
     since = None
     until = time.monotonic() + limit
     while time.monotonic() < until:
-        time.sleep(0.3)
+        if not precise:
+            time.sleep(0.3)
+        if unchanged is not None and not unchanged():
+            return False
         try:
             ok = status() == wh
         except (ValueError, OSError, RuntimeError, sp.SubprocessError):
@@ -128,8 +131,13 @@ def quiet(wh, seconds, limit=23):
             since = None
         elif since is None:
             since = time.monotonic()
-        elif time.monotonic() - since >= seconds:
+        elif time.monotonic() >= since + seconds:
             return
+        if precise:
+            # Query immediately and align the last sample with the deadline.
+            # A failed sample invalidates the entire accumulated interval.
+            remaining = seconds if since is None else since + seconds - time.monotonic()
+            time.sleep(max(0, min(.3, remaining)))
     raise RuntimeError("no stable HDMI timing")
 
 
@@ -155,7 +163,7 @@ ORIGINAL = (0x18, 0xEC, 0, 0x24, 0x1E)
 TARGET = (0x23, 0, 3, 0x26, 0x24)
 
 
-def hardware(label):
+def hardware(label, *, reader=None):
     fields = (
         (0xB03A, 2),
         (0xB03E, 4),
@@ -165,7 +173,7 @@ def hardware(label):
         (0xC217, 1),
         (0xC212, 1),
     )
-    data = lt.transfer(TOOL, fields)
+    data = (reader or lt.transfer)(TOOL, fields)
     mode = tuple(block[-1] for block in [data[1], *data[3:]])
     # Full-range HDMI needs a distinct CSC control. Include it in the
     # checked, reversible profile instead of ignoring a prefix mismatch.

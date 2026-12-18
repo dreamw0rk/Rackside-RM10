@@ -12,8 +12,9 @@
 #include <sys/utsname.h>
 #include <unistd.h>
 
-#define W 2304
-#define H 1440
+#include "isp-size.h"
+#define W RM10_WIDTH
+#define H RM10_HEIGHT
 #include "isp-wrap.h"
 
 int main(int argc, char **argv) {

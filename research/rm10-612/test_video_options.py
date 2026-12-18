@@ -39,7 +39,7 @@ class TestVideoOptions(unittest.TestCase):
             c.DEFAULT.replace("150.", "0."),
             c.DEFAULT[:-1] + "3501",
             c.DEFAULT.replace("2304x1440", "3840x2160"),
-            "video.1920x1080.1.0.9.20.350.2000.2500",
+            "video.1920x1081.1.0.9.20.350.2000.2500",
         ):
             with self.assertRaises(SystemExit):
                 c.parse_video(t)
@@ -75,7 +75,7 @@ class TestVideoOptions(unittest.TestCase):
     def test_corrupt_or_missing_profile_keeps_hdmi_available(self):
         c.restore_video()
         self.assertFalse(self.profile.exists())
-        for data in (b"\xff", b"x"*128, b"1 40 9 20", b"1 40 9 30 150 5000 0 1920x1080\n",
+        for data in (b"\xff", b"x"*128, b"1 40 9 20", b"1 40 9 30 150 5000 0 1920x1081\n",
                      b"0 0 9 20 150 5000 0 -W\n", b"0 0 9 20 150 5000 0 1920x1200"):
             self.profile.write_bytes(data)
             c.restore_video()
@@ -106,6 +106,21 @@ class TestVideoOptions(unittest.TestCase):
         ):
             c.apply_web(c.DEFAULT)
         self.assertFalse((self.run / "video").exists())
+
+    def test_ultrawide_timing(self):
+        text = "Active width: 3440\nActive height: 1440\nprogressive (40.00 frames per second)"
+        for rate in ("40.00", "39.99", "50.00", "30.00"):
+            with patch.object(c.sp, "check_output", return_value=text.replace("40.00", rate)):
+                self.assertEqual(c.timing(), "3440x1440" if rate in ("40.00", "39.99") else "")
+
+    def test_color_modes(self):
+        for size in c.TIMINGS:
+            action = f"video.{size}.1.0.9.20.350.2000.2500"
+            if size == "3440x1440":
+                with self.assertRaises(ValueError):
+                    c.validate_video(action)
+            else:
+                self.assertEqual(c.validate_video(action)["adaptive"], 1)
 
     def test_timing_profiles(self):
         for size, flag in c.TIMINGS.items():

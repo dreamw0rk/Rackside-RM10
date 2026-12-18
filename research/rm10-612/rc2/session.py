@@ -50,11 +50,75 @@ def lease(now=None):
     return None
 
 
-def valid_timing(text):
-    return (bool(re.search(r"Active width:\s+2304\b", text))
-            and bool(re.search(r"Active height:\s+1440\b", text))
+SIZES = ("2304x1440", "1920x1080", "1920x1200", "2560x1440", "3440x1440")
+FEATURE = Path("/sys/module/video_rkisp/parameters/rm10_modes")
+
+
+def configured_size():
+    try:
+        fields = (RUN / "video").read_text(encoding="ascii").split()
+    except FileNotFoundError:
+        return SIZES[0]
+    if len(fields) != 8 or fields[-1] not in SIZES:
+        raise ValueError("Invalid HDMI profile")
+    return fields[-1]
+
+
+def workers(size):
+    if size == SIZES[0]:
+        return DV
+    if size == "3440x1440" or size not in SIZES or FEATURE.read_text().strip() != "1":
+        raise ValueError("Kernel does not support the requested DVBM mode")
+    return DV / size
+
+
+def valid_timing(text, size="2304x1440"):
+    if size not in SIZES:
+        return False
+    width, height = size.split("x")
+    rate = r"(?:39\.9\d|40\.0[01])" if size == "3440x1440" else r"(?:59\.9\d|60\.0[01])"
+    return (bool(re.search(rf"Active width:\s+{width}\b", text))
+            and bool(re.search(rf"Active height:\s+{height}\b", text))
             and "progressive" in text
-            and bool(re.search(r"\((?:59\.9\d|60\.00) frames per second\)", text)))
+            and bool(re.search(rf"\({rate} frames per second\)", text)))
+
+
+class TimingUnavailable(RuntimeError):
+    """No qualified input yet. No route or MPP error is retryable here."""
+
+
+def timing_ok(timeout=2):
+    try:
+        text = sp.check_output(["v4l2-ctl", "-d", "/dev/kvmd-video-subdev", "--query-dv-timings"],
+                               text=True, stderr=sp.DEVNULL, timeout=timeout)
+    except (sp.CalledProcessError, sp.TimeoutExpired):
+        return False
+    return valid_timing(text, configured_size())
+
+
+def idle_for_proof():
+    check((CONFIG / "mode").read_text().strip() == "dvbm", "Mode changed")
+    check(not (STATE / "hdmi.lease").exists(), "Viewer connected")
+
+
+def wait_signal(deadline):
+    # Wait outside the camera lock. A hotplug can publish one good timing
+    # between two bad ones. Require consecutive samples before taking CIF.
+    consecutive = polls = 0
+    while time.monotonic() < deadline:
+        idle_for_proof()
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
+        consecutive = consecutive + 1 if timing_ok(min(2, left)) else 0
+        polls += 1
+        if consecutive >= 2 and time.monotonic() <= deadline:
+            idle_for_proof()
+            if polls > 2:
+                print(f"HDMI stable after {polls} timing checks", flush=True)
+            return
+        time.sleep(min(.25 if consecutive else .5, max(0, deadline - time.monotonic())))
+    raise TimingUnavailable("Need the selected progressive HDMI timing")
 
 
 def preflight():
@@ -66,17 +130,20 @@ def preflight():
     check(int(Path("/sys/class/thermal/thermal_zone0/temp").read_text()) < 76500, "Hot device")
     check(PACK.read_text().strip() == "N", "Unexpected pixel packing")
     check(stat.S_ISCHR(Path("/dev/rm10-dvbm").lstat().st_mode), "No hardware gate")
-    text = sp.check_output(["v4l2-ctl", "-d", "/dev/kvmd-video-subdev", "--query-dv-timings"],
-                           text=True, timeout=2)
-    check(valid_timing(text), "Need 2304x1440 progressive 60 Hz")
+    if not timing_ok():
+        raise TimingUnavailable("Need the selected progressive HDMI timing")
     return isp_lab.mainpath()
 
 
 @contextmanager
-def exclusive():
+def exclusive(*, idle=False):
     with (DV / "picture").open("rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if idle:
+            idle_for_proof()
         node = preflight()
+        if idle:
+            idle_for_proof()
         check(WIRE.read_text().strip() == "0", "Non-default CIF route")
         try:
             OWNER.touch(mode=0o600)
@@ -90,8 +157,10 @@ def exclusive():
 
 def proof(variant):
     check(variant in (68, 27), "Invalid control")
-    isp_lab.ROOT = DV
-    isp_lab.CHILD.update(cwd=DV)
+    import ids_stats
+    ids_stats.HEIGHT = int(configured_size().split("x")[1])
+    isp_lab.ROOT = workers(configured_size())
+    isp_lab.CHILD.update(cwd=isp_lab.ROOT)
     os.environ["RM10_ID_START"] = str(variant)
     os.environ["RM10_ID_COUNT"] = "1"
     isp_lab.run("ids", check_idle=preflight)
@@ -108,13 +177,17 @@ def qualify():
     READY.unlink(missing_ok=True)
     if (CONFIG / "mode").read_text().strip() != "dvbm":
         return
+    if configured_size() == "3440x1440":
+        # The ISP can pass the proof but stall on the first live frames.
+        issue("fullframe")
+        return
     issue("checking")
     started = time.monotonic()
     for attempt in range(3):
         try:
-            check(not (STATE / "hdmi.lease").exists(), "Viewer connected")
-            qualify_pair()
-            check(not (STATE / "hdmi.lease").exists(), "Viewer connected")
+            idle_for_proof()
+            qualify_pair(started + 34)
+            idle_for_proof()
             break
         except ValueError as error:
             transient = isinstance(error, BoundarySample) or str(error) == "missed repair deadline"
@@ -127,15 +200,25 @@ def qualify():
     print("DVBM phase and producer identity verified", flush=True)
 
 
-def qualify_pair():
-    with exclusive():
+def qualify_pair(deadline):
+    # Leave headroom for reset within the unit's 40 s start timeout.
+    wait_signal(min(time.monotonic() + 12, deadline - 6))
+    with exclusive(idle=True):
+        size = configured_size()
+        workers(size)
         results = []
         for variant in (68, 27):
+            idle_for_proof()
+            remaining = deadline - time.monotonic()
+            check(remaining > 0, "Proof budget exhausted")
             path = RUN / f"proof-{variant}"
             with path.open("wb") as output:
                 sp.run([sys.executable, "-I", "-B", __file__, str(variant)],
-                       stdout=output, check=True, timeout=15)
+                       stdout=output, check=True, timeout=min(15, remaining))
             results.append(path)
+        check(size == configured_size() and timing_ok(), "HDMI changed during proof")
+        import ids_stats
+        ids_stats.HEIGHT = int(size.split("x")[1])
         report = audit(results)
         if undersampled(report):
             raise BoundarySample("Too few progress samples")
@@ -165,7 +248,7 @@ def serve(key):
             env["RM10_SESSION_TRACE"] = "1"
             output = stack.enter_context((RUN / "session.rows").open("wb"))
         print("DVBM start", *key, flush=True)
-        with sp.Popen([DV / "picture", "23", "0", "direct"], env=env, pass_fds=descriptors,
+        with sp.Popen([workers(configured_size()) / "picture", "23", "0", "direct"], env=env, pass_fds=descriptors,
                       stdin=sp.DEVNULL, stdout=output, **CHILD) as worker:
             try:
                 while worker.poll() is None:
@@ -200,6 +283,15 @@ def wait_idle():
 
 
 def monitor():
+    # A source booting alongside the KVM may outlive the foreground
+    # timeout. The fallback remains usable until idle and stable. Only
+    # timing failures may trigger this one deferred proof.
+    reason = RUN / "issue"
+    if (not READY.exists() and reason.exists() and reason.read_text().strip() == "timing"
+            and (CONFIG / "mode").read_text().strip() == "dvbm"):
+        wait_signal(time.monotonic() + 90)
+        idle_for_proof()
+        qualify()
     recovered = False
     while READY.is_file():
         key = lease()
@@ -237,7 +329,7 @@ def main(cmd):
         except Exception as error:
             READY.unlink(missing_ok=True)
             issue("busy" if isinstance(error, BlockingIOError) or str(error) == "CIF busy"
-                  else "timing" if str(error).startswith("Need 2304")
+                  else "timing" if isinstance(error, TimingUnavailable)
                   else "proof" if cmd == "qualify" else "stream")
             print("Completed-frame fallback:", error, flush=True)
     elif cmd == "reset":

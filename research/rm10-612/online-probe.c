@@ -11,6 +11,9 @@
 
 static int gate, phase;
 static unsigned marker, marker_done, lead;
+// The ungated 1920-wide negative control can finish before line 608.
+// Move both the repair deadline and the poisoned band earlier together.
+enum { POISON = W==1920 ? 448 : 768 };
 static unsigned char valid_y[W*64], valid_uv[W*64];
 static uint64_t marker_ns;
 
@@ -111,13 +114,13 @@ static void *watch(void *opaque) {
                 uint8_t *src=mpp_buffer_get_ptr(dma);
                 CHECK(!mpp_buffer_sync_begin(dma));
                 if (phase) {
-                    memcpy(src + W*768, valid_y, sizeof(valid_y));
-                    memcpy(src + UV + W*384, valid_uv, sizeof(valid_uv));
+                    memcpy(src + W*POISON, valid_y, sizeof(valid_y));
+                    memcpy(src + UV + W*(POISON/2), valid_uv, sizeof(valid_uv));
                 } else {
                     for(int i=0;i<W*64;i++) {
-                        int j=W*768+i;
+                        int j=W*POISON+i;
                         src[j]=(j/W*7+j%W/16*9+j/13) & 255;
-                        j=UV+W*384+i;
+                        j=UV+W*(POISON/2)+i;
                         src[j]=(j/W*7+j%W/16*9+j/13) & 255;
                     }
                 }
@@ -166,7 +169,7 @@ int main(int argc,char **argv) {
         CHECK(lead==0 || lead==1 || (lead>=12500 && lead<=15500));
         phase=number(argv[5]);
         CHECK((path==RM10_OBSERVE || path==RM10_PASSIVE) &&
-              (phase==64 || phase==608 || phase==640));
+              (phase==64 || phase==POISON-160 || phase==POISON-128));
     }
     setvbuf(stdout,NULL,_IOLBF,0);
     Encoder *a=ve_create(W,H,265,LAB_RATE,60), *b=ve_create(W,H,265,LAB_RATE,60);
@@ -181,11 +184,11 @@ int main(int argc,char **argv) {
     if (hold_us || phase) {
         CHECK(!mpp_buffer_sync_begin(in));
         if (phase) {
-            memcpy(valid_y, src + W*768, sizeof(valid_y));
-            memcpy(valid_uv, src + UV + W*384, sizeof(valid_uv));
+            memcpy(valid_y, src + W*POISON, sizeof(valid_y));
+            memcpy(valid_uv, src + UV + W*(POISON/2), sizeof(valid_uv));
         }
-        memset(src+W*768,0,W*64);
-        memset(src+UV+W*384,255,W*64);
+        memset(src+W*POISON,0,W*64);
+        memset(src+UV+W*(POISON/2),255,W*64);
         CHECK(!mpp_buffer_sync_end(in));
     }
     if (variant==27 || variant==68) {

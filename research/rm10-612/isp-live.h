@@ -59,6 +59,7 @@ static void *report_live(void *unused) {
     }
     return NULL;
 }
+#include "live-rate.h"
 // Keep the larger limit private to live capture. Other probes also use
 // number() for file descriptors, register selectors and buffer indices.
 static int isp_live(const char *length,const char *dest,int refresh) {
@@ -111,13 +112,16 @@ static int isp_live(const char *length,const char *dest,int refresh) {
         isp_watch=1;
         CHECK(!pthread_create(&watcher,NULL,report_live,NULL));
     }
+    struct live_rate live={.fd=-1};
+    if(session) rate_open(&live,kbps,enc);
     unsigned prev=0;
     uint64_t previous_sof=0;
     unsigned active_mode=variant;
     uint64_t total=0, gaps=0, early=0;
     int ended=0;
     for(uint64_t i=0;session || i<(uint64_t)frames;i++) {
-        int force=0;
+        int force=live.refresh;
+        live.refresh=0;
         if(!local && !ended) {
             uint8_t cmd[64];
             ssize_t got=recv(wire,cmd,sizeof(cmd),MSG_DONTWAIT);
@@ -207,16 +211,18 @@ static int isp_live(const char *length,const char *dest,int refresh) {
         }
         if(!local) {
 #ifdef VE_ADAPTIVE
-            n=augment(extra,x.sof,end,out,n,key);
+            n=augment(extra,x.sof,end,out,n,key,live.level!=0);
 #endif
             publish(x.seq,x.sof,end,out,n,key,NULL,parts.prefix.n);
             if(wire<0) ended=1;
+            else if(live.fd>=0 && !(total%8)) rate_boundary(&live,enc);
         }
     }
     if(local) {
         isp_watch=0;
         CHECK(!pthread_join(watcher,NULL));
     }
+    if(live.fd>=0) { close(live.fd); unlink(live.path); }
     ve_free(enc);
 #ifdef VE_ADAPTIVE
     side_finish(extra);

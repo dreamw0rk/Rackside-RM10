@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 
-SIZES = ((1920, 1080), (2560, 1440), (2304, 1440), (1920, 1200))
+SIZES = ((1920, 1080), (2560, 1440), (2304, 1440), (1920, 1200), (3440, 1440))
 
 
 def publish_lease(path, kbps):

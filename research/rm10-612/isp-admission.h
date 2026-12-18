@@ -2,8 +2,19 @@
 #ifndef RM10_ISP_ADMISSION_H
 #define RM10_ISP_ADMISSION_H
 
+#ifdef __KERNEL__
+#include <linux/moduleparam.h>
+/* Read-only evidence that admission is compiled in. Never a bypass. */
+static unsigned int rm10_admission = 1;
+module_param(rm10_admission, uint, 0444);
+static unsigned int rm10_rearms;
+module_param(rm10_rearms, uint, 0444);
+static unsigned int rm10_fresh;
+module_param(rm10_fresh, uint, 0444);
+#endif
+
 /*
- * Only the 2304x1440 lab path. A retained FIFO follows the last successful
+ * A retained FIFO follows the last successful
  * completion. A fresh FIFO follows the producer sample taken at attach.
  * The IRQ can advance while the hardware poll sleeps. Validate both IDs
  * after taking the lock again, before writing the consumer frame ID.

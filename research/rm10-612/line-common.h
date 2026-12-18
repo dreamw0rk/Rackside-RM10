@@ -20,7 +20,8 @@
 #define VE_LAB_BAND 1
 #include "../nv12/stream/venc.c"
 
-enum { W = 2304, H = 1440, UV = W*H, FULL = UV*3/2, BUFS = 6 };
+#include "isp-size.h"
+enum { W = RM10_WIDTH, H = RM10_HEIGHT, UV = W*H, FULL = UV*3/2, BUFS = 6 };
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"probe failed at %d (%s), errno %d\n", \
     __LINE__, #x, errno); exit(1); } } while (0)
 static inline int64_t ns(void) {

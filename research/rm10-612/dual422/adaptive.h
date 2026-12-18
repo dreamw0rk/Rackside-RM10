@@ -8,7 +8,7 @@
 #include "extension.h"
 #ifdef VE_BLOCK422
 #include "blocks.h"
-_Static_assert(W==2304 && H==1440 && AH==480,"block profile");
+_Static_assert(GRID_COUNT<=2430 && AH*3==H,"block profile");
 #endif
 #include <sys/prctl.h>
 #include <sys/syscall.h>
@@ -62,6 +62,7 @@ static void side_worker(int sock,struct tuning t) {
 #ifdef VE_ISP_SCHEDULE
     const char *reuse=getenv("RM10_REUSE");
     int cache_active=reuse && !strcmp(reuse,"1");
+    (void)cache_active;
     const int job_trace=getenv("RM10_SESSION_TRACE")!=NULL;
 #endif
     struct side_cam cam;
@@ -277,9 +278,12 @@ static void side_finish(struct enhancement *s) {
 // Match the same ISP SOF, or the previous one with a decoder equality guard.
 // On this board selfpath timestamps differ by 1–4 us from the main path.
 // No wait while moving. A missed deadline leaves an ordinary HEVC picture.
-static int augment(struct enhancement *s,int64_t sof,int64_t end,uint8_t *out,int n,int key) {
+static int augment(struct enhancement *s,int64_t sof,int64_t end,uint8_t *out,int n,int key,int paused) {
     if(!s || s->sock<0) return n;
-    int64_t limit=end+1000LL*s->deadline_us;
+    // Keep draining matching sidepath decisions during congestion, so
+    // resuming never serves stale UV or a reference-only SEI to the client.
+    if(paused) s->published=0;
+    int64_t limit=paused ? end : end+1000LL*s->deadline_us;
     int64_t prev=s->prev_sof;
     s->prev_sof=sof;
     for(int tries=0;tries<8;tries++) {
@@ -321,9 +325,10 @@ static int augment(struct enhancement *s,int64_t sof,int64_t end,uint8_t *out,in
 #endif
             s->cache_id=d->generation;
         }
+        if(paused) continue;
         // Zero-wait mode can use the previous capture only if the receiver
         // also verifies the two decoded base frames are byte-identical.
-        int delayed=!s->deadline_us && sof>prev && sof-prev<19000000 && prev &&
+        int delayed=!s->deadline_us && sof>prev && sof-prev<(W==3440?23000000:19000000) && prev &&
                     llabs(d->sof-prev)<250000;
         if(!delayed && d->sof<sof-250000) continue;
         if(d->sof>sof+250000) break;

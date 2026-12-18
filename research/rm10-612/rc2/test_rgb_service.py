@@ -159,5 +159,356 @@ class TestRGB(unittest.TestCase):
             write.assert_called_with([(0xB044, 0xd0)])
 
 
+    def wide_env(self, irqs=None, divider=0x33, lock=0x55):
+        root = self.hw.RUN
+        before = (0x23, 0xfc, 0, 0x24, 0x1e, 0)
+        target = (0x33, 0, 0, 0x26, 0x24, 4)
+        guard = Mock(side_effect=irqs) if irqs else Mock(return_value=7)
+        fn = self.m["prepare_wide"]
+        env = fn.__globals__
+        ctx = patch.dict(env, FULL=True, SIZE=env["WIDE"], AVI="12080800", bridge_irq=guard,
+                         time=types.SimpleNamespace(monotonic=env["time"].monotonic, sleep=Mock()))
+        ctx.start()
+        self.addCleanup(ctx.stop)
+        hw = self.hw
+        for name in ("RESET", "ACTIVE", "DIRTY", "MOD"):
+            setattr(hw, name, root / name)
+        hw.RESET.touch()
+        hw.ACTIVE.touch()
+        hw.ORIGINAL, hw.TARGET = before, target
+        hw.REGS = (0xb041, 0xa055, 0xa057, 0xc217, 0xc212, 0xa050)
+        hw.NORMAL, hw.ORIG = (30, 36), (1, 1)
+        hw.ready = lambda: True
+        hw.status = lambda: env["SIZE"]
+        hw.hardware = lambda label, **kwargs: before
+        hw.verified = lambda d, size: True
+        hw.snapshot = Mock(return_value=dict(tx=hw.NORMAL, mode=hw.ORIG, avi=env["AVI"], csc=[0,252]))
+        hw.clock_state = lambda label: 0xd0
+        hw.quiet = Mock()
+        hw.event = Mock()
+        hw.TOOL = "fixture"
+        hw.lt = types.SimpleNamespace(**runpy.run_path(str(HERE.parent/"rgb888/lt_read.py")))
+        hw.lt.transfer = Mock(return_value=(bytes([divider]), bytes([lock]), bytes.fromhex("12080800")))
+        hw.call = Mock(return_value="33 00 00 24 00 00 00 00 26 04")
+        return fn
+
+    def test_preflight_reads_are_bounded_and_ordered(self):
+        fn = self.wide_env()
+        fields = tuple((0xc200+i,1) for i in range(11))
+        read = self.hw.lt.transfer
+        read.side_effect = lambda tool, batch: [bytes([reg&255]) for reg, _ in batch]
+        self.assertEqual(self.m["wide_read"]("fixture", fields), [bytes([i]) for i in range(11)])
+        self.assertEqual([len(c.args[1]) for c in read.call_args_list], [4,4,3])
+        self.assertEqual(fn.__globals__["time"].sleep.call_count, 2)
+
+    def test_quiet_keeps_duration_after_failed_timing(self):
+        lab, _ = self.armed_relock()
+        env = lab.__globals__
+        ticks = [0.]
+        clock = types.SimpleNamespace(monotonic=lambda: ticks[0],
+                                      sleep=lambda s: ticks.__setitem__(0,ticks[0]+s))
+        wh = (2304,1440)
+        reads = Mock(side_effect=[wh,None]+[wh]*10)
+        with patch.dict(env, time=clock, status=reads):
+            env["quiet"](wh,.55,3,precise=True)
+            self.assertAlmostEqual(ticks[0],1.15)
+            self.assertEqual(reads.call_count,5)
+            self.assertIs(env["quiet"](wh,.55,3,precise=True,unchanged=lambda:False),False)
+            self.assertEqual(reads.call_count,5)
+
+    def test_irq_while_waiting_discards_source_without_writing(self):
+        fn = self.wide_env()
+        self.hw.quiet.side_effect = [None,False,None,None,None,None]
+        self.assertEqual(fn(),7)
+        self.assertEqual(self.hw.snapshot.call_count,2)
+        self.hw.call.assert_called_once()
+
+    def test_paced_snapshot_and_profile_match_original_reads(self):
+        self.wide_env()
+        lab, _ = self.armed_relock()
+        env = lab.__globals__
+        regs = {
+            0xa000:"1605", 0xd20c:"492503030155", 0xc20c:"0900", 0xc206:"05a0",
+            0xc212:"1e", 0xc217:"24", 0x022e:"01", 0x0237:"01", 0xc071:"12080800",
+            0xa050:"00", 0xa055:"fc", 0xa057:"00", 0xb03a:"3801", 0xb03e:"10101023",
+        }
+        def fixture(tool, fields):
+            data = [bytes.fromhex(regs[reg]) for reg, _ in fields]
+            self.assertEqual(list(map(len, data)), [count for _,count in fields])
+            return data
+        self.hw.lt.transfer.side_effect = fixture
+        with patch.dict(env, event=Mock(), REGS=self.hw.REGS), patch.object(env["lt"], "transfer", fixture):
+            reader = self.m["wide_read"]
+            obs = env["snapshot"](reader=reader)
+            self.assertEqual(obs, env["snapshot"]())
+            self.assertTrue(env["verified"](obs,(2304,1440)))
+            self.assertEqual(obs["mode"], self.hw.ORIG)
+            self.assertEqual(env["hardware"]("init",reader=reader), self.hw.ORIGINAL)
+            self.assertEqual(env["hardware"]("init"), self.hw.ORIGINAL)
+        self.assertEqual([len(c.args[1]) for c in self.hw.lt.transfer.call_args_list], [4,4,3,4,3])
+
+    def test_repeated_relocks_share_a_bounded_passive_wait(self):
+        fn = self.wide_env([1,2, 2,2,2, 2,2,2])
+        self.assertEqual(fn(),2)
+        calls=self.hw.quiet.call_args_list
+        self.assertEqual(calls[0].args[2],9)
+        self.assertEqual(calls[1].args[2],16)
+        self.hw.call.assert_called_once()
+
+    def test_preflight_deadline_expired_prevents_commit(self):
+        fn = self.wide_env()
+        clock = fn.__globals__["time"]
+        clock.monotonic = Mock(side_effect=[0,0,0,0,43])
+        with self.assertRaisesRegex(RuntimeError, "wide no longer idle"):
+            fn()
+        self.hw.call.assert_not_called()
+        self.assertFalse(self.hw.DIRTY.exists())
+
+    def test_preflight_read_error_aborts_before_dirty(self):
+        fn = self.wide_env()
+        self.hw.lt.transfer.side_effect = [list(range(4)), OSError("fixture")]
+        self.hw.snapshot.side_effect = lambda label, reader: reader("fixture", tuple(range(11)))
+        with self.assertRaisesRegex(OSError, "fixture"):
+            fn()
+        self.assertEqual(self.hw.lt.transfer.call_count,2)
+        self.hw.call.assert_not_called()
+        self.assertFalse(self.hw.DIRTY.exists())
+
+    def test_gate_released_single_commit(self):
+        fn = self.wide_env()
+        self.assertEqual(fn(), 7)
+        hw = self.hw
+        self.assertTrue(hw.DIRTY.is_file())
+        hw.call.assert_called_once()
+        words = list(hw.call.call_args.args[4:])
+        self.assertEqual(words[:6], hw.lt.gate(True))
+        self.assertEqual(words[-6:], hw.lt.gate(False))
+        self.assertEqual(sum(w.startswith(("w","r")) for w in words),24)
+        bank = None
+        reads, writes = [], []
+        chunks = iter(words[6:-6])
+        for op in chunks:
+            offset = int(next(chunks),16)
+            if op == "w1@0x2b":
+                reads.append((bank*256+offset,next(chunks)))
+                continue
+            self.assertEqual(op, "w2@0x2b")
+            val = int(next(chunks),16)
+            if offset == 0xff:
+                bank = val
+            else:
+                writes.append((bank*256+offset, val))
+        self.assertEqual(writes, list(zip(hw.REGS,hw.TARGET)))
+        self.assertEqual(reads, [(0xb041,"r1"), (0xa055,"r1"), (0xa057,"r1"),
+                                 (0xc212,"r6"), (0xa050,"r1")])
+        hw.lt.transfer.assert_called_once_with(hw.TOOL, ((0xb041,1),(0xd211,1),(0xc071,4)))
+
+    def test_irq_during_preflight_rechecks_before_single_write(self):
+        fn = self.wide_env([1,2, 2,2,2, 2,2,2])
+        self.assertEqual(fn(),2)
+        self.assertEqual(self.hw.snapshot.call_count,2)
+        self.hw.call.assert_called_once()
+
+    def test_transient_firmware_modes_never_authorize_writes(self):
+        fn = self.wide_env()
+        ok = self.hw.snapshot.return_value
+        self.hw.snapshot.side_effect = [dict(ok,mode=[1,255]),dict(ok,mode=[0,1]),ok]
+        self.assertEqual(fn(),7)
+        self.assertEqual(self.hw.snapshot.call_count,3)
+        self.hw.call.assert_called_once()
+
+    def test_observed_relock_then_unsettled_second_mode_byte(self):
+        fn = self.wide_env([1,1,2, 2,2, 2,2,2,2,2,2])
+        ok = self.hw.snapshot.return_value
+        self.hw.snapshot.side_effect = [ok,dict(ok,mode=(1,0)),ok]
+        self.assertEqual(fn(),2)
+        self.assertEqual(self.hw.snapshot.call_count,3)
+        self.hw.call.assert_called_once()
+
+    def test_transient_with_changed_tx_rejected_without_waiting(self):
+        fn = self.wide_env()
+        self.hw.snapshot.return_value.update(mode=(1,0),tx=(36,38))
+        with self.assertRaisesRegex(RuntimeError, "unqualified"):
+            fn()
+        self.assertEqual(self.hw.snapshot.call_count,1)
+        self.hw.call.assert_not_called()
+
+    def test_persistent_transient_expires_without_programming(self):
+        fn = self.wide_env()
+        self.hw.snapshot.return_value["mode"] = [1,255]
+        with self.assertRaisesRegex(RuntimeError, "no stable source"):
+            fn()
+        self.hw.call.assert_not_called()
+        self.assertFalse(self.hw.DIRTY.exists())
+
+    def test_transient_does_not_hide_unqualified_avi(self):
+        fn = self.wide_env()
+        self.hw.snapshot.return_value.update(mode=[1,255],avi="12280410")
+        with self.assertRaisesRegex(RuntimeError, "unqualified"):
+            fn()
+        self.assertEqual(self.hw.snapshot.call_count,1)
+        self.hw.call.assert_not_called()
+
+    def test_repeated_source_change_writes_nothing(self):
+        fn = self.wide_env([0,1, 1,2, 2,3, 3,4, 4,5])
+        with self.assertRaisesRegex(RuntimeError, "no stable source"):
+            fn()
+        self.hw.call.assert_not_called()
+        self.assertFalse(self.hw.DIRTY.exists())
+
+    def recovery_env(self, irqs):
+        fn = self.wide_env(irqs)
+        root = self.hw.RUN
+        env = fn.__globals__
+        owner, route = root/"owned", root/"video-copy"
+        owner.write_bytes(b"wide")
+        route.write_bytes(self.video)
+        out, wire = root/"output", root/"wire"
+        out.write_text("disconnected")
+        wire.write_text("0")
+        env["session"].OWNER = root/"isp"
+        env["session"].WIRE = wire
+        ctx = patch.dict(env, OWNED=owner, PROJECTION=route, LOOP_OUT=out)
+        ctx.start()
+        self.addCleanup(ctx.stop)
+        return fn
+
+    def test_polled_reacquisition_after_one_irq(self):
+        # Real loss with mode restored by the driver's FW_CHECK_MS poll.
+        fn = self.recovery_env([349]*4 + [350]*9)
+        self.assertEqual(fn(),350)
+        self.assertEqual(self.hw.snapshot.call_count,2)
+        self.assertEqual(self.hw.call.call_count,2)
+
+    def test_single_irq_without_mode_never_rearms(self):
+        fn = self.recovery_env([7]*4 + [8]*9)
+        self.hw.quiet.side_effect = [None,None,None,RuntimeError("no stable HDMI timing")]
+        with self.assertRaisesRegex(RuntimeError, "no stable HDMI timing"):
+            fn()
+        self.hw.call.assert_called_once()
+
+    def test_irq_counter_rollback_never_rearms(self):
+        fn = self.recovery_env([7]*4 + [2]*9)
+        with self.assertRaisesRegex(RuntimeError, "no new HDMI interrupt"):
+            fn()
+        self.hw.call.assert_called_once()
+
+    def test_one_edge_with_stale_rgb_cannot_repeat(self):
+        fn = self.recovery_env([7]*4 + [8]*9)
+        self.hw.hardware = Mock(side_effect=[self.hw.ORIGINAL, self.hw.TARGET])
+        with self.assertRaisesRegex(RuntimeError, "unqualified"):
+            fn()
+        self.hw.call.assert_called_once()
+
+    def test_one_edge_with_new_avi_is_refused(self):
+        fn = self.recovery_env([7]*4 + [8]*9)
+        source = self.hw.snapshot.return_value
+        self.hw.snapshot.side_effect = [source,dict(source,avi="12280410")]
+        with self.assertRaisesRegex(RuntimeError, "unqualified"):
+            fn()
+        self.hw.call.assert_called_once()
+
+    def test_verified_firmware_reset_allows_one_rearm(self):
+        fn = self.recovery_env([7]*4 + [8,8] + [9]*7)
+        self.assertEqual(fn(),9)
+        self.assertEqual(self.hw.call.call_count,2)
+        self.assertEqual(self.hw.snapshot.call_count,2)
+        self.assertTrue(self.hw.DIRTY.is_file())
+
+    def test_relock_during_read_only_requalification(self):
+        fn = self.recovery_env([10]*4 + [11]*5 + [12] + [12]*6)
+        self.assertEqual(fn(),12)
+        self.assertEqual(self.hw.snapshot.call_count,3)
+        self.assertEqual(self.hw.call.call_count,2)
+
+    def test_second_loss_is_terminal(self):
+        fn = self.recovery_env([7]*4 + [8,8] + [9]*5 + [10,10])
+        with self.assertRaisesRegex(RuntimeError, "repeated HDMI"):
+            fn()
+        self.assertEqual(self.hw.call.call_count,2)
+
+    def test_no_rearm_on_partial_reset(self):
+        fn = self.recovery_env([7]*4 + [8,8] + [9]*7)
+        self.hw.hardware = Mock(side_effect=[self.hw.ORIGINAL,(0x23,0,0,0x26,0x24,4)])
+        with self.assertRaisesRegex(RuntimeError, "unqualified"):
+            fn()
+        self.hw.call.assert_called_once()
+
+    def test_no_rearm_on_changed_clock(self):
+        fn = self.recovery_env([7]*4 + [8,8] + [9]*7)
+        self.hw.clock_state = Mock(side_effect=[0xd0,0xd1])
+        with self.assertRaisesRegex(RuntimeError, "source changed"):
+            fn()
+        self.hw.call.assert_called_once()
+
+    def test_no_rearm_on_viewer(self):
+        fn = self.recovery_env([7]*4 + [8,8])
+        fn.__globals__["session"].WIRE.write_text("1")
+        with self.assertRaisesRegex(RuntimeError, "ownership"):
+            fn()
+        self.hw.call.assert_called_once()
+
+    def test_timeout_without_edge_never_rearms(self):
+        fn = self.recovery_env([7]*6)
+        self.hw.quiet.side_effect = [None,None,RuntimeError("no stable HDMI timing")]
+        with self.assertRaisesRegex(RuntimeError, "no stable HDMI timing"):
+            fn()
+        self.hw.call.assert_called_once()
+
+    def test_reject_partial_readback_before_loading_module(self):
+        fn = self.wide_env()
+        self.hw.call.return_value = self.hw.call.return_value.replace("33 00", "23 00")
+        with self.assertRaisesRegex(RuntimeError, "readback mismatch"):
+            fn()
+        self.hw.lt.transfer.assert_not_called()
+        self.assertTrue(self.hw.DIRTY.exists())
+
+    def test_reject_late_divider_change(self):
+        fn = self.wide_env(divider=0x23)
+        with self.assertRaisesRegex(RuntimeError, "wide divider"):
+            fn()
+        self.hw.call.assert_called_once()
+        self.assertTrue(self.hw.DIRTY.exists())
+
+    def test_late_avi_change_is_terminal(self):
+        fn = self.wide_env()
+        self.hw.lt.transfer.return_value = (bytes([0x33]), bytes([0x55]), bytes.fromhex("12280410"))
+        with self.assertRaisesRegex(RuntimeError, "AVI changed"):
+            fn()
+        self.hw.call.assert_called_once()
+
+    def test_incomplete_reply_is_terminal(self):
+        fn = self.wide_env()
+        self.hw.call.return_value = "33 00"
+        with self.assertRaisesRegex(RuntimeError, "incomplete wide readback"):
+            fn()
+        self.hw.call.assert_called_once()
+        self.hw.lt.transfer.assert_not_called()
+
+    def test_incomplete_transaction_closes_gate(self):
+        fn = self.wide_env()
+        self.hw.call.side_effect = [OSError("test stop"), ""]
+        with self.assertRaisesRegex(OSError,"test stop"):
+            fn()
+        self.assertEqual(self.hw.call.call_count, 2)
+        self.assertEqual(self.hw.call.call_args.args[4:], tuple(self.hw.lt.gate(False)))
+        self.assertTrue(self.hw.DIRTY.exists())
+
+    def test_clock_pulse_defers_commit(self):
+        fn = self.wide_env()
+        self.hw.clock_state = Mock(side_effect=[RuntimeError("unexpected clock state"), 0xd0])
+        self.assertEqual(fn(), 7)
+        self.assertEqual(self.hw.snapshot.call_count, 2)
+        self.hw.call.assert_called_once()
+
+    def test_count_only_dedicated_irq_across_cores(self):
+        fn = self.m["bridge_irq"]
+        with patch.object(Path,"read_text",return_value="102: 1 2 3 4 chip 3 Edge lt6911c\n"):
+            self.assertEqual(fn(), 10)
+        with patch.object(Path,"read_text",return_value="102: 1 2 3 4 chip 3 Edge other\n"):
+            with self.assertRaisesRegex(RuntimeError, "missing"):
+                fn()
+
+
 if __name__ == "__main__":
     unittest.main()

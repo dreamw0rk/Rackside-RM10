@@ -96,7 +96,24 @@ def configured():
 
 
 # Only these flags may reach the HDMI daemon, including during early startup.
-TIMINGS = {"2304x1440": "-F -M", "1920x1200": "-W", "2560x1440": "-Q", "1920x1080": "-H"}
+TIMINGS = {"2304x1440": "-F -M", "1920x1200": "-W", "2560x1440": "-Q", "1920x1080": "-H",
+           "3440x1440": "-U"}
+
+
+def dvbm_modes():
+    modes = ["2304x1440"]
+    feature = Path("/sys/module/video_rkisp/parameters/rm10_modes")
+    try:
+        if feature.read_text().strip() == "1":
+            root = Path(__file__).resolve().parent / "dvbm"
+            for size in TIMINGS:
+                if size != "3440x1440" and size not in modes and all(os.access(root/size/b, os.X_OK)
+                                             for b in ("isp-source", "picture", "synth")):
+                    modes.append(size)
+    except OSError:
+        pass
+    return modes
+
 OVERRIDE = Path("/run/systemd/system/lt86102d.service.d/90-rm10-display.conf")
 DEFAULT = "video.2304x1440.0.0.9.20.150.5000.0"
 FIELDS = ("adaptive", "cap", "boost", "aux", "idle", "repeat", "wait")
@@ -116,10 +133,9 @@ def validate_video(action):
         raise ValueError("Invalid video settings.")
     nums = list(map(int,parts[2:]))
     adaptive, cap, boost, aux, idle, repeat, wait = nums
-    if (adaptive not in (0,1) or cap not in (0,10,20,30,40,50,60) or
+    if ((adaptive and parts[1]=="3440x1440") or adaptive not in (0,1) or cap not in (0,10,20,30,40,50,60) or
             boost not in (0,3,6,9,12) or aux not in (5,10,15,20,25,30) or
-            not 150<=idle<=2000 or not 500<=repeat<=10000 or not 0<=wait<=3500 or
-            (adaptive and parts[1]!="2304x1440")):
+            not 150<=idle<=2000 or not 500<=repeat<=10000 or not 0<=wait<=3500):
         raise ValueError("Unsupported video settings.")
     return dict(zip(FIELDS,nums),resolution=parts[1])
 
@@ -168,7 +184,11 @@ def timing():
         data=sp.check_output(["v4l2-ctl","-d","/dev/kvmd-video-subdev","--query-dv-timings"],
                              text=True,timeout=2,stderr=sp.DEVNULL)
         dims=[re.search(r"Active "+axis+r":\s+([0-9]{2,4})\b",data) for axis in ("width","height")]
-        return "x".join(item.group(1) for item in dims) if all(dims) else ""
+        size = "x".join(item.group(1) for item in dims) if all(dims) else ""
+        if size == "3440x1440" and ("progressive" not in data or
+                not re.search(r"\((?:39\.9\d|40\.0[01]) frames per second\)", data)):
+            return ""
+        return size
     except (OSError, sp.SubprocessError):
         return ""
 
@@ -205,6 +225,8 @@ def display_override(resolution):
 def apply_video(action,info):
     target = parse_video(action)
     old = video_settings()
+    if target["adaptive"] and target["resolution"] not in dvbm_modes():
+        refuse("This kernel or encoder does not support that HDMI profile.")
     if target["adaptive"] and info["requested"]!="dvbm":
         refuse("Select DVBM before enabling adaptive color.")
     if not RUN.is_dir() or not CONFIG.is_dir():
@@ -265,7 +287,7 @@ def status():
         reason = ""
     if requested != "dvbm" or ready or not ENABLED.exists():
         reason = ""
-    if reason not in {"checking", "busy", "proof", "stream", "late", "timing"}:
+    if reason not in {"checking", "busy", "proof", "stream", "late", "timing", "fullframe"}:
         reason = ""
     try:
         hdmi = Path("/sys/bus/i2c/devices/1-002b/colorimetry").read_text().strip()
@@ -275,7 +297,7 @@ def status():
         hdmi = "unknown"
     video, invalid = saved_video()
     rgb = (RUN.parent / "rm10-rgb/owned").is_file()
-    return dict(video=video, videoFallback=invalid, signal=timing(), hdmi=hdmi, configured=configured(), enabled=ENABLED.exists(), running=running,
+    return dict(hdmiModes=list(TIMINGS), dvbmModes=dvbm_modes(), video=video, videoFallback=invalid, signal=timing(), hdmi=hdmi, configured=configured(), enabled=ENABLED.exists(), running=running,
                 busy=active in {"activating", "deactivating", "reloading"} or reason == "checking",
                 session=session, requested=requested,
                 ready=("rgb444" if rgb else "dvbm" if ready else "normal") if running else "off", reason=reason)

@@ -81,7 +81,8 @@ def id_sweep(prev):
     check(Path("/sys/module/video_rkcif/parameters/rm10_wire").read_text().strip() == "2",
           "Expected the physical byte route")
     for variant in range(start, start + count):
-        for target in (64, 608, 640):
+        from ids_stats import phases
+        for target in phases():
             print("test", variant, target, flush=True)
             probe(variant, target, None)
         prev = delta(prev)

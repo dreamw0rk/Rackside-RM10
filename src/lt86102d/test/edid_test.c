@@ -105,6 +105,17 @@ int main(int argc, char **argv)
 			if (build_rx_edid(cap, true, mon, again, NULL) || memcmp(normal, again, 256))
 				{ puts("16:10 overrode a monitor"); fails++; }
 		}
+		aspect_mode = 'U';
+		const uint8_t *u = out + 54;
+		if (build_rx_edid(cap, true, NULL, out, NULL) ||
+		    !block_sum_ok(out) || !block_sum_ok(out + 128) ||
+		    dtd_hactive(u) != 3440 || dtd_vactive(u) != 1440 ||
+		    dtd_khz(u) != 212260 || u[3] != 160 || u[6] != 34 ||
+		    u[10] != 0x3a || u[17] != 0x1a || memcmp(out + 72, cap + 72, 54) ||
+		    build_rx_edid(out, true, NULL, again, NULL) || memcmp(out, again, 256))
+			{ puts("bad ultrawide descriptor"); fails++; }
+		if (build_rx_edid(cap, true, mon, again, NULL) || memcmp(normal, again, 256))
+			{ puts("ultrawide overrode a monitor"); fails++; }
 		aspect_mode = 0;
 		offer_qhd = prefer_qhd = false;
 	}

@@ -54,7 +54,7 @@ def payload(sender,module):
             compile(blob,name,"exec")
     return d
 
-def image(source,target,d,unit):
+def image(source,target,d,unit,moonlight=None,rc27=False):
     require(base.digest(source.read_bytes())==RC24,"unexpected RC2.4 image")
     require(not target.exists() and target.suffix==".squashfs","new output required")
     with tempfile.TemporaryDirectory() as name:
@@ -73,18 +73,36 @@ def image(source,target,d,unit):
         key="usr/lib/os-release"
         kind,attrs,data=entries[key]
         require(b"VARIANT_ID=hevc612rc24" in data,"release mismatch")
-        entries[key]=(kind,attrs,data.replace(b"hevc612rc24",b"hevc612rc26").replace(b"HEVC RC2.4",b"HEVC RC2.6"))
+        version=b"7" if rc27 else b"6"
+        entries[key]=(kind,attrs,data.replace(b"hevc612rc24",b"hevc612rc2"+version).replace(b"HEVC RC2.4",b"HEVC RC2."+version))
         replacements={
             "usr/libexec/rm10/hevc/moonlight":(HERE/"control.py","715063e1d7217fbad6af390f869a0ce9945c36646d0cf4d668e81db14eda6572"),
             "usr/share/kvmd/web/system/main.js":(ROOT.parents[1]/"src/rm10-extras/web/system/main.js","48fadbad00284901572ed1b6f8cc76d134e67bfb6f7b3f3008e5bc7530707acb"),
         }
+        if rc27:
+            require(moonlight is not None, "RC2.7 needs the RC2.6 audio server")
+            replacements[TARGET.rsplit("/",1)[0]+"/session.py"]=(
+                HERE/"session.py","4d2778e4d1919d64eb23ed72f5ef088a38e2d174a6488add400f32211992bd52")
+        if moonlight is not None:
+            blob=moonlight.read_bytes()
+            require(blob[:6]==b"\x7fELF\x02\x01" and blob[18:20]==b"\xb7\x00"
+                    and b"prizmaaudio" in blob and b"rockchiphdmiins" in blob, "expected ARM64 HDMI audio server")
+            replacements[TARGET.rsplit("/",1)[0]+"/rm10-moonlight"]=(
+                moonlight,"ee116f833f9605f35a972b91dc32b2b4486b94543aa98d9007b848a5bf23172a")
+            unit_path="usr/lib/systemd/system/rm10-moonlight.service"
+            service=entries[unit_path][2]
+            require(base.digest(service)=="4166f4afc73aa7547425fbb3f06a4cc9d8ef2c5f8c7df766d0af2faf79da568c","unexpected service")
+            require(service.count(b"Group=kvmd\n")==1,"service identity")
+            server_unit=root/"audio.service"
+            server_unit.write_bytes(service.replace(b"Group=kvmd\n",b"Group=kvmd\nSupplementaryGroups=audio\n"))
+            replacements[unit_path]=(server_unit,base.digest(service))
         for path,(src,digest) in replacements.items():
             kind,attrs,data=entries[path]
             require(base.digest(data)==digest,"unexpected input "+path)
             entries[path]=(kind,attrs,src.read_bytes())
         require(all(k==key or k in replacements or entries[k]==v for k,v in original.items()),"unrelated changes")
         base.write_fs(entries,root/"manifest")
-        out=root/"rc26.squashfs"
+        out=root/"candidate.squashfs"
         subprocess.run(["mksquashfs","-",out,"-pf",root/"manifest","-noappend","-no-xattrs","-exit-on-error",
             "-no-progress","-comp","xz","-b","131072","-processors","4","-mkfs-time",epoch],check=True)
         require(base.read_fs(out,root/"after")==entries,"round trip failed")
@@ -99,6 +117,8 @@ def main():
     for arg in ("sender","module","stage"):p.add_argument(arg,type=Path)
     p.add_argument("--source",type=Path)
     p.add_argument("--output",type=Path)
+    p.add_argument("--moonlight",type=Path,help="ARM64 server with opt-in encrypted HDMI audio")
+    p.add_argument("--rc27",action="store_true",help="Include HDMI timing recovery in the RC2.7 candidate")
     opt=p.parse_args()
     d=payload(opt.sender,opt.module)
     unit=(HERE/UNIT).read_bytes()
@@ -109,6 +129,6 @@ def main():
     wide="rm10-rgb-wide.service"
     (opt.stage/wide).write_bytes((HERE/wide).read_bytes().replace(("/"+TARGET).encode(),b"/run/rm10-rgb-payload"))
     if opt.source:
-        image(opt.source,opt.output,d,unit)
+        image(opt.source,opt.output,d,unit,opt.moonlight,opt.rc27)
 
 if __name__=="__main__":main()

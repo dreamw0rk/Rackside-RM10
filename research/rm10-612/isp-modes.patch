@@ -1,0 +1,260 @@
+--- a/include/soc/rockchip/rm10-gate.h
++++ b/include/soc/rockchip/rm10-gate.h
+@@ -3,6 +3,21 @@
+ #define RM10_DVBM_GATE_H
+ #include <linux/types.h>
+ #include <linux/ioctl.h>
++
++/* Only full, linear NV12 frames with an explicitly supported timing. */
++static inline bool rm10_frame_size(u32 w, u32 h)
++{
++	return (w == 1920 && (h == 1080 || h == 1200)) ||
++	       (h == 1440 && (w == 2304 || w == 2560 || w == 3440));
++}
++
++static inline bool rm10_split(u32 picture, u32 split)
++{
++	u32 w = ((picture & 0x7ff) + 1) * 8;
++	u32 h = (((picture >> 16) & 0x7ff) + 1) * 8;
++
++	return rm10_frame_size(w, h) && (split & 0xfffff) == ((w + 31) / 32) * 23 - 1;
++}
+ 
+ struct rm10_band {
+     __s32 fence_fd;
+--- a/drivers/media/platform/rockchip/cif/capture.c
++++ b/drivers/media/platform/rockchip/cif/capture.c
+@@ -5752,7 +5752,7 @@
+ 	 */
+ 	if (mode == RKCIF_STREAM_MODE_TOISP && priv && priv->rm10_wire >= 2) {
+ 		if (stream->dma_en || stream->id || channel->crop_st_x || channel->crop_st_y ||
+-		    channel->width != 2304 || channel->height != 1440 ||
++		    !rm10_frame_size(channel->width, channel->height) ||
+ 		    channel->data_type != 0x1e || dev->hdr.hdr_mode != NO_HDR ||
+ 		    stream->cif_fmt_in->mbus_code != MEDIA_BUS_FMT_UYVY8_2X8)
+ 			return -EINVAL;
+--- a/drivers/media/platform/rockchip/cif/subdev-itf.c
++++ b/drivers/media/platform/rockchip/cif/subdev-itf.c
+@@ -5,6 +5,7 @@
+  * Copyright (C) 2020 Rockchip Electronics Co., Ltd.
+  */
+ #include <linux/clk.h>
++#include <soc/rockchip/rm10-gate.h>
+ #include <linux/delay.h>
+ #include <linux/interrupt.h>
+ #include <linux/module.h>
+@@ -1178,7 +1179,7 @@
+ 	     priv->toisp_inf.link_mode != TOISP0 || priv->hdr_cfg.hdr_mode != NO_HDR ||
+ 	     priv->mode.rdbk_mode != RKISP_VICAP_ONLINE ||
+ 	     fmt.format.code != MEDIA_BUS_FMT_UYVY8_2X8 ||
+-	     priv->cap_info.width != 2304 || priv->cap_info.height != 1440 ||
++	     !rm10_frame_size(priv->cap_info.width, priv->cap_info.height) ||
+ 	     priv->cap_info.offset_x || priv->cap_info.offset_y ||
+ 	     atomic_read(&cif_dev->pipe.stream_cnt)))
+ 		return -EINVAL;
+--- a/drivers/media/platform/rockchip/isp/rkisp.c
++++ b/drivers/media/platform/rockchip/isp/rkisp.c
+@@ -33,6 +33,7 @@
+  */
+ 
+ #include <linux/clk.h>
++#include <soc/rockchip/rm10-gate.h>
+ #include <linux/compat.h>
+ #include <linux/iopoll.h>
+ #include <linux/pm_runtime.h>
+@@ -2104,8 +2105,7 @@
+ 	} else if (in_fmt->fmt_type == FMT_YUV) {
+ 		acq_mult = 2;
+ 		if (rm10_packed && dev->isp_ver == ISP_V35 &&
+-		    dev->isp_inp == INP_CIF && in_crop->width == 2304 &&
+-		    in_crop->height == 1440 && in_fmt->mbus_code == MEDIA_BUS_FMT_UYVY8_2X8)
++		    dev->isp_inp == INP_CIF && rm10_frame_size(in_crop->width, in_crop->height) && in_fmt->mbus_code == MEDIA_BUS_FMT_UYVY8_2X8)
+ 			acq_mult = 1;
+ 		if (sensor &&
+ 		    (sensor->mbus.type == V4L2_MBUS_CSI2_DPHY ||
+--- a/drivers/media/platform/rockchip/isp/capture.c
++++ b/drivers/media/platform/rockchip/isp/capture.c
+@@ -2,6 +2,7 @@
+ /* Copyright (c) 2020 Rockchip Electronics Co., Ltd. */
+ 
+ #include <linux/delay.h>
++#include <soc/rockchip/rm10-gate.h>
+ #include <linux/dma-buf.h>
+ #include <linux/pm_runtime.h>
+ #include <media/v4l2-common.h>
+@@ -1437,8 +1438,8 @@
+ 		if (!q || q->owner != file->private_data ||
+ 		    !vb2_is_streaming(q) || !stream->streaming ||
+ 		    stream->id != RKISP_STREAM_MP ||
+-		    stream->ispdev->cap_dev.wrap_line != 1440 ||
+-		    stream->ispdev->cap_dev.wrap_width != 2304)
++		    !rm10_frame_size(stream->ispdev->cap_dev.wrap_width,
++				     stream->ispdev->cap_dev.wrap_line))
+ 			return -EPERM;
+ 		mutex_lock(&stream->ispdev->buf_lock);
+ 		buf = stream->dummy_buf.dbuf;
+--- a/drivers/media/platform/rockchip/isp/capture_v35.c
++++ b/drivers/media/platform/rockchip/isp/capture_v35.c
+@@ -2,6 +2,7 @@
+ /* Copyright (c) 2025 Rockchip Electronics Co., Ltd. */
+ 
+ #include <linux/delay.h>
++#include <soc/rockchip/rm10-gate.h>
+ #include <linux/pm_runtime.h>
+ #include <media/v4l2-common.h>
+ #include <media/v4l2-event.h>
+@@ -1392,9 +1393,10 @@
+ 		return 0;
+ 
+ 	/* Only allow a full NV12 frame. Never wrap onto unread rows. */
+-	if (dev->cap_dev.wrap_width != 2304 || dev->cap_dev.wrap_line != 1440 ||
+-	    stream->out_fmt.width != 2304 || stream->out_fmt.height != 1440 ||
+-	    stream->out_fmt.plane_fmt[0].bytesperline != 2304 ||
++	if (!rm10_frame_size(dev->cap_dev.wrap_width, dev->cap_dev.wrap_line) ||
++	    stream->out_fmt.width != dev->cap_dev.wrap_width ||
++	    stream->out_fmt.height != dev->cap_dev.wrap_line ||
++	    stream->out_fmt.plane_fmt[0].bytesperline != stream->out_fmt.width ||
+ 	    stream->out_fmt.pixelformat != V4L2_PIX_FMT_NV12)
+ 		return -EINVAL;
+ 
+--- a/drivers/media/platform/rockchip/isp/isp_dvbm.c
++++ b/drivers/media/platform/rockchip/isp/isp_dvbm.c
+@@ -13,6 +13,8 @@
+ 
+ /* IRQ telemetry only. Never feed a line count or a frame ID to VEPU. */
+ static unsigned int rm10_start, rm10_end, rm10_route, rm10_y_match;
++static unsigned int rm10_modes = 1;
++module_param(rm10_modes, uint, 0444);
+ static unsigned int rm10_enc_id;
+ module_param(rm10_enc_id, uint, 0444);
+ module_param(rm10_start, uint, 0444);
+@@ -44,7 +46,8 @@
+ 
+ 	if (!g_dvbm && rkisp_dvbm_get(dev))
+ 		return -ENODEV;
+-	if (!buf->dbuf || buf->size < 2304U * 1440 * 3 / 2)
++	if (!buf->dbuf || !rm10_frame_size(stream->out_fmt.width, stream->out_fmt.height) ||
++	    buf->size < stream->out_fmt.width * stream->out_fmt.height * 3 / 2)
+ 		return -EMSGSIZE;
+ 
+ 	width = stream->out_fmt.plane_fmt[0].bytesperline;
+--- a/drivers/video/rockchip/mpp/mpp_rkvenc2.c
++++ b/drivers/video/rockchip/mpp/mpp_rkvenc2.c
+@@ -1237,15 +1237,14 @@
+ 		slen_fifo_en = (reg[reg_enc_pic] & RKVENC2_BIT_SLEN_FIFO) ? 1 : 0;
+ 		sli_split_en = (reg[reg_slt_split] & RKVENC2_BIT_SLI_SPLIT) ? 1 : 0;
+ 
+-		/* RM10 lab profile: HEVC 2304x1440, CTU split 23+22 rows.
++		/* RM10 lab profile: HEVC, CTU split after 23 rows.
+ 		 * Do not delay notifications for byte splits or other modes.
+ 		 * VEPU511 registers 0x310, 0x360 and 0x368 are relative to
+ 		 * ENC_PIC (0x300). The picture class also contains earlier regs.
+ 		 */
+ 		if (hw->vepu_type == RKVENC_VEPU_511 && enc_stnd == RKVENC2_BIT_VAL_H265 &&
+ 		    slen_fifo_en && sli_split_en && (reg[reg_slt_split] & BIT(1)) &&
+-		    (reg[reg_enc_pic + 4] & 0x07ff07ff) == ((179U << 16) | 287U) &&
+-		    (reg[reg_slt_split + 2] & 0xfffff) == 72 * 23 - 1)
++		    rm10_split(reg[reg_enc_pic + 4], reg[reg_slt_split + 2]))
+ 			task->rm10_two_slices = true;
+ 
+ 		/*
+@@ -1361,7 +1360,7 @@
+ 			struct mpp_mem_region *r = &mpp_task->mem_regions[j];
+ 			struct mpp_dma_buffer *b = r->hdl;
+ 
+-			if (b && r->iova == pic[4] && r->len >= 2304U * 1440 * 3 / 2) {
++			if (b && r->iova == pic[4] && r->len >= b->dmabuf->size) {
+ 				source = b->dmabuf;
+ 				break;
+ 			}
+--- a/drivers/video/rockchip/dvbm/rm10-gate.inc
++++ b/drivers/video/rockchip/dvbm/rm10-gate.inc
+@@ -50,7 +50,16 @@
+ #define V511_ISP      0x516c
+ #define V511_BUFFER   0x5170
+ #define V511_CTRL     0x5190
+-#define V511_Y        (2304U * 1440)
++/* Allocation intervals (including allocator padding) are disjoint.
++ * Bind once under rm10_lock, then verify the DMA identity, UV offset,
++ * pitch and HEVC picture against that exact allocation on every job. */
++static const struct rm10_mode {
++	u32 width, height;
++} rm10_modes[] = {
++	{ 2304, 1440 }, { 1920, 1080 }, { 1920, 1200 },
++	{ 2560, 1440 }, { 3440, 1440 },
++};
++#define V511_Y        (online.width * online.height)
+ #define V511_NV12     (V511_Y + V511_Y / 2)
+ 
+ static struct {
+@@ -63,4 +72,4 @@
+-	u32 path, variant, generation;
++	u32 path, variant, generation, width, height;
+ 	void __iomem *regs;
+ 	bool ready;
+ } online;
+@@ -155,6 +164,7 @@
+ 	struct dma_buf *buf = NULL;
+ 	unsigned long flags;
+ 	u32 variant = 0;
++	unsigned int mode = 0;
+ 	int ret = 0;
+ 
+ 	if (cmd == RM10_VARIANT) {
+@@ -175,7 +185,13 @@
+ 		buf = dma_buf_get(q.fd);
+ 		if (IS_ERR(buf))
+ 			return PTR_ERR(buf);
+-		if (buf->size < V511_NV12 || buf->size > V511_NV12 + SZ_64K) {
++		for (mode = 0; mode < ARRAY_SIZE(rm10_modes); mode++) {
++			u32 bytes = rm10_modes[mode].width * rm10_modes[mode].height * 3 / 2;
++
++			if (buf->size >= bytes && buf->size <= bytes + SZ_64K)
++				break;
++		}
++		if (mode == ARRAY_SIZE(rm10_modes)) {
+ 			ret = -EMSGSIZE;
+ 			goto out;
+ 		}
+@@ -203,7 +219,7 @@
+ 	} else if (cmd == RM10_BIND) {
+ 		struct rm10_event *s = &rm10.slots[q.index];
+ 
+-		if (online.variant >= 4 && q.path != RM10_OBSERVE) {
++		if ((mode && online.variant < 4) || (online.variant >= 4 && q.path != RM10_OBSERVE)) {
+ 			ret = -EINVAL;
+ 			goto unlock;
+ 		}
+@@ -224,6 +240,8 @@
+ 			ret = -ESTALE;
+ 			goto unlock;
+ 		}
++		online.width = rm10_modes[mode].width;
++		online.height = rm10_modes[mode].height;
+ 		online.last = q.index == 1;
+ 		online.live = (struct rm10_live){};
+ 		online.ids = (struct rm10_ids){};
+@@ -305,12 +323,12 @@
+ 
+ 	spin_lock_irqsave(&rm10_lock, flags);
+ 	if (rm10.owner == task_tgid(current) && online.buf) {
+-		u32 h = online.path == RM10_DIRECT ? 448 : 1440;
++		u32 h = online.path == RM10_DIRECT ? 448 : online.height;
+ 
+ 		if (online.buf != source || !y || y > U32_MAX - V511_NV12 ||
+ 		    pic[5] != y + V511_Y || pic[48] != 0 ||
+-		    pic[49] != 2304 || pic[50] != 2304 ||
+-		    (pic[40] & 0x07ff07ff) != (((h / 8 - 1) << 16) | 287) ||
++		    pic[49] != online.width || pic[50] != online.width ||
++		    (pic[40] & 0x07ff07ff) != (((h / 8 - 1) << 16) | (online.width / 8 - 1)) ||
+ 		    online.regs) {
+ 			ret = -ESTALE;
+ 			rm10.rejected++;
+@@ -353,6 +371,6 @@
+ 	if (attached) {
+ 		value = readl(base + V511_ISP);
+ 		if ((value & BIT(27)) && (value & 0x3fff) > 512 &&
+-		    (value & 0x3fff) <= 1440)
++		    (value & 0x3fff) <= online.height)
+ 			attached = false;
+ 	}
