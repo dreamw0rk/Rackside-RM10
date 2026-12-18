@@ -2,6 +2,9 @@
 #import "Native.h"
 #include <arpa/inet.h>
 #include <unistd.h>
+#if !TARGET_OS_IOS && RN_HDMI_AUDIO
+#include "Playback.h"
+#endif
 
 bool measuring,indicator;
 atomic_bool adaptive=true, stopping;
@@ -95,8 +98,15 @@ static int connectToHost(NSDictionary *p, void (^connected)(void),void (^disconn
     video.setup=setup;
     video.submitDecodeUnit=receive;
     video.capabilities=CAPABILITY_DIRECT_SUBMIT|CAPABILITY_REFERENCE_FRAME_INVALIDATION_HEVC;
+#if !TARGET_OS_IOS && RN_HDMI_AUDIO
+    audioRequested=!measuring && [p[@"audio"] boolValue];
+    audio.init=RNAudioSetup;
+    audio.decodeAndPlaySample=RNDecodeAudio;
+    audio.cleanup=RNEndAudio;
+#else
     audio.init=audioSetup;
     audio.decodeAndPlaySample=discard;
+#endif
     if (measuring) setAdaptive(true);
     if (atomic_load(&stopping)) return 0;
     int rc=LiStartConnection(&s,&c,&cb,&video,&audio,NULL,0,NULL,0);

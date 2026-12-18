@@ -36,26 +36,43 @@ static Fixture *fixture(NSArray *responses) {
 }
 int main(void) {
     @autoreleasepool {
+        NSMutableDictionary *restored=[state(@"2304x1440",NO,NO) mutableCopy];
+        restored[@"ready"]=@"dvbm";
+        Fixture *guard=fixture(@[restored,@"unknown",state(@"2304x1440",NO,YES)]);
+        assert([guard dvbmReady] && ![guard dvbmReady] && ![guard dvbmReady]);
+        for(NSString *a in guard.actions) assert([a isEqual:@"status"]);
         assert(![[RNBoard alloc] initWithHost:@"192.168.1.36 -o Foo"]);
         assert([RNResolution(@"1920x1080 ") isEqual:@"auto"] && [RNResolution(nil) isEqual:@"auto"]);
+        assert([RNMatchDisplay(CGSizeZero) isEqual:@"auto"]);
+        assert([RNMatchDisplay(CGSizeMake(1080,1920)) isEqual:@"auto"]);
+        assert([RNMatchDisplay(CGSizeMake(3024,1890)) isEqual:@"2304x1440"]);
+        assert([RNMatchDisplay(CGSizeMake(3840,2160)) isEqual:@"2560x1440"]);
         for (NSString *name in RNResolutions()) {
+            assert([RNMatchDisplay(RNSize(name)) isEqual:name]);
+            assert(RNChromaForSize(RNSize(name),RNAdaptive422)==RNAdaptive422);
             CGSize size=RNSize(name);
             assert(RNKnownSize(size.width,size.height));
             assert(RNCanColor(size)==[name isEqual:@"2304x1440"]);
         }
         assert(!RNKnownSize(2560,1200) && RNMbps(-1)==60 && RNMbps(10)==10 && RNMbps(75)==60);
-        assert(RNChromaForSize(RNSize(@"1920x1080"),RNChromaAuto)==RNAdaptive444);
-        assert(RNChromaForSize(RNSize(@"1920x1080"),RNAdaptive422)==RNBase);
+        assert(RNChromaForSize(RNSize(@"1920x1080"),RNChromaAuto)==RNAdaptive422);
+        assert(RNChromaForSize(RNSize(@"1920x1080"),RNAdaptive422)==RNAdaptive422);
         assert(RNChromaForSize(RNSize(@"2304x1440"),RNAdaptive444)==RNBase);
         assert(RNChromaForSize(RNSize(@"2304x1440"),RNChromaAuto)==RNAdaptive422);
-        assert(RNChromaForSize(RNSize(@"1920x1200"),RNChromaAuto)==RNBase);
-        assert(RNChromaForSize(RNSize(@"2560x1440"),RNChromaAuto)==RNBase);
+        assert(RNChromaForSize(RNSize(@"1920x1200"),RNChromaAuto)==RNAdaptive422);
+        assert(RNChromaForSize(RNSize(@"2560x1440"),RNChromaAuto)==RNAdaptive422);
         RNDisplayGate gate={0};
         for (NSNumber *n in @[@60,@30,@15,@20,@60]) {
             unsigned renders=0;
             for (unsigned i=0;i<600;i++) renders+=RNShouldRender(&gate,n.intValue,UINT_MAX-65+i);
             assert(renders==n.intValue*10);
         }
+        for (NSNumber *n in @[@60,@30,@15,@20,@60]) {
+            unsigned renders=0;
+            for (unsigned i=0;i<400;i++) renders+=RNRenderUltra(&gate,n.intValue,UINT_MAX-65+i);
+            assert(renders==MIN(n.intValue,40)*10);
+        }
+        assert([RNMatchDisplay(CGSizeMake(3440,1440)) isEqual:@"3440x1440"]);
         NSString *wide=@"2304x1440", *hd=@"1920x1080";
         NSDictionary *a=state(wide,NO,NO),*b=state(hd,NO,NO),*busy=state(wide,YES,NO),*session=state(wide,NO,YES);
         RNConfirmHDMI yes=^BOOL(NSString *from,NSString *to,BOOL color) {
@@ -75,6 +92,15 @@ int main(void) {
             assert(![x prepare:hd color:YES confirm:yes]);
             for (NSString *action in x.actions) assert([action isEqual:@"status"]);
         }
+        NSString *ultra=@"3440x1440";
+        x=fixture(@[a]);
+        assert(![x prepare:ultra color:YES confirm:yes] && x.actions.count==1);
+        NSMutableDictionary *modern=a.mutableCopy;
+        modern[@"hdmiModes"]=RNResolutions();
+        modern[@"dvbmModes"]=@[hd, wide, @"1920x1200", @"2560x1440"];
+        x=fixture(@[modern,modern,state(ultra,NO,NO)]);
+        assert([x prepare:ultra color:YES confirm:yes]);
+        assert([x.actions.lastObject isEqual:@"video.3440x1440.0.40.3.20.340.1900.220"]);
         x=fixture(@[a,a,b]);
         assert([x prepare:hd color:YES confirm:yes]);
         assert([x.actions.lastObject isEqual:@"video.1920x1080.0.40.3.20.340.1900.220"]);

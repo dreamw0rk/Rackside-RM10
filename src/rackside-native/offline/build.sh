@@ -29,6 +29,6 @@ adapters=../../research/rm10-612/dual422
 clang -DRN_OFFLINE_BENCH=1 -arch arm64 -O3 -fobjc-arc -fblocks -Wall -Wextra -Wno-unused-function -Wno-unused-parameter \
     -I. -I"$ml/src" -I"$adapters" -I"$adapters/enhanced" offline/Bench.m Video.m Chroma444.m \
     -framework Cocoa -framework VideoToolbox -framework CoreVideo -framework CoreMedia \
-    -framework Metal -framework QuartzCore -o "$app/Contents/MacOS/RacksideBench"
+    -framework Metal -framework MetalFX -framework QuartzCore -o "$app/Contents/MacOS/RacksideBench"
 codesign --force --sign - --identifier local.rackside.Bench "$app"
 codesign --verify --strict "$app"

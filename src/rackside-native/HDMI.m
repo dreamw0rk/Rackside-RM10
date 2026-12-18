@@ -135,15 +135,21 @@ static BOOL validProfile(NSDictionary *q) {
     self.problem=@"RM10 занят. Закройте другие сеансы и повторите подключение.";
     return NO;
 }
+static BOOL confirmedDVBM(NSDictionary *d) {
+    return [d[@"signal"] isEqual:@"2304x1440"] && [d[@"ready"] isEqual:@"dvbm"] &&
+           [d[@"video"][@"resolution"] isEqual:@"2304x1440"] && [d[@"video"][@"adaptive"] boolValue] &&
+           [d[@"busy"] isEqual:@NO] && [d[@"session"] isEqual:@NO] && [d[@"running"] isEqual:@YES] &&
+           [d[@"videoFallback"] isEqual:@NO];
+}
+- (BOOL)dvbmReady {
+    return confirmedDVBM([self status]);
+}
 - (BOOL)waitForDVBM {
     uint64_t deadline=nowUS()+100000000;
     while (nowUS()<deadline) {
         NSDictionary *d=[self status];
         if (!d) return NO;
-        if ([d[@"signal"] isEqual:@"2304x1440"] && [d[@"ready"] isEqual:@"dvbm"] &&
-            [d[@"video"][@"resolution"] isEqual:@"2304x1440"] && [d[@"video"][@"adaptive"] boolValue] &&
-            ![d[@"busy"] boolValue] && ![d[@"session"] boolValue] && [d[@"running"] boolValue] &&
-            ![d[@"videoFallback"] boolValue]) return YES;
+        if (confirmedDVBM(d)) return YES;
         sleep(1);
     }
     self.problem=@"RM10 пока не подтвердил возврат DVBM. Проверьте HDMI перед следующим сеансом.";
@@ -156,13 +162,19 @@ static BOOL validProfile(NSDictionary *q) {
     NSDictionary *before=[self status];
     if (![self available:before]) return NO;
     NSString *from=before[@"signal"];
-    if ([target isEqual:from]) return YES;
+    NSArray *profiles=[before[@"dvbmModes"] isKindOfClass:NSArray.class] ? before[@"dvbmModes"] : @[@"2304x1440"];
+    if ([target isEqual:@"3440x1440"] && (![before[@"hdmiModes"] isKindOfClass:NSArray.class] ||
+            ![before[@"hdmiModes"] containsObject:target])) {
+        self.problem=@"Для 3440 × 1440 нужна обновлённая прошивка RM10.";
+        return NO;
+    }
+    BOOL useColor=color && ![target isEqual:@"3440x1440"] && [profiles containsObject:target] && [before[@"requested"] isEqual:@"dvbm"];
+    if ([target isEqual:from] && (!useColor || [before[@"video"][@"adaptive"] boolValue])) return YES;
     NSDictionary *q=before[@"video"];
     if (![from isEqual:q[@"resolution"]]) {
         self.problem=@"Сигнал HDMI отличается от профиля RM10. Выберите «Авто» и проверьте разрешение компьютера.";
         return NO;
     }
-    BOOL useColor=color && [target isEqual:@"2304x1440"] && [before[@"requested"] isEqual:@"dvbm"];
     if (!confirm || !confirm(from,target,useColor)) { self.problem=@"Смена разрешения отменена"; return NO; }
     if (atomic_load(&stopping)) { self.problem=@"Подключение отменено"; return NO; }
     NSString *action=[NSString stringWithFormat:@"video.%@.%d.%d.%d.%d.%d.%d.%d",target,(int)useColor,

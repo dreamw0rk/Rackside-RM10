@@ -13,5 +13,6 @@ typedef BOOL (^RNConfirmHDMI)(NSString *from,NSString *to,BOOL color);
 - (BOOL)beginRGB;
 - (BOOL)beginRGBWide:(BOOL)wide;
 - (BOOL)waitForDVBM;
+- (BOOL)dvbmReady;
 - (BOOL)prepare:(NSString *)target color:(BOOL)color confirm:(RNConfirmHDMI)confirm;
 @end

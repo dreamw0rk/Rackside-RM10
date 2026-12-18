@@ -3,6 +3,10 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <assert.h>
+#ifdef RM10_WIDTH
+#define RM10_MAIN_GEOMETRY
+enum { W=RM10_WIDTH, H=RM10_HEIGHT };
+#endif
 #include "residual.h"
 #include "extension.h"
 
@@ -33,7 +37,7 @@ int main(void) {
              "texture2d<float,access::read> ay [[texture(1)]],texture2d<float,access::read> ac [[texture(2)]],"
              "device uchar *valid [[buffer(0)]],device uchar2 *result [[buffer(1)]],"
              "uint2 tid [[thread_position_in_grid]]) {"
-             "result[tid.y*1152+tid.x]=uchar2(round(restore422(uint2(2*tid.x,tid.y),uv,ay,ac,valid)*255.f)); }"];
+             "result[tid.y*uv.get_width()+tid.x]=uchar2(round(restore422(uint2(2*tid.x,tid.y),uv,ay,ac,valid)*255.f)); }"];
         NSError *err=nil;
         id<MTLLibrary> lib=[device newLibraryWithSource:source options:nil error:&err];
         if (!lib) NSLog(@"%@",err);
@@ -49,7 +53,7 @@ int main(void) {
         assert(compare.threadExecutionWidth==32 && restore && graphics);
         static uint8_t y[P],c[P/2],lastY[P],lastC[P/2],ay[W*AH],ac[W*AH/2],cpu[P];
         id<MTLBuffer> result=[device newBufferWithLength:P options:MTLResourceStorageModeShared];
-        id<MTLBuffer> valid=[device newBufferWithLength:GRID_COUNT options:MTLResourceStorageModeShared];
+        id<MTLBuffer> valid=[device newBufferWithLength:((GRID_COUNT+3)&~3u) options:MTLResourceStorageModeShared];
         for (int vertex=0;vertex<2;vertex++) {
           seed=29341;
           for (int trial=0;trial<6;trial++) @autoreleasepool {
@@ -64,13 +68,13 @@ int main(void) {
                 BOOL ok=trial==0 || (trial>1 && (i+trial)%5!=0);
                 grid_set(grid,i,ok);
                 if (trial==2 && i%3==1) {
-                    lastY[(row*32+31)*W+col*64+63]^=1; ok=NO;
+                    lastY[MIN(row*32+31,H-1)*W+MIN(col*64+63,W-1)]^=1; ok=NO;
                 }
                 if (trial==3 && i%3==2) {
-                    lastC[(row*16+15)*W+col*64+63]^=1; ok=NO;
+                    lastC[MIN(row*16+15,H/2-1)*W+MIN(col*64+63,W-1)]^=1; ok=NO;
                 }
                 if (trial>=4 && i%3!=0) {
-                    lastY[(row*32+byte()%32)*W+col*64+byte()%64]^=1; ok=NO;
+                    lastY[(row*32+byte()%MIN(32,H-row*32))*W+col*64+byte()%MIN(64,W-col*64)]^=1; ok=NO;
                 }
                 expected[i]=ok;
             }

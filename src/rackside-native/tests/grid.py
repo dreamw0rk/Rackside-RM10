@@ -25,8 +25,8 @@ def grid(mask, aux, version=2, generation=0x80000001):
     return s + b"\x80"
 
 
-def feed(exe, rgb=False, wide=False):
-    width,height=(1920,1080) if rgb and not wide else (2304,1440)
+def feed(exe, rgb=False, wide=False, size=(2304,1440), version=2):
+    width,height=(1920,1080) if rgb and not wide else size
     parts = [b"\0\0\0\1"+a for a in re.split(b"\0\0\0?\1", unit(height, "gray", 100, width)) if a]
     ps = [(k, next(a for a in parts if a[4] >> 1 == n)) for k, n in [(3, 32), (1, 33), (2, 34)]]
     pictures = []
@@ -36,10 +36,12 @@ def feed(exe, rgb=False, wide=False):
         if a[4] >> 1 < 32:
             pictures[-1] += a
     assert len(pictures) == 100
-    aux = unit(height if rgb else 480, "silver", width=width)
-    half = b"\x55"*202 + b"\x05"
-    full = b"\xff"*202 + b"\x0f"
-    invalid = b"\xff"*203
+    aux = unit(height if rgb else height//3, "silver", width=width)
+    tiles = ((width+63)//64)*((height+31)//32)
+    length = (tiles+7)//8
+    full = ((1<<tiles)-1).to_bytes(length,"little")
+    half = bytes(b & 0x55 for b in full)
+    invalid = b"\xff"*length
     with ThreadPoolExecutor(1) as pool, sp.Popen([exe, "--rm10-pipe"], stdin=sp.PIPE,
                                                 stdout=sp.PIPE, stderr=sp.DEVNULL) as app:
         # Cold launches can fill the pipe before Metal is ready. Wait for
@@ -58,7 +60,7 @@ def feed(exe, rgb=False, wide=False):
         app.stdin.write(struct.pack("<III", 0x524d3130, 5, 0))
         for n in range(1, 101):
             mask = half if n <= 40 else invalid if n <= 60 else full
-            sei = grid(mask, aux if n < 6 else b"") if n <= 80 else b""
+            sei = grid(mask, aux if n < 6 else b"", 7 if 40<n<=60 and version==6 else version) if n <= 80 else b""
             if rgb:
                 # 30 x 34 tiles, of which the last row has only 24 scanlines.
                 mask = b"\x55"*127 + b"\x05" + bytes(75)
@@ -85,17 +87,19 @@ def feed(exe, rgb=False, wide=False):
     blocks = {int(n):int(b) for _, k, n, _, b in rows if k == b"B"}
     gpu = {int(n):int(b) for _, k, n, _, b in rows if k == b"G"}
     checks = ([(11,40,510), (41,50,0), (51,60,0), (61,80,1020), (81,90,1), (91,95,0), (96,100,0)] if rgb else
-              [(11,40,810), (41,60,0), (61,80,1620), (81,100,0)])
+              [(11,40,tiles//2), (41,60,0), (61,80,tiles), (81,100,0)])
     if wide: checks=[(lo,hi,{510:810,1020:1620}.get(c,c)) for lo,hi,c in checks]
     for start, end, count in checks:
         errors = {n: blocks.get(n) for n in range(start,end+1) if blocks.get(n) != count}
         assert not errors, (f"expected {count} tiles, None means missing GPU result", errors)
         flags = [gpu[n] for n in range(start,end+1) if n in gpu]
         assert len(flags) >= end-start-2 and all(bool(f & 1) == bool(count) for f in flags), (start, len(flags), flags)
-        print(f"{start}–{end}   {count}/{1020 if rgb and not wide else 1620} tiles    {len(flags)} GPU completions")
+        print(f"{start}–{end}   {count}/{tiles} tiles    {len(flags)} GPU completions")
 
 
 if __name__ == "__main__":
-    feed(sys.argv[1])
+    for version, size in [(2,(2304,1440)),(4,(1920,1080)),(5,(1920,1200)),(6,(2560,1440)),(7,(3440,1440))]:
+        print("Adaptive 4:2:2", size, flush=True)
+        feed(sys.argv[1],size=size,version=version)
     feed(sys.argv[1],rgb=True)
     feed(sys.argv[1],rgb=True,wide=True)

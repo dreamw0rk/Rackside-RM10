@@ -7,16 +7,26 @@
 // server modes. The server currently rejects any other transport cadence.
 enum { RNWireFPS=60 };
 static inline NSArray<NSString *> *RNResolutions(void) {
-    return @[@"2304x1440",@"1920x1200",@"2560x1440",@"1920x1080"];
+    return @[@"2304x1440",@"1920x1200",@"2560x1440",@"1920x1080",@"3440x1440"];
 }
 static inline CGSize RNSize(NSString *token) {
     if ([token isEqual:@"1920x1080"]) return CGSizeMake(1920,1080);
     if ([token isEqual:@"1920x1200"]) return CGSizeMake(1920,1200);
     if ([token isEqual:@"2560x1440"]) return CGSizeMake(2560,1440);
+    if ([token isEqual:@"3440x1440"]) return CGSizeMake(3440,1440);
     return CGSizeMake(2304,1440);
 }
 static inline BOOL RNKnownSize(int w,int h) {
-    return (w==1920 && (h==1080 || h==1200)) || ((w==2304 || w==2560) && h==1440);
+    return (w==1920 && (h==1080 || h==1200)) || ((w==2304 || w==2560 || w==3440) && h==1440);
+}
+// Choose by usable aspect ratio first, then nearest supported pixel size.
+// A portrait screen has no matching profile. Keep the current signal.
+static inline NSString *RNMatchDisplay(CGSize pixels) {
+    if (!(pixels.width>pixels.height && pixels.height>0)) return @"auto";
+    CGFloat aspect=pixels.width/pixels.height;
+    if (aspect>=2.1 && pixels.width>=3200) return @"3440x1440";
+    if (aspect<1.69) return pixels.width>=2112 ? @"2304x1440" : @"1920x1200";
+    return pixels.width>=2240 ? @"2560x1440" : @"1920x1080";
 }
 static inline BOOL RNCanColor(CGSize size) {
     return size.width==2304 && size.height==1440;
@@ -32,7 +42,7 @@ static inline BOOL RNRGB(RNChroma mode) {
 }
 static inline RNChroma RNChromaForSize(CGSize size, RNChroma mode) {
     if (mode==RNWide444 && RNCanColor(size)) return RNWide444;
-    if ((mode==RNChromaAuto || mode==RNAdaptive422) && RNCanColor(size)) return RNAdaptive422;
+    if ((mode==RNChromaAuto || mode==RNAdaptive422) && RNKnownSize((int)size.width,(int)size.height)) return RNAdaptive422;
     if ((mode==RNChromaAuto || mode==RNAdaptive444) && size.width==1920 && size.height==1080) return RNAdaptive444;
     return RNBase;
 }
@@ -51,8 +61,27 @@ static inline unsigned RNDisplayFPS(NSInteger fps) {
 // Decide before asynchronous decode so callback order cannot change the
 // cadence. Decode reference pictures and advance the 4:2:2 history even
 // when they won't be drawn. No waits, no extra buffering.
-typedef struct { unsigned last, stride; } RNDisplayGate;
+typedef struct { unsigned last, stride, phase, limit; } RNDisplayGate;
+// The ultra-wide HDMI signal is 40 Hz even when the transport requests 60.
+// Preserve the fractional cadence for 30 and 15 FPS local display limits.
+static inline bool RNRenderUltra(RNDisplayGate *gate,unsigned fps,unsigned number) {
+    unsigned limit=RNDisplayFPS(fps);
+    unsigned delta=number-gate->last;
+    gate->last=number;
+    gate->stride=0;
+    if (gate->limit!=limit || delta>40) {
+        gate->limit=limit;
+        gate->phase=0;
+        return true;
+    }
+    if (limit>=40) return true;
+    gate->phase+=delta*limit;
+    if (gate->phase<40) return false;
+    gate->phase%=40;
+    return true;
+}
 static inline bool RNShouldRender(RNDisplayGate *gate,unsigned fps,unsigned number) {
+    gate->limit=0;
     unsigned stride=RNWireFPS/RNDisplayFPS(fps);
     if (stride!=gate->stride || number-gate->last>=stride || stride==1) {
         gate->last=number;

@@ -10,10 +10,14 @@ static NSString *hex(const unsigned char *bytes,int n) {
     for (int i=0;i<n;i++) [s appendFormat:@"%02x",bytes[i]];
     return s;
 }
+#if TARGET_OS_IOS
+#import "../prizma-ios/MobileProfile.h"
+#else
 static NSString *readPEM(NSString *dir,NSString *name) {
     NSString *p=[dir stringByAppendingPathComponent:name];
     return [NSString stringWithContentsOfFile:p encoding:NSASCIIStringEncoding error:NULL];
 }
+#endif
 static NSData *certDER(NSString *pem) {
     if (!pem.length) return nil;
     BIO *src=BIO_new_mem_buf(pem.UTF8String,-1);
@@ -95,13 +99,16 @@ static NSDictionary *newIdentity(void) {
         SecTrustRef trust=c.protectionSpace.serverTrust;
         NSArray *chain=trust ? CFBridgingRelease(SecTrustCopyCertificateChain(trust)) : nil;
         NSData *leaf=chain.count ? CFBridgingRelease(SecCertificateCopyData((__bridge SecCertificateRef)chain.firstObject)) : nil;
-        if ([_pin isEqual:leaf]) result=[NSURLCredential credentialForTrust:trust];
+        if (trust && leaf && [_pin isEqual:leaf]) result=[NSURLCredential credentialForTrust:trust];
     } else if (_pin && [method isEqual:NSURLAuthenticationMethodClientCertificate]) result=_client;
     done(result ? NSURLSessionAuthChallengeUseCredential : NSURLSessionAuthChallengeCancelAuthenticationChallenge,result);
 }
 @end
 
-static NSString *value(NSXMLElement *elem,NSString *name) {
+#if !TARGET_OS_IOS
+typedef NSXMLElement PRNode;
+#endif
+static NSString *value(PRNode *elem,NSString *name) {
     return [[elem elementsForName:name].firstObject stringValue];
 }
 @implementation Control {
@@ -118,6 +125,9 @@ static NSString *value(NSXMLElement *elem,NSString *name) {
 - (instancetype)initWithHost:(NSString *)ip {
     if (!(self=[super init]) || ![Control valid:ip]) return nil;
     _host=[ip copy];
+#if TARGET_OS_IOS
+    NSDictionary *fresh=PRReadProfile(ip);
+#else
     NSString *root=NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory,NSUserDomainMask,YES).firstObject;
     _dir=[[root stringByAppendingPathComponent:@"Prizma"] stringByAppendingPathComponent:ip];
     NSString *profile=[NSUserDefaults.standardUserDefaults dictionaryForKey:@"PairedProfiles"][ip];
@@ -128,15 +138,19 @@ static NSString *value(NSXMLElement *elem,NSString *name) {
         NSString *legacy=[[root stringByAppendingPathComponent:@"Rackside Native"] stringByAppendingPathComponent:ip];
         fresh=[NSDictionary dictionaryWithContentsOfFile:[legacy stringByAppendingPathComponent:@"identity.plist"]];
     }
+#endif
     if (fresh) {
         _server=fresh[@"server.pem"];
         _uid=fresh[@"uid"];
         _identity=clientCredential(fresh[@"mac.crt"],fresh[@"mac.key"]);
-    } else if (profile.isAbsolutePath) {
+    }
+#if !TARGET_OS_IOS
+    else if (profile.isAbsolutePath) {
         _server=readPEM(profile,@"server.pem");
         _uid=readPEM(profile,@"uid");
         _identity=clientCredential(readPEM(profile,@"mac.crt"),readPEM(profile,@"mac.key"));
     }
+#endif
     return self;
 }
 - (BOOL)paired { return _uid.length && _identity && _server.length; }
@@ -166,8 +180,11 @@ static NSString *value(NSXMLElement *elem,NSString *name) {
     [task resume];
     dispatch_semaphore_wait(done,DISPATCH_TIME_FOREVER);
     [session finishTasksAndInvalidate];
+    _transientFailure=!result && (code==NSURLErrorTimedOut || code==NSURLErrorCannotConnectToHost ||
+        code==NSURLErrorNetworkConnectionLost || code==NSURLErrorNotConnectedToInternet ||
+        code==NSURLErrorCannotFindHost || code==NSURLErrorDNSLookupFailed);
     if (!result && code==NSURLErrorTimedOut)
-        _problem=@"Истекло время ожидания. Проверьте доступ к RM10 в macOS или сетевом фильтре и повторите попытку.";
+        _problem=@"Истекло время ожидания. Проверьте доступ к RM10 в настройках устройства или сетевом фильтре и повторите попытку.";
     else if (!result) _problem=[NSString stringWithFormat:@"Ошибка соединения (%ld). Проверьте сеть и сопряжение.",(long)code];
     return result;
 }
@@ -199,21 +216,29 @@ static NSString *value(NSXMLElement *elem,NSString *name) {
     if (!success) { if (!_problem) _problem=@"Сопряжение не удалось. Проверьте PIN на RM10."; return NO; }
     NSMutableDictionary *all=keys.mutableCopy;
     all[@"server.pem"]=verified;
+#if TARGET_OS_IOS
+    if (!PRSaveProfile(_host,all)) {
+#else
     NSString *file=[_dir stringByAppendingPathComponent:@"identity.plist"];
     if (![NSFileManager.defaultManager createDirectoryAtPath:_dir withIntermediateDirectories:YES
             attributes:@{NSFilePosixPermissions:@0700} error:NULL] || ![all writeToFile:file atomically:YES]) {
+#endif
         _problem=@"Не удалось сохранить локальный профиль"; return NO;
     }
     _server=verified;
     return YES;
 }
-- (NSXMLElement *)call:(NSString *)method extra:(NSString *)args {
+- (PRNode *)call:(NSString *)method extra:(NSString *)args {
     if (!self.paired) return nil;
     NSString *path=[NSString stringWithFormat:@"/%@?uniqueid=%@&uuid=%@%@",method,_uid,NSUUID.UUID.UUIDString,args];
     NSData *data=[self get:path server:_server];
     if (!data) return nil;
+#if TARGET_OS_IOS
+    PRNode *root=[PRNode parse:data];
+#else
     NSXMLDocument *doc=[[NSXMLDocument alloc] initWithData:data options:NSXMLNodeLoadExternalEntitiesNever error:NULL];
-    NSXMLElement *root=doc.rootElement;
+    PRNode *root=doc.rootElement;
+#endif
     NSString *status=[root attributeForName:@"status_code"].stringValue;
     if (!root || (status && ![status isEqual:@"200"])) {
         _problem=@"RM10 отклонил запрос. Проверьте сопряжение."; return nil;
@@ -221,37 +246,38 @@ static NSString *value(NSXMLElement *elem,NSString *name) {
     return root;
 }
 - (BOOL)check {
-    NSXMLElement *info=[self call:@"serverinfo" extra:@""];
+    PRNode *info=[self call:@"serverinfo" extra:@""];
     if (!info) return NO;
     _occupied=![value(info,@"currentgame") isEqual:@"0"] || ![value(info,@"state") hasSuffix:@"_FREE"];
-    NSXMLElement *apps=[self call:@"applist" extra:@""];
-    for (NSXMLElement *app in [apps elementsForName:@"App"])
+    PRNode *apps=[self call:@"applist" extra:@""];
+    for (PRNode *app in [apps elementsForName:@"App"])
         if ([value(app,@"AppTitle") isEqual:@"RM10 HDMI"]) return YES;
     return NO;
 }
 - (NSDictionary *)launchMode:(NSString *)mode mbps:(unsigned)rate {
     CGSize requested=RNSize(RNResolution(mode));
-    NSXMLElement *info=[self call:@"serverinfo" extra:@""];
+    PRNode *info=[self call:@"serverinfo" extra:@""];
     if (!info) return nil;
     if (![value(info,@"currentgame") isEqual:@"0"] || ![value(info,@"state") hasSuffix:@"_FREE"]) {
-        _problem=@"RM10 занят другим сеансом"; return nil;
+        _occupied=YES; _problem=@"RM10 занят другим сеансом"; return nil;
     }
-    NSXMLElement *apps=[self call:@"applist" extra:@""];
+    PRNode *apps=[self call:@"applist" extra:@""];
     int app=0;
-    for (NSXMLElement *a in [apps elementsForName:@"App"])
+    for (PRNode *a in [apps elementsForName:@"App"])
         if ([value(a,@"AppTitle") isEqual:@"RM10 HDMI"]) app=value(a,@"ID").intValue;
     if (!app) { if (!_problem) _problem=@"Нет приложения RM10 HDMI"; return nil; }
     unsigned char key[16];
     if (RAND_bytes(key,sizeof(key))!=1) return nil;
     unsigned kid=arc4random_uniform(1u<<30);
     NSString *params=[NSString stringWithFormat:@"&appid=%d&mode=%dx%dx%d&additionalStates=1&sops=0&rikey=%@&rikeyid=%u&localAudioPlayMode=0&surroundAudioInfo=196610&corever=1",app,(int)requested.width,(int)requested.height,RNWireFPS,hex(key,16),kid];
-    NSXMLElement *reply=[self call:@"launch" extra:params];
+    if (self.wantsAudio) params=[params stringByAppendingString:@"&prizmaaudio=1"];
+    PRNode *reply=[self call:@"launch" extra:params];
     if (!reply) return nil;
     _ownsLaunch=YES;
     NSString *url=value(reply,@"sessionUrl0");
     if (![url hasPrefix:@"rtsp"]) { _problem=@"RM10 не вернул адрес RTSP"; return nil; }
     return @{@"width":@((int)requested.width),@"height":@((int)requested.height),
-             @"mbps":@(RNMbps(rate)),@"host":_host,@"key":[[NSData dataWithBytes:key length:16] base64EncodedStringWithOptions:0],
+             @"mbps":@(RNMbps(rate)),@"audio":@(self.wantsAudio),@"host":_host,@"key":[[NSData dataWithBytes:key length:16] base64EncodedStringWithOptions:0],
              @"kid":@(kid),@"url":url,@"version":value(info,@"appversion") ?: @"",
              @"gfe":value(info,@"GfeVersion") ?: @"",@"modes":@(value(info,@"ServerCodecModeSupport").intValue)};
 }

@@ -3,10 +3,12 @@
 #import "Native.h"
 #include <assert.h>
 
-static int keys[12], kcount, mouseCount, actions[8];
+static int failVK, releaseOnce, keys[256], kcount, mouseCount, actions[8];
 atomic_bool stopping;
 int LiSendKeyboardEvent(short k,char a,char m) {
-    assert(kcount<12);
+    if (releaseOnce==(k&255) && a==KEY_ACTION_UP) { releaseOnce=0; return -1; }
+    if (failVK==(k&255) && a==KEY_ACTION_DOWN) return -1;
+    assert(kcount<256);
     keys[kcount++]=(k&255)*(a==KEY_ACTION_DOWN?1:-1);
     return 0;
 }
@@ -17,8 +19,20 @@ int LiSendMousePositionEvent(short x,short y,short w,short h) {
 int LiSendMouseButtonEvent(char action,int button) {
     assert(button==BUTTON_LEFT && mouseCount<8); actions[mouseCount]=action; return 0;
 }
-int LiSendHighResHScrollEvent(short x) { return 0; }
-int LiSendHighResScrollEvent(short y) { return 0; }
+static int horizontal,vertical;
+int LiSendHighResHScrollEvent(short x) { horizontal+=x; return 0; }
+int LiSendHighResScrollEvent(short y) { vertical+=y; return 0; }
+@interface ScrollFixture : NSObject
+@property BOOL hasPreciseScrollingDeltas;
+@property NSEventPhase momentumPhase;
+@property CGFloat scrollingDeltaX,scrollingDeltaY;
+@end
+@implementation ScrollFixture
+- (NSPoint)locationInWindow { return NSMakePoint(480,300); }
+@end
+@interface Screen (CursorTest)
+- (NSCursor *)videoCursor;
+@end
 @interface TestScreen : Screen
 @end
 @implementation TestScreen
@@ -32,6 +46,7 @@ static NSEvent *key(unsigned k,NSEventModifierFlags flags) {
 static void testInput(void) {
     TestScreen *s=[[TestScreen alloc] initWithFrame:NSMakeRect(0,0,960,600)];
     s.videoSize=RNSize(@"auto");
+    s.localCursor=YES;
     [s keyDown:key(0,0)];
     assert(kcount==0);
     s.forwarding=YES;
@@ -44,10 +59,98 @@ static void testInput(void) {
     [s mouseDown:[NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSMakePoint(480,300)
         modifierFlags:0 timestamp:0 windowNumber:0 context:nil eventNumber:0 clickCount:1 pressure:1]];
     assert(mouseCount==1 && actions[1]==BUTTON_ACTION_PRESS);
+    RNPoint pts[RNPointerCapacity];
+    uint64_t epoch,old;
+    assert([s pointerTargets:pts size:s.videoSize epoch:&old]==1);
+    assert(pts[0].x==1152 && pts[0].y==720);
+    NSCursor *remote=[s videoCursor];
+    NSBitmapImageRep *blank=[NSBitmapImageRep imageRepWithData:remote.image.TIFFRepresentation];
+    assert(blank && blank.hasAlpha);
+    for (int row=0;row<blank.pixelsHigh;++row) for (int col=0;col<blank.pixelsWide;++col)
+        assert([blank colorAtX:col y:row].alphaComponent==0);
+    puts("Unknown HDMI pointer: no ring and no second arrow");
+    [s pointerMatch:RNBeam epoch:old];assert([s videoCursor]==NSCursor.IBeamCursor);
+    [s pointerMatch:RNCross epoch:old];assert([s videoCursor]==NSCursor.crosshairCursor);
+    [s pointerMatch:RNArrow epoch:old];assert([s videoCursor]==NSCursor.arrowCursor);
+    [s pointerMatch:RNRemotePointer epoch:old];assert([s videoCursor]==remote);
+    [s pointerMatch:RNArrow epoch:old];
+    s.forwarding=NO;
+    assert([s pointerTargets:pts size:s.videoSize epoch:&epoch]==0 && epoch!=old);
+    [s pointerMatch:RNArrow epoch:old];assert([s videoCursor]==remote);
+    s.forwarding=YES;
+    s.localCursor=NO;
+    assert([s videoCursor]==remote);
+    s.cursorExclusion=NSMakeRect(400,250,160,100);
+    [s mouseMoved:[NSEvent mouseEventWithType:NSEventTypeMouseMoved location:NSMakePoint(480,300)
+        modifierFlags:0 timestamp:0 windowNumber:0 context:nil eventNumber:0 clickCount:0 pressure:0]];
+    assert(mouseCount==1);
+    s.cursorExclusion=NSZeroRect;
+    [s mouseMoved:[NSEvent mouseEventWithType:NSEventTypeMouseMoved location:NSMakePoint(480,300)
+        modifierFlags:0 timestamp:0 windowNumber:0 context:nil eventNumber:0 clickCount:0 pressure:0]];
+    assert([s pointerTargets:pts size:s.videoSize epoch:&epoch]==0);
     s.forwarding=NO;
     assert(actions[1]==BUTTON_ACTION_RELEASE);
+    assert(![s remoteCommand:RNRemoteDelete]);
+    s.forwarding=YES;
+    s.macShortcuts=YES;
+    kcount=0;
+    assert([s performKeyEquivalent:key(8,NSEventModifierFlagCommand)]);
+    assert([s performKeyEquivalent:key(9,NSEventModifierFlagCommand)]);
+    assert([s performKeyEquivalent:key(6,NSEventModifierFlagCommand|NSEventModifierFlagShift)]);
+    int edit[]={0xa2,'C',-'C',-0xa2,0xa2,'V',-'V',-0xa2,0xa2,'Y',-'Y',-0xa2};
+    assert(kcount==12 && !memcmp(keys,edit,sizeof edit));
+    for (int k=0;k<128;k++) {
+        RNChord c=RNMacChord(k,NSEventModifierFlagCommand);
+        assert(!!c.vk==(k==0 || k==1 || k==3 || k==6 || k==7 || k==8 || k==9));
+        assert(!RNMacChord(k,NSEventModifierFlagCommand|NSEventModifierFlagControl).vk);
+        assert(!RNMacChord(k,NSEventModifierFlagCommand|NSEventModifierFlagOption).vk);
+    }
+    assert(![s performKeyEquivalent:key(12,NSEventModifierFlagCommand)] && kcount==12);
+    kcount=0;
+    releaseOnce=0x23;
+    assert([s remoteCommand:RNRemoteEnd] && !releaseOnce);
+    int end[]={0xa2,0xa4,0x23,-0x23,-0xa4,-0xa2};
+    assert(kcount==6 && !memcmp(keys,end,sizeof end));
+    kcount=0;
+    failVK=0xa4;
+    assert(![s remoteCommand:RNRemoteDelete]);
+    assert(kcount==2 && keys[0]==0xa2 && keys[1]==-0xa2);
+    failVK=0;
+    for (int action=RNTaskSwitch;action<RNLocalRelease;action++) {
+        kcount=0;
+        assert([s remoteCommand:action]);
+        assert(kcount>=2 && kcount%2==0);
+        for (int i=0;i<kcount/2;i++) assert(keys[i]==-keys[kcount-1-i]);
+    }
+    kcount=0;
+    [s keyDown:key(0,0)];
+    assert(![s remoteCommand:RNRemoteDelete]);
+    assert([s remoteCommand:RNLocalRelease]);
+    assert(kcount==2 && keys[0]=='A' && keys[1]==-'A');
+    s.forwarding=NO;
+    assert(![s performKeyEquivalent:key(8,NSEventModifierFlagCommand)] && kcount==2);
+    assert(RNScrollScale(YES,50,YES)==-1.5 && RNScrollScale(NO,200,NO)==240);
+    assert(RNScrollScale(YES,0,NO)==3 && RNScrollScale(NO,-30,YES)==-120);
+    ScrollFixture *scroll=[ScrollFixture new];
+    scroll.scrollingDeltaX=1; scroll.scrollingDeltaY=-1;
+    s.forwarding=YES; s.scrollPercent=150;
+    [s scrollWheel:(id)scroll];
+    assert(horizontal==180 && vertical==-180);
+    s.invertScroll=YES; s.scrollPercent=50; s.noMomentum=YES;
+    scroll.hasPreciseScrollingDeltas=YES; scroll.momentumPhase=NSEventPhaseChanged;
+    int before=mouseCount;
+    [s scrollWheel:(id)scroll];
+    assert(mouseCount==before && horizontal==180 && vertical==-180);
+    scroll.momentumPhase=NSEventPhaseNone;
+    [s scrollWheel:(id)scroll]; [s scrollWheel:(id)scroll];
+    assert(horizontal==177 && vertical==-177);
+    s.forwarding=NO;
+    [s scrollWheel:(id)scroll];
+    assert(horizontal==177 && vertical==-177);
+    puts("VDI chords, rollback, view-only, Mac shortcuts and scroll tuning OK");
     puts("Input mapping, Command, mute, focus release and centre OK");
 }
+#include "Typing.inc"
 int main(int argc,const char **argv) {
     @autoreleasepool {
         assert(argc==3);
@@ -55,15 +158,17 @@ int main(int argc,const char **argv) {
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [NSApp finishLaunching];
         testInput();
+        if (!strcmp(argv[2],"free")) testTyping();
         NSString *ip=@"127.0.0.1", *dir=@(argv[1]), *mode=@(argv[2]);
         [NSUserDefaults.standardUserDefaults registerDefaults:@{@"PairedProfiles":@{ip:dir}}];
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
             @autoreleasepool {
                 Control *c=[[Control alloc] initWithHost:ip];
                 assert(c.paired);
+                c.wantsAudio=[mode isEqual:@"audio"];
                 NSDictionary *p=[c launchMode:@"2304x1440" mbps:60];
                 if ([mode isEqual:@"free"] && !p) fprintf(stderr,"fixture error %s\n",c.problem.UTF8String);
-                if ([mode isEqual:@"free"]) assert(p && [p[@"url"] hasPrefix:@"rtsp"] && [p[@"key"] length]==24);
+                if ([mode isEqual:@"free"] || c.wantsAudio) assert(p && [p[@"audio"] boolValue]==c.wantsAudio && [p[@"url"] hasPrefix:@"rtsp"] && [p[@"key"] length]==24);
                 else assert(!p);
                 [c close];
                 [c close];

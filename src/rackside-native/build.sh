@@ -5,6 +5,7 @@ cd "$(dirname "$0")"
 out=${OUT:-"$HOME/Library/Caches/local.mindw0rk.Prizma/build"}
 ml=${ML_CLIENT:-"$out/moonlight-common-c"}
 ssl=${OPENSSL_ROOT_DIR:-"$(brew --prefix openssl@3)"}
+opus=${OPUS_ROOT_DIR:-"$(brew --prefix opus)"}
 revision=268247a0165e806bfd842b4adb2442b269213e04
 mkdir -p "$out"
 if [[ ! -d "$ml" ]]; then
@@ -49,12 +50,13 @@ cp Video.metal "$app/Contents/Resources/"
 cp "$ml/LICENSE.txt" "$app/Contents/Resources/Moonlight.txt"
 cp "$ml/enet/LICENSE" "$app/Contents/Resources/ENet.txt"
 cp "$ml/nanors/LICENSE" "$app/Contents/Resources/nanors.txt"
+cp "$opus/COPYING" "$app/Contents/Resources/Opus.txt"
 cp "$ssl/LICENSE.txt" "$app/Contents/Resources/OpenSSL.txt"
 clang -arch arm64 -O3 -fobjc-arc -fblocks -Wall -Wextra -Wno-unused-function -Wno-unused-parameter \
-    -I"$ml/src" -I"$ssl/include" -I"$adapters" -I"$adapters/enhanced" \
-    App.m Control.m HDMI.m Stream.m Video.m Chroma444.m Input.m "$out/quiet/libmoonlight-common-c.a" "$out/quiet/enet/libenet.a" \
-    "$ssl/lib/libcrypto.a" -lexpat -framework Cocoa -framework Security -framework VideoToolbox \
-    -framework CoreVideo -framework CoreMedia -framework Metal -framework QuartzCore \
+    -DRN_HDMI_AUDIO=1 -I"$opus/include" -I"$ml/src" -I"$ssl/include" -I"$adapters" -I"$adapters/enhanced" \
+    App.m Profiles.m ProfileRoute.m Control.m HDMI.m Stream.m Video.m Chroma444.m Input.m KeyboardTools.m KeyboardPanels.m Workspace.m Rate.m "$out/quiet/libmoonlight-common-c.a" "$out/quiet/enet/libenet.a" \
+    "$opus/lib/libopus.a" -framework AudioToolbox "$ssl/lib/libcrypto.a" -lexpat -framework Cocoa -framework Security -framework VideoToolbox \
+    -framework CoreVideo -framework CoreMedia -framework Metal -framework MetalFX -framework QuartzCore \
     -o "$app/Contents/MacOS/Prizma"
 codesign --force --sign - --identifier local.mindw0rk.Prizma "$app"
 codesign --verify --strict "$app"

@@ -18,7 +18,7 @@
         buffer=pool.lastObject;
         if (buffer) { [pool removeLastObject]; reused=YES; }
     }
-    if (!buffer) buffer=[device newBufferWithLength:Tiles options:MTLResourceStorageModeShared];
+    if (!buffer) buffer=[device newBufferWithLength:((RM10MaxTiles+3)&~3u) options:MTLResourceStorageModeShared];
     return buffer?self:nil;
 }
 - (void)dealloc {
@@ -35,7 +35,7 @@
 @public
     CVPixelBufferRef image, previous, detail;
     CVMetalTextureRef wrappers[6];
-    uint8_t mask[GRID_BYTES];
+    uint8_t mask[RM10MaxMask];
     uint32_t number, generation;
     uint64_t arrival;
     unsigned matched;
@@ -106,6 +106,11 @@ static inline BOOL matchPlanes(MetalFrame *frame,id<MTLComputePipelineState> com
                                id<MTLRenderPipelineState> graphics,id<MTLCommandBuffer> command,CVMetalTextureCacheRef cache,
                                NSMutableArray *pool,PlanePair *prior,PlanePair *side,BOOL offline) {
     if (!frame->detail || (!compare && !graphics)) return NO;
+    unsigned width=(unsigned)CVPixelBufferGetWidth(frame->image);
+    unsigned height=(unsigned)CVPixelBufferGetHeight(frame->image);
+    if (!grid_version(width,height) || CVPixelBufferGetWidth(frame->detail)!=width ||
+        CVPixelBufferGetHeight(frame->detail)!=height/3) return NO;
+    unsigned tiles=((width+63)/64)*((height+31)/32);
     BOOL hit=[side restoreInto:frame image:frame->detail at:2];
     if (!hit && !mapPlanes(frame,cache,frame->detail,2)) return NO;
     if (!hit) [side save:frame image:frame->detail at:2];
@@ -114,13 +119,15 @@ static inline BOOL matchPlanes(MetalFrame *frame,id<MTLComputePipelineState> com
         if (!frame->maskLease) return NO;
         frame->valid=frame->maskLease->buffer;
     } else {
-        frame->valid=[command.device newBufferWithLength:Tiles options:MTLResourceStorageModeShared];
+        frame->valid=[command.device newBufferWithLength:((RM10MaxTiles+3)&~3u) options:MTLResourceStorageModeShared];
     }
     id<MTLBuffer> valid=frame->valid;
     if (!valid) return NO;
+    // The lease may have been returned by a larger frame. Include atomic padding.
+    memset((uint8_t *)valid.contents+tiles,0,valid.length-tiles);
     if (!frame->previous || graphics) {
         uint8_t *bits=valid.contents;
-        for (unsigned i=0;i<Tiles;i++) bits[i]=grid_has(frame->mask,i);
+        for (unsigned i=0;i<tiles;i++) bits[i]=grid_has(frame->mask,i);
         if (!frame->previous) return YES;
     }
     BOOL old=[prior restoreInto:frame image:frame->previous at:4];
@@ -137,9 +144,9 @@ static inline BOOL matchPlanes(MetalFrame *frame,id<MTLComputePipelineState> com
         [pass setVertexTexture:[frame plane:1] atIndex:1];
         [pass setVertexTexture:[frame plane:4] atIndex:2];
         [pass setVertexTexture:[frame plane:5] atIndex:3];
-        [pass setVertexBytes:frame->mask length:GRID_BYTES atIndex:0];
+        [pass setVertexBytes:frame->mask length:RM10MaxMask atIndex:0];
         [pass setVertexBuffer:valid offset:0 atIndex:1];
-        [pass drawPrimitives:MTLPrimitiveTypePoint vertexStart:0 vertexCount:Tiles*32];
+        [pass drawPrimitives:MTLPrimitiveTypePoint vertexStart:0 vertexCount:tiles*32];
         [pass endEncoding];
         return YES;
     }
@@ -150,9 +157,9 @@ static inline BOOL matchPlanes(MetalFrame *frame,id<MTLComputePipelineState> com
     [enc setTexture:[frame plane:1] atIndex:1];
     [enc setTexture:[frame plane:4] atIndex:2];
     [enc setTexture:[frame plane:5] atIndex:3];
-    [enc setBytes:frame->mask length:GRID_BYTES atIndex:0];
+    [enc setBytes:frame->mask length:RM10MaxMask atIndex:0];
     [enc setBuffer:valid offset:0 atIndex:1];
-    [enc dispatchThreadgroups:MTLSizeMake(Tiles,1,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
+    [enc dispatchThreadgroups:MTLSizeMake(tiles,1,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
     [enc endEncoding];
     return YES;
 }

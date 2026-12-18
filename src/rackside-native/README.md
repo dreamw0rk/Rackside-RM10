@@ -2,9 +2,109 @@
 
 [Native 0.3 on live HDMI](PACING.md) · [Native 0.2 benchmark and validation](METAL.md) · [Native 0.1 direct UDP and pointer latency](DIRECT.md)
 
-Experimental single-window KVM client for the RM10 HDMI application. Four HDMI modes, negotiated 60 Hz, SDR BT.709 video range and HEVC at 10–60 Mbit/s requested. No audio playback, gamepad, clipboard, recording, discovery or auto-updater. The streaming core is moonlight-common-c at revision 268247a0165e806bfd842b4adb2442b269213e04 with its pinned ENet and nanors submodules. The client uses local IPv4, mutually authenticated HTTPS and the pinned server leaf. The host must be idle.
+Experimental single-window KVM client for the RM10 HDMI application. Four 60 Hz HDMI modes plus 3440 × 1440 at 40 Hz on compatible firmware, SDR BT.709 video range and HEVC at 10–60 Mbit/s requested. Prizma 0.14 adds opt-in HDMI audio on compatible hosts. Gamepad, two-way clipboard sync, recording, discovery and auto-update remain unsupported. The streaming core is moonlight-common-c at revision 268247a0165e806bfd842b4adb2442b269213e04 with its pinned ENet and nanors submodules. The client uses local IPv4, mutually authenticated HTTPS and the pinned server leaf. The host must be idle.
 
 The main decoder requests hardware VideoToolbox, passes NV12 via CoreVideo textures to Metal and keeps only the latest pending picture. The common four-byte Annex B slice layout is repacked in place after fragment assembly. Three-byte prefixes and discontinuous slices have a separate conversion path. Native 0.2 compares decoded blocks on the GPU and reconstructs chroma while rendering. Both VideoToolbox surfaces remain GPU inputs. The default shader uses a vertex-only prepass with no rasterization. A compute pipeline and the CPU reference are fallbacks. See the shared [Adaptive 4:2:2 adapter](../../research/rm10-612/dual422/enhanced/RM10Color.h). A delayed residual is only applied to matching 64 × 32 blocks of consecutive frames. Generation mismatch, missing detail or a malformed grid leaves the base picture available.
+
+## Prizma 0.23 for Mac
+
+In Prizma 0.23, **Изображение → MetalFX · Авто Retina / 4K** adapts the scaler to the actual video area in display pixels. This is the default for profiles without a saved choice. Existing choices, including 1:1 and fit, are preserved. **MetalFX · До 4K** requests the largest aspect-preserving intermediate even in a smaller window. The limit is 3840 × 2160 and 2× per axis. A 2304 × 1440 source reaches 3456 × 2160. A 1920 × 1080 source reaches 3840 × 2160. Both modes scale after chroma reconstruction, without changing the desktop or network bitrate. A smaller window may need no upscaling in automatic mode. The menu shows the output dimensions and whether the spatial scaler is active.
+
+The **Изображение** menu also stores local contrast strength and edge-aware chroma reconstruction per profile. Pixel Perfect aligns the view with backing pixels when the whole frame fits and falls back to fit in smaller windows. MetalFX uses private BGRA8 textures on the same command queue and a final pass into a framebuffer-only drawable. The scaler is reused until the grid changes, up to 2× in each dimension. In automatic mode, live resizing and downscaling use the normal fit path. Filtering runs on the source grid after checking auxiliary tiles. It limits luma sharpening to six levels, interpolates 4:2:0 along both axes, interpolates 4:2:2 horizontally and preserves valid 4:4:4 samples. These are local SDR display choices. They leave HDMI, EDID and HEVC signalling alone.
+
+The [iPhone and iPad client](../prizma-ios/README.md) shares the MetalFX pipeline and adds direct touch, trackpad and pinch gestures.
+
+## Prizma 0.22 for Mac
+
+**Сеанс → Локальный курсор** detects an outlined desktop arrow, a narrow I-beam or a crosshair near recent absolute HID positions. On a uniform background Metal fills only matched pixels before upscaling. AppKit displays the corresponding native pointer. If the shape is unknown or the switch is off, HDMI supplies the only pointer over the video during input forwarding. No cyan ring. When the host hides its cursor, this fallback may show no pointer. AppKit keeps control of the pointer in the session panel, outside video and in view-only mode. HDMI has no cursor metadata. This is a heuristic, so themed pointers, text and very busy backgrounds can keep the remote pointer and its video latency. No HID changes.
+
+**Изображение → Цвет источника** selects sRGB (desktop SDR, default), Rec. 709 (video SDR), or untagged output as in 0.21. Settings follow the connection profile. The existing studio-range BT.709 matrix still converts Y′CbCr to nonlinear RGB. The source tag on [CAMetalLayer](https://developer.apple.com/documentation/quartzcore/cametallayer/colorspace) lets Core Animation match the current display. The destination name comes from NSScreen, including [profile changes](https://developer.apple.com/documentation/appkit/nswindow/didchangescreenprofilenotification). No EDID or system profile modification, second gamma pass or HDR expansion. This does not measure the HDMI source's transfer function or calibrate the display.
+
+Use `bash tests/pointer.sh`, `bash tests/color.sh`, `bash tests/ui.sh` and `python3 -IB tests/check.py`. The round trips use synthetic colors. The HEVC round trip covers one arrow fixture. The additional 1× and 2× render targets exercise all cursor templates with generated pixels.
+
+## Prizma 0.21 for Mac
+
+Turn on **Сеанс → Адаптивный битрейт DVBM** per profile. **⇧⌘I** includes the active target, control mode and incoming RTP counters. The setting requires noninteractive SSH to a verified RM10 and a compatible live-rate worker. No HDMI, EDID or permanent encoder setting is changed by a session.
+
+* [RTPHealth.h](RTPHealth.h) counts received packets and new frame numbers after decryption, before FEC assembly. The one-second timer continues even when no frame completes. It does not infer network loss from gaps in RTP sequence numbers because trailing parity can be discarded by design.
+* [Rate.h](Rate.h) compares incomplete frames and missing frames with RTT relative to the best observed RTT and its variation. A stopped decoder with incoming packets reacts within one sample. Complete silence takes two. Existing opt-in session recovery remains separate.
+* A read-only v2 probe falls back to the v1 control protocol on RC2.9.2. V1 reduces the main VBR target down to 10 Mbit/s. The v2 [DVBM encoder](../../research/rm10-612/live-rate.h) also suspends transmission of 4:2:2 SEI, decreases the I-picture bit budget and increases quantizer floors. A severe stall can request 1 Mbit/s for the base stream. These are soft rate control targets. No emitted slice is truncated or re-encoded. The ISP sidepath stays warm and its decisions continue to drain.
+* A healthy stream reopens quality in steps within its original ceiling. Failed upgrades lengthen the next wait. Returning to full color republishes the residual. The original quantizer settings are read back at startup and restored on exit from congestion. Disabling adaptation requests the original target and full color. Control retries are spaced after two failures. A stale worker nonce cannot write to another session.
+
+Build all four workers with the same adaptive, reuse, scheduling and block flags as [build-isp-modes.sh](../../research/rm10-612/build-isp-modes.sh). Stage them as picture-WIDTHxHEIGHT. To build the matching offline RC2.9.3 LAN candidate, pass `--adaptive`, the verified RC2.9.2 LAN image, staged worker directory and a new .squashfs path to [rate-image.py](../../research/rm10-612/rc2/rate-image.py). This command performs no installation. RGB and 3440 × 1440 use different capture paths without this control.
+
+Run `bash tests/effects.sh` for the RTP counter, wrap, fallback and rate state tests, then `bash tests/ui.sh` and `python3 -IB tests/check.py` for profile and session checks.
+
+## Prizma 0.20 for Mac
+
+Use **⌘P** to search available commands by name or menu. Arrow keys change the selection. Return executes it and Escape closes the palette. The streaming window releases remote keys before the search field receives focus. Commands are validated again on dispatch. **⇧⌘I** opens separate diagnostics with a ring of 300 one-second samples. Move the pointer across any graph to inspect the same instant in all nine charts. Up arrows mark peaks. Gaps count skipped frame numbers at decoder ingress. GPU completion does not count as presentation. History stays in memory and resets on a new session.
+
+In 0.20, **Сеанс → Адаптивный битрейт DVBM** is off by default and needs the matching [rate-capable encoder](../../research/rm10-612/live-rate.h) and working noninteractive SSH with a verified host key. The normal stream continues on old firmware. Prizma stops trying after two failed control exchanges and reports unavailable. To retry, toggle the option. The negotiated base video target, limited by the board, is the ceiling for the entire viewer. Three bad samples reduce it by 10 Mbit/s down to 10. Ten healthy samples add 5 Mbit/s after a five-sample cooldown. Triggers are missing frames, RTT increase relative to the minimum, and RTT variation. Disabling the option requests the original target. A new session gets a fresh ceiling. The auxiliary layer and transport overhead do not share a strict bandwidth limit with the VBR base stream.
+
+The authenticated SSH helper drops to kvmd and contacts a private Unix datagram socket tied to the active HDMI lease. Changes carry a fresh worker nonce, never modify the lease or persistent settings, and run after a complete picture. Replies require successful MPP configuration and target readback. RGB sessions and the 3440 × 1440 full-frame path have no live controller. To build an offline candidate, run build-isp-modes.sh with the existing MPP toolchain and stage its four picture binaries as picture-WIDTHxHEIGHT. Run [rate-image.py](../../research/rm10-612/rc2/rate-image.py) with the verified RC2.9.1 LAN image, staged workers directory and new output path. This builder has no device access.
+
+Run bash tests/effects.sh for offscreen synthetic pixel checks, real GPU timing and rate policy. Run bash tests/metal-sizes.sh and bash tests/pointer.sh for the original compositor and pointer. The normal tests/check.py, tests/ui.sh and tests/modes.py fixtures exercise session behavior, palettes, profile persistence, graphs and synthetic decoding. The optional RateCheck --live mode sends deliberate test steps to an already established test session and must only be used in an authorized hardware window.
+
+## Prizma 0.19 for Mac
+
+**Ввод → Ввести текст с Mac…** (⇧⌘V) reads plain text on demand in a focused session with input enabled. Check the target field, disable Caps Lock, choose its current US or Russian PC layout and confirm. The dialog shows counts without revealing the text. The Mac clipboard is neither monitored nor changed. The client stores the speed (10, 25 or 50 characters per second), initial layout and language switch method per connection profile. It never persists the text. ⌘V retains its previous behavior.
+
+The shortcut types physical keys. A single unsupported character or a string over 4096 UTF-16 units blocks the entire operation. Tabs, line breaks and nonbreaking spaces become regular spaces. Passing line breaks as Enter requires explicit opt-in on each use. EN/RU switching is optional and assumes exactly two layouts on the receiving end. The client sends Win+Space, Alt+Shift or Ctrl+Shift with a pause, then requests the original layout after successful completion. There is no target layout or text feedback. Check the language manually after an interruption. Esc, manual input, focus loss, view-only, disconnection and send failures stop the queue. No continuation is carried into a recovered session.
+
+**Ввод → Сочетания** selects Astra, Citrix or off. **Настроить сочетания…** edits six rows per set per profile. Select the local ⌥⌘ key and the remote key plus Ctrl, Alt, Shift and Win modifiers. Disabled rows do not bind a key. The editor rejects duplicate sources and Ctrl+Alt+F1–F12 targets. The [Citrix Workspace for Linux keyboard guide](https://docs.citrix.com/us/en/citrix-workspace-app-for-linux/devices/keyboard.html) describes the optional Ctrl+F2 full-screen toggle. Remote command behavior depends on the client and OS configuration.
+
+Run `python3 -IB tests/check.py` for synthetic keyboard events, timed cancellation, language switching and loopback TLS. Run `bash tests/ui.sh` for the AppKit panels, per-profile mapping, simulated pasteboard and session guards. Neither test reads the general pasteboard or sends input to an actual host.
+
+## Prizma 0.18 for Mac
+
+**Авто** and the menu bar icon are enabled by default. The app checks the Darwin routing table for the configured private IPv4 destinations and watches changes while idle. It reads no Wi-Fi names, sends no network probes and leaves VPN configuration to macOS.
+
+1. **VPN** wins when the route to its configured address uses a recognized tunnel interface. An unrelated tunnel alone is insufficient.
+2. **Внешний монитор** wins when the pinned external display is present or there is exactly one external display in automatic display mode.
+3. **Дома** wins for a direct local route to the home address. Otherwise Prizma keeps the last choice. Routed subnets, proxies and VPNs with nonstandard interfaces can require manual selection.
+
+Selecting a profile manually turns off automatic selection until re-enabled. Both controls persist across launches. The app suspends switching during editing, verification, connection, streaming and recovery. The menu bar extra shows the current address and profile and uses the same connection, pairing, HDMI confirmation and disconnect code as the window.
+
+When idle with the icon enabled, closing the window leaves Prizma running. Click the Dock icon or **Показать Prizma** to reopen. Use **Prizma → Значок в строке меню** to toggle the icon, or **⌘Q** to quit. Launch an installed copy directly into the menu bar with `open -g "$HOME/Applications/Prizma 0.18.app" --args --menu-bar`. This option has no effect if the icon is disabled.
+
+`bash tests/ui.sh` includes the profile priority rules, startup, manual overrides, an invisible NSStatusItem, menu actions, split VPN addressing, duplicate connection suppression and a route change across simulated loss and recovery.
+
+## Prizma 0.17 for Mac
+
+Choose **Дома**, **VPN** or **Внешний монитор** above the address, or use **Сеанс → Профиль** and **⌥⌘1**, **⌥⌘2**, **⌥⌘3**. Switching is local and available while idle. Press Return separately to connect. **Качество** still selects a display FPS limit and a requested bitrate within the current profile.
+
+* **Дома** imports the existing Mac preferences once. The 0.16 settings remain available to older builds.
+* **VPN** starts with the current HDMI signal, 60 display FPS and 30 Mbit/s. Establish the VPN in macOS first. This preset does not change networking or server access rules.
+* **Внешний монитор** starts full-screen with 60 display FPS, 60 Mbit/s and **По дисплею**. With one external display, Prizma resolves it at connection time. With zero or several, choose a display manually or keep the current HDMI signal. An explicitly pinned, missing display also leaves HDMI untouched in this mode. The existing confirmation still applies to HDMI changes. The 3440 × 1440 source delivers at most 40 FPS.
+
+The selected profile and its settings autosave locally under `PrizmaProfilesV1`. Each profile can use its own private IPv4, display choice, HDMI mode, color mode, frame pacing, display limit, rate, fullscreen, HDMI audio, retry policy, auto quality, view-only state, cursor, shortcut mapping and scroll controls. Initial profiles inherit the previous address and input preferences. Pairing and the TLS pin stay scoped to the address. Recovery limits, temporary input restrictions and permission to switch to RGB never transfer between profiles.
+
+Run `bash tests/ui.sh` after building. It checks persistence across processes, migration, simulated displays, profile switching, AppKit controls, session guards and recovery using test-only defaults. `python3 -IB tests/check.py` checks input, HDMI and the mutual TLS fixture on loopback.
+
+## Prizma 0.15
+
+**Дисплей** sets the Mac display for the next connection. Choose a display during playback or press **⌃⌘M** to move the live session. A full-screen move briefly leaves its Space. The app resolves the display UUID again after the transition, then re-enters full screen only if the same session is active. A missing monitor falls back to the current window. **⌘Return** starts a connection from the home screen.
+
+The Mac display and **Разрешение HDMI** are independent. Moving the window keeps the current stream, EDID and VDI desktop. **Авто** leaves the HDMI source alone. Choosing a different fixed HDMI mode at connection uses the existing, confirmed SSH operation. The preferred timing is shared by all clients.
+
+**Ввод** provides system chords, scroll speed, reverse scroll and a trackpad momentum switch. **Сочетания ⌘ как Ctrl** is opt-in. While the video has input focus it maps A, X, C, V, Z, F and S to their Ctrl equivalents and ⇧⌘Z to Ctrl+Y. The ⌘V mapping uses the remote clipboard. Version 0.19 adds a separate, explicit command for typing local text. The keyboard and display buttons in **⌘I** open the same menus.
+
+**Сеанс → Локальный курсор** uses an AppKit arrow when Metal recognizes a standard desktop arrow on a flat field near a recently sent absolute coordinate. It covers only matching pixels in the current render pass. In 0.15 through 0.21 a ring marked the target over complex content or unfamiliar cursor shapes. This changed in 0.22. Losing focus, resizing the source or muting input resets the trail. Recognition uses the current base texture and returns one integer per frame. It never sends corrective movement.
+
+Run `bash tests/pointer.sh` for synthetic Metal checks including an HEVC round trip with FFmpeg. `python3 -IB tests/check.py` uses input doubles and a local TLS fixture. `bash tests/ui.sh` exercises display selection, a simulated two-screen handoff and recovery in an isolated preferences suite.
+
+## Prizma 0.14
+
+Use **Сеанс** for the following per-Mac preferences.
+
+* **Восстанавливать соединение** retries after transport loss, sleep or five consecutive refresh intervals without valid video. The delays are 1, 2, 4, 8 and 15 seconds. Twenty consecutive intervals with video refill the budget. Recovery uses the existing pairing, checks the server certificate, refuses occupied hosts and leaves HDMI configuration untouched. RGB loss requires confirmation of the restored DVBM profile. Use ⌘D to cancel. Recovery starts in view-only mode. Press ⌘K to forward input again. A manual connection uses the saved preference.
+* **Локальная метка курсора** (historical, removed in 0.22) used a system cursor ring inside the fitted video rectangle during input forwarding. It marks the local absolute target. The pointer captured from HDMI stays visible.
+* **Автокачество при нагрузке** suspends local chroma reconstruction after three consecutive overloaded intervals and restores it after ten healthy ones. Persistent gaps or elevated RTT / variance also lower the next automatic recovery request by 10 Mbit/s with a floor of 10. The manual ceiling is preserved. Local layer suppression leaves the incoming stream unchanged. Network and decoder symptoms are heuristic.
+* **Звук HDMI при подключении** is off by default. Enable before connecting to a compatible RC2.6 host. Stereo 48 kHz Opus feeds AudioQueue through a bounded ring. The measurement client and the iOS client do not enable this path. The host sends silence when the capture device is unavailable.
+
+**⌘I** shows p50 and p95 per refresh for host processing from the supplied capture timestamp to packetization, packet assembly, VideoToolbox decode, the Metal queue, GPU work and the intervals from delivery of an assembled frame to GPU completion and to Metal presentation. The client intervals overlap. The network value is round-trip time. These numbers do not give optical or click-to-photon latency. A missing measurement is shown as a dash. The GPU counter takes over if presentation callbacks are missing.
+
+For a hardware-independent recovery check run `bash tests/ui.sh`. Its synthetic transport runs the AppKit flow through loss, timeout, recovery and intentional disconnect. The isolated defaults suite also exercises sleep, cancellation, RGB switching and input restoration. The HTTPS fixture checks explicit audio opt-in, busy sessions and certificate rejection.
 
 ## Prizma 0.13
 
@@ -130,7 +230,7 @@ The client presents the latest decoded picture immediately. During viewing it re
 
 ## Build
 
-Use macOS on arm64 with Xcode command line tools, CMake, Git and Homebrew OpenSSL 3. The default target is the host OS major version. The local ad hoc build is intended for testing on that Mac. No signing identities, keys or client profiles are bundled.
+Use macOS on arm64 with Xcode command line tools, CMake, Git and Homebrew OpenSSL 3 and Opus. The default target is the host OS major version. The local ad hoc build is intended for testing on that Mac. No signing identities, keys or client profiles are bundled.
 
 ```sh
 cd src/rackside-native
@@ -145,7 +245,7 @@ An existing pinned checkout can be selected by exporting ML_CLIENT **before** bu
 
 - **⌘9** toggles the local adaptive layer. The host can continue sending residuals. The percentage in the window counts rendered frames with color detail, not the fraction of image area.
 - **⌃⌘F** enters and leaves fullscreen. **⌘D** disconnects. **⌘Q** quits.
-- Mouse coordinates are absolute. Physical keys use the host layout. Command stays local. Unchecking **Ввод** mutes both keyboard and mouse. Focus loss releases held keys and buttons.
+- Mouse coordinates are absolute. Physical keys use the host layout. Command stays local except for explicitly enabled editing shortcuts. Unchecking **Ввод** mutes both keyboard and mouse. Focus loss releases held keys and buttons.
 - **GPU** designates the processing rate when Metal presentation callbacks are unavailable. No display latency is inferred.
 
 ## Checks
@@ -163,6 +263,11 @@ clang -O1 -g -fsanitize=address,undefined tests/annex.c -o "$OUT/annex"
 "$OUT/annex"
 clang -O3 -fobjc-arc -I"$adapters" tests/MetalCheck.m -framework Metal -framework Foundation -o "$OUT/metalcheck"
 "$OUT/metalcheck"
+clang -std=c11 -Wall -Werror -O2 -fsanitize=address,undefined tests/session-policy.c -o "$OUT/policy"
+"$OUT/policy"
+opus=$(brew --prefix opus)
+clang -g -O1 -fsanitize=address,undefined -I"$ML_CLIENT/src" -I"$opus/include" tests/audio.c "$opus/lib/libopus.a" -framework AudioToolbox -o "$OUT/audio-test"
+"$OUT/audio-test"
 python3 -IB tests/check.py
 python3 -IB tests/grid.py "$EXE"
 python3 -IB tests/modes.py "$EXE"

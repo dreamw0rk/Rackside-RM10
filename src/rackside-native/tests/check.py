@@ -32,6 +32,7 @@ class Server(BaseHTTPRequestHandler):
         }
         if route == "/launch":
             query = parse_qs(url.query)
+            assert query.get("prizmaaudio") == (["1"] if mode == "audio" else None)
             assert query["appid"] == ["73"] and query["mode"] == ["2304x1440x60"]
         body = ('<root status_code="200">' + bodies[route] + '</root>').encode()
         self.send_response(200)
@@ -61,20 +62,21 @@ with tempfile.TemporaryDirectory() as td:
     sp.run(["clang", "-fobjc-arc", "-I", root, "-I", ml/"src", "-I", sslroot/"include",
             *["-DLiSend"+kind+"=stub"+kind for kind in
               ("KeyboardEvent", "MousePositionEvent", "MouseButtonEvent", "HighResHScrollEvent", "HighResScrollEvent")],
-            root/"tests/Check.m", root/"Input.m", "Local.m", out/"quiet/libmoonlight-common-c.a",
+            root/"tests/Check.m", root/"Input.m", root/"KeyboardTools.m", "Local.m", out/"quiet/libmoonlight-common-c.a",
             out/"quiet/enet/libenet.a", sslroot/"lib/libcrypto.a", "-lexpat",
-            "-framework", "Cocoa", "-framework", "Security", "-o", "check"], check=True)
+            "-framework", "Cocoa", "-framework", "QuartzCore", "-framework", "Security", "-o", "check"], check=True)
     sp.run(["clang", "-fobjc-arc", "-I", root, "-I", ml/"src", "-I", sslroot/"include",
             root/"tests/settings.m", root/"HDMI.m", root/"Control.m", out/"quiet/libmoonlight-common-c.a",
             out/"quiet/enet/libenet.a", sslroot/"lib/libcrypto.a", "-lexpat",
-            "-framework", "Cocoa", "-framework", "Security", "-o", "settings"], check=True)
+            "-framework", "Cocoa", "-framework", "QuartzCore", "-framework", "Security", "-o", "settings"], check=True)
     sp.run(["./settings"],check=True,timeout=12)
-    for mode in ["free", "busy", "badpin"]:
+    for mode in ["free", "audio", "busy", "badpin"]:
         paths = []
         if mode == "badpin":
             Path("server.pem").write_bytes(Path("mac.crt").read_bytes())
         sp.run(["./check", td, mode], check=True, timeout=20)
         expected = {"free": ["/serverinfo", "/applist", "/launch", "/cancel"], "busy": ["/serverinfo"], "badpin": []}
+        expected["audio"]=expected["free"]
         assert paths == expected[mode], (mode, paths)
         print(mode, "OK")
     server.shutdown()

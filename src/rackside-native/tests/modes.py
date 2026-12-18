@@ -44,9 +44,9 @@ def probe(exe,width,height,fps):
     expected=set(range(1,121,60//fps))
     actual={n for n,_ in result[b'G']}
     assert actual<=expected and len(actual)>=len(expected)-2 and not any(v for _,v in result[b'G'])
-    assert all(bool(v&8)==(width==2304) for n,v in result[b'M'])
+    assert all(bool(v&8) for n,v in result[b'M'])
     print(f'{width}x{height} · {fps} fps · decoded 120 · GPU {len(actual)}/{len(expected)}',flush=True)
 
 if __name__=='__main__':
-    for w,h,fps in [(1920,1080,30),(1920,1200,20),(2560,1440,15),(2304,1440,60)]:
+    for w,h,fps in [(1920,1080,30),(1920,1200,20),(2560,1440,15),(2304,1440,60),(3440,1440,60)]:
         probe(Path(sys.argv[1]),w,h,fps)

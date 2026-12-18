@@ -1,7 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#import <TargetConditionals.h>
+#if TARGET_OS_IOS
+#import <UIKit/UIKit.h>
+#else
 #import <Cocoa/Cocoa.h>
+#include "SessionPolicy.h"
+#include "Pointer.h"
+#include "KeyboardTools.h"
+@class Screen;
+#endif
 #import "StreamSettings.h"
+#import "Upscale.h"
 #import <QuartzCore/CAMetalLayer.h>
 #include <stdatomic.h>
 #include <Limelight.h>
@@ -20,19 +30,49 @@ typedef NS_ENUM(NSInteger, RNDisplayPolicy) {
 - (instancetype)initWithLayer:(CAMetalLayer *)layer;
 - (instancetype)initWithLayer:(CAMetalLayer *)layer policy:(RNDisplayPolicy)policy;
 @property(nonatomic,copy) void (^sizeChanged)(CGSize size);
+- (void)setImageFlags:(unsigned)flags;
+- (BOOL)spatialActive;
+#if TARGET_OS_IOS
++ (void)checkSpatial:(void (^)(BOOL))completion;
+// Invoked on main only after the new GPU configuration completed a frame.
+@property(nonatomic,copy) void (^outputChanged)(CGSize input,CGSize output,BOOL spatial);
+#endif
 - (void)setChroma:(RNChroma)mode;
 - (void)setDisplayFPS:(unsigned)fps;
 - (uint64_t)takeBytes;
 - (double)takePresentationMS;
+#if !TARGET_OS_IOS
+@property(atomic,weak) Screen *pointerScreen;
+- (void)refreshDisplay:(NSScreen *)screen;
+- (void)takeBucket:(RNBucket *)bucket;
+#endif
 - (int)receive:(PDECODE_UNIT)unit;
 - (void)finish;
 @end
 int play(Video *video, NSDictionary *config, void (^connected)(void), void (^disconnecting)(void));
+#if !TARGET_OS_IOS
 @interface Screen : NSView
 @property (nonatomic) BOOL forwarding;
+@property (nonatomic) BOOL localCursor;
+@property (nonatomic) NSRect cursorExclusion;
+@property (nonatomic) BOOL macShortcuts;
+@property (nonatomic) BOOL invertScroll;
+@property (nonatomic) BOOL noMomentum;
+@property (nonatomic) NSInteger scrollPercent;
+- (BOOL)active;
+@property(nonatomic,copy) NSArray *shortcutRows;
+@property(nonatomic,copy) void (^requestTyping)(void);
+@property(nonatomic,readonly,getter=isTyping) BOOL typing;
+- (BOOL)startTyping:(RNTypingPlan *)plan rate:(NSInteger)rate;
+- (void)cancelTyping;
+- (BOOL)sendChord:(RNChord)chord;
+- (BOOL)remoteCommand:(RNRemoteCommand)action;
 @property (nonatomic) CGSize videoSize;
 - (void)releaseAll;
+- (unsigned)pointerTargets:(RNPoint *)out size:(CGSize)size epoch:(uint64_t *)epoch;
+- (void)pointerMatch:(RNPointerKind)kind epoch:(uint64_t)epoch;
 @end
+#endif
 @interface Control : NSObject
 @property(nonatomic,readonly) NSString *problem;
 + (BOOL)valid:(NSString *)ip;
@@ -40,6 +80,8 @@ int play(Video *video, NSDictionary *config, void (^connected)(void), void (^dis
 - (BOOL)paired;
 - (BOOL)check;
 @property(nonatomic,readonly) BOOL occupied;
+@property(nonatomic) BOOL wantsAudio;
+@property(nonatomic,readonly) BOOL transientFailure;
 - (BOOL)pair:(NSString *)pin;
 - (NSDictionary *)launchMode:(NSString *)mode mbps:(unsigned)rate;
 - (void)close;

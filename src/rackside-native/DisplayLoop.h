@@ -6,6 +6,7 @@
 // link. Invalidation always happens on the thread that installed the link.
 @interface DisplayLoop : NSObject
 - (void)start:(CAMetalDisplayLink *)link;
+- (void)updateRate:(CAFrameRateRange)range link:(CAMetalDisplayLink *)link;
 - (void)stop;
 @end
 
@@ -31,6 +32,13 @@
     thread.qualityOfService=NSQualityOfServiceUserInteractive;
     thread.name=@"Prizma Metal";
     [thread start];
+}
+- (void)updateRate:(CAFrameRateRange)range link:(CAMetalDisplayLink *)link {
+    @synchronized(self) {
+        if (_stopped || !_loop) return;
+        CFRunLoopPerformBlock(_loop,kCFRunLoopDefaultMode,^{ link.preferredFrameRateRange=range; });
+        CFRunLoopWakeUp(_loop);
+    }
 }
 - (void)stop {
     @synchronized (self) {
