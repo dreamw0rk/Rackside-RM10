@@ -1,9 +1,12 @@
-# RM10 6.12 HEVC RC2.10.3 LAN
+# RM10 6.12 HEVC RC2.10.4 LAN
 
-RC2.10.3 keeps the RC2.10.2 kernel and routes Adaptive 4:2:2 to a
-[CPU worker](dual422/ADAPTIVE.md). Only the main stream uses VEPU511.
-The candidate passed offline slot tests. Its workers have also run from
-RAM on the RC2.10.2 board. The new slot itself has yet to boot on hardware.
+RC2.10.4 keeps the RC2.10.2/RC2.10.3 RT `PREEMPT` kernel, ships the optimized
+[CPU Adaptive 4:2:2 worker](dual422/ADAPTIVE.md) (band-level `memcmp` with
+selective NEON writeback, row-major fused packing, partial-dirty IDR reuse,
+and -552 KB peak RSS), and changes DVBM auto-recovery in `rm10-isp` from a
+single retry per supervisor lifetime to a 10-minute cooldown after idle release.
+Only the main stream uses VEPU511. This image has passed offline slot checks
+and has not yet been flashed onto the board.
 
 This is an unsigned local Rackside OS 0.27.0 derivative. Keep the working
 6.1.172 slot, the original boot and recovery images, and an independently
@@ -124,7 +127,7 @@ cp "$lab/rgb888/Makefile" "$lab/rgb888/rm10_rgb.c" "$rgb/"
 kernel="$PWD/linux"
 (cd "$rgb" && bash "$lab/rgb888/build.sh" "$kernel" && \
   strip --strip-debug rm10_rgb.ko && bash "$lab/dual444/build.sh")
-image=rm10-6.12-hevc-rc2.10.3-lan.squashfs
+image=rm10-6.12-hevc-rc2.10.4-lan.squashfs
 python3 -B "$lab/slot-image.py" "$base" "$manifest" "$signature" \
   slot-fit stage/system "$probes" "$image" --screen "$screen" --rgb-dir "$rgb"
 sha256sum -c "$image.sha256"
