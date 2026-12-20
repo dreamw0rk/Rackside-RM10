@@ -9,7 +9,8 @@
 + (BOOL)busy;
 - (instancetype)initForHardwareCheck;
 - (instancetype)initWithHost:(NSString *)ip mode:(NSString *)mode
-                        rate:(unsigned)rate fps:(unsigned)fps color:(RNChroma)color;
+                        rate:(unsigned)rate fps:(unsigned)fps color:(RNChroma)color audio:(BOOL)audio;
+@property(nonatomic,copy) void (^connected)(void);
 @property(nonatomic,copy) void (^ended)(NSString *message);
 - (void)stop;
 @end

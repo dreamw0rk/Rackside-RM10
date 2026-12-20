@@ -30,6 +30,19 @@ class Server(BaseHTTPRequestHandler):
             "/launch": "<sessionUrl0>rtsp://127.0.0.1:48010</sessionUrl0>",
             "/cancel": "<cancel>1</cancel>",
         }
+        if route == "/rm10/board/status":
+            body = (
+                '{"signal":"2304x1440","requested":"dvbm","ready":"dvbm",'
+                '"running":true,"busy":false,"session":false,"videoFallback":false,'
+                '"video":{"resolution":"2304x1440","adaptive":1,"cap":0,'
+                '"boost":9,"aux":20,"idle":150,"repeat":5000,"wait":0}}'
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if route == "/launch":
             query = parse_qs(url.query)
             assert query.get("prizmaaudio") == (["1"] if mode == "audio" else None)
@@ -39,6 +52,31 @@ class Server(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def do_POST(self):
+        url = urlsplit(self.path)
+        paths.append(url.path)
+        assert self.connection.getpeercert()
+        if url.path == "/rm10/rate":
+            q = parse_qs(url.query)
+            gen = q.get("gen", ["0"])[0]
+            kbps = int(q.get("kbps", ["0"])[0])
+            level = int(q.get("level", ["0"])[0])
+            if gen == "0":
+                gen, kbps, level = "18446744073709551615", 60000, 0
+            body = (
+                f'{{"v":2,"gen":"{gen}","current":{kbps},"ceiling":60000,'
+                f'"level":{level},"pacing_kbps":{max(12000, kbps * 135 // 100)}}}'
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(404)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
 
 with tempfile.TemporaryDirectory() as td:
@@ -70,12 +108,17 @@ with tempfile.TemporaryDirectory() as td:
             out/"quiet/enet/libenet.a", sslroot/"lib/libcrypto.a", "-lexpat",
             "-framework", "Cocoa", "-framework", "QuartzCore", "-framework", "Security", "-o", "settings"], check=True)
     sp.run(["./settings"],check=True,timeout=12)
-    for mode in ["free", "audio", "busy", "badpin"]:
+    for mode in ["free", "audio", "busy", "inband", "badpin"]:
         paths = []
         if mode == "badpin":
             Path("server.pem").write_bytes(Path("mac.crt").read_bytes())
         sp.run(["./check", td, mode], check=True, timeout=20)
-        expected = {"free": ["/serverinfo", "/applist", "/launch", "/cancel"], "busy": ["/serverinfo"], "badpin": []}
+        expected = {
+            "free": ["/serverinfo", "/applist", "/launch", "/cancel"],
+            "busy": ["/serverinfo"],
+            "badpin": [],
+            "inband": ["/rm10/rate", "/rm10/rate", "/rm10/board/status"],
+        }
         expected["audio"]=expected["free"]
         assert paths == expected[mode], (mode, paths)
         print(mode, "OK")

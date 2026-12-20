@@ -19,6 +19,7 @@
             [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:
                 [NSString stringWithFormat:@"ui-%d.png",n] atomically:YES];
         };
+        #include "tests/ConnectionSidebar.inc"
         NSArray<NSMenuItem *> *commands=[self commandsForWindow];
         assert(![commands containsObject:_pasteMenu] && [commands containsObject:_betterChroma]);
         CAMetalLayer *surface=(CAMetalLayer *)_screen.layer;

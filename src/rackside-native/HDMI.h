@@ -9,6 +9,7 @@ typedef BOOL (^RNConfirmHDMI)(NSString *from,NSString *to,BOOL color);
 @interface RNBoard : NSObject
 @property(nonatomic,copy,readonly) NSString *problem;
 - (instancetype)initWithHost:(NSString *)host;
+- (instancetype)initWithHost:(NSString *)host control:(Control *)control;
 - (NSDictionary *)status;
 - (BOOL)beginRGB;
 - (BOOL)beginRGBWide:(BOOL)wide;

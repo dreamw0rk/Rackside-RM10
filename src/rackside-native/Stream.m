@@ -2,7 +2,7 @@
 #import "Native.h"
 #include <arpa/inet.h>
 #include <unistd.h>
-#if !TARGET_OS_IOS && RN_HDMI_AUDIO
+#if TARGET_OS_IOS || RN_HDMI_AUDIO
 #include "Playback.h"
 #endif
 
@@ -26,8 +26,10 @@ static int setup(int codec,int w,int h,int rate,void *ctx,int flags) {
     return codec==VIDEO_FORMAT_H265 && RNKnownSize(w,h) && rate==RNWireFPS ? 0 : -1;
 }
 static int receive(PDECODE_UNIT unit) { @autoreleasepool { return [sink receive:unit]; } }
+#if !(TARGET_OS_IOS || RN_HDMI_AUDIO)
 static int audioSetup(int c,const POPUS_MULTISTREAM_CONFIGURATION opus,void *ctx,int f) { return 0; }
 static void discard(char *data,int len) {}
+#endif
 static void ended(int rc) { atomic_store(&failure,rc); atomic_store(&stopping,true); }
 static void starting(int stage) { stamp('T',stage,nowUS(),0); }
 
@@ -84,7 +86,7 @@ static int connectToHost(NSDictionary *p, void (^connected)(void),void (^disconn
     if (!RNKnownSize(c.width,c.height)) return 21;
     c.fps=RNWireFPS;
     c.bitrate=1000*RNMbps([p[@"mbps"] integerValue]);
-    c.packetSize=1200; c.supportedVideoFormats=VIDEO_FORMAT_H265;
+    c.packetSize=[p[@"vpn"] boolValue] ? 1024 : 1200; c.supportedVideoFormats=VIDEO_FORMAT_H265;
     c.streamingRemotely=STREAM_CFG_LOCAL;
     c.audioConfiguration=AUDIO_CONFIGURATION_STEREO;
     c.encryptionFlags=ENCFLG_ALL;
@@ -98,7 +100,7 @@ static int connectToHost(NSDictionary *p, void (^connected)(void),void (^disconn
     video.setup=setup;
     video.submitDecodeUnit=receive;
     video.capabilities=CAPABILITY_DIRECT_SUBMIT|CAPABILITY_REFERENCE_FRAME_INVALIDATION_HEVC;
-#if !TARGET_OS_IOS && RN_HDMI_AUDIO
+#if TARGET_OS_IOS || RN_HDMI_AUDIO
     audioRequested=!measuring && [p[@"audio"] boolValue];
     audio.init=RNAudioSetup;
     audio.decodeAndPlaySample=RNDecodeAudio;
@@ -135,3 +137,8 @@ int play(Video *video,NSDictionary *params,void (^connected)(void),void (^discon
     sink=nil;
     return rc;
 }
+#if TARGET_OS_IOS
+void RNResumeAudioOutput(void) {
+    RNResumeAudioQueue();
+}
+#endif

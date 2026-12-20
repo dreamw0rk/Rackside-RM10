@@ -2,12 +2,34 @@
 #import <Security/Security.h>
 #import "MobileProfile.h"
 
-static NSMutableDictionary *query(NSString *host) {
+static NSMutableDictionary *profileItems(void) {
     return [@{(id)kSecClass:(id)kSecClassGenericPassword,
-             (id)kSecAttrService:@"local.mindw0rk.Prizma.mobile.v1",
-             (id)kSecAttrAccount:host} mutableCopy];
+              (id)kSecAttrService:@"local.mindw0rk.Prizma.mobile.v1"} mutableCopy];
+}
+static NSMutableDictionary *query(NSString *host) {
+    NSMutableDictionary *item=profileItems();
+    item[(id)kSecAttrAccount]=host;
+    return item;
+}
+NSArray<NSString *> *PRPairedHosts(void) {
+    // Enumerate only the account attributes for this service. Never fetch identity blobs here.
+    NSMutableDictionary *lookup=profileItems();
+    lookup[(id)kSecReturnAttributes]=@YES;
+    lookup[(id)kSecMatchLimit]=(id)kSecMatchLimitAll;
+    CFTypeRef matches=NULL;
+    OSStatus result=SecItemCopyMatching((__bridge CFDictionaryRef)lookup,&matches);
+    if (result==errSecItemNotFound) return @[];
+    if (result!=errSecSuccess) return nil;
+    NSArray *items=CFBridgingRelease(matches);
+    NSMutableArray<NSString *> *hosts=[NSMutableArray array];
+    for (NSDictionary *item in items) {
+        NSString *host=item[(id)kSecAttrAccount];
+        if ([host isKindOfClass:NSString.class]) [hosts addObject:host];
+    }
+    return [hosts sortedArrayUsingSelector:@selector(compare:)];
 }
 NSDictionary *PRReadProfile(NSString *host) {
+    if (!host.length) return nil;
     NSMutableDictionary *lookup=query(host);
     lookup[(id)kSecReturnData]=@YES;
     CFTypeRef blob=NULL;
@@ -20,14 +42,17 @@ NSDictionary *PRReadProfile(NSString *host) {
     return p;
 }
 BOOL PRSaveProfile(NSString *host,NSDictionary *profile) {
+    if (!host.length) return NO;
     NSData *data=[NSPropertyListSerialization dataWithPropertyList:profile format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL];
     if (!data) return NO;
     NSMutableDictionary *add=query(host);
+    // Never discard an existing pairing on a failed write or a race with another window.
     add[(id)kSecValueData]=data;
     add[(id)kSecAttrAccessible]=(id)kSecAttrAccessibleWhenUnlockedThisDeviceOnly;
     return SecItemAdd((__bridge CFDictionaryRef)add,NULL)==errSecSuccess;
 }
 BOOL PRForgetProfile(NSString *host) {
+    if (!host.length) return NO;
     OSStatus result=SecItemDelete((__bridge CFDictionaryRef)query(host));
     return result==errSecSuccess || result==errSecItemNotFound;
 }

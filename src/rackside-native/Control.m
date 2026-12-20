@@ -2,6 +2,7 @@
 #import "Native.h"
 #import <Security/Security.h>
 #include <arpa/inet.h>
+#include <sys/stat.h>
 #include <openssl/pem.h>
 #include <openssl/rand.h>
 
@@ -112,15 +113,16 @@ static NSString *value(PRNode *elem,NSString *name) {
     return [[elem elementsForName:name].firstObject stringValue];
 }
 @implementation Control {
-    NSString *_host,*_dir,*_uid,*_server;
+    NSString *_host,*_dir,*_uid,*_server,*_sessionServer;
     NSURLCredential *_identity;
+    NSURLSession *_session;
     BOOL _ownsLaunch;
 }
+- (void)dealloc {
+    [_session invalidateAndCancel];
+}
 + (BOOL)valid:(NSString *)ip {
-    struct in_addr addr;
-    if (!ip.length || inet_pton(AF_INET,ip.UTF8String,&addr)!=1) return NO;
-    uint32_t h=ntohl(addr.s_addr);
-    return h>>24==10 || h>>20==0xac1 || h>>16==0xc0a8;
+    return RNLocalIPv4(ip);
 }
 - (instancetype)initWithHost:(NSString *)ip {
     if (!(self=[super init]) || ![Control valid:ip]) return nil;
@@ -154,39 +156,144 @@ static NSString *value(PRNode *elem,NSString *name) {
     return self;
 }
 - (BOOL)paired { return _uid.length && _identity && _server.length; }
-- (NSData *)get:(NSString *)path server:(NSString *)pem {
-    Exchange *d=[Exchange new];
-    d.pin=certDER(pem);
-    d.client=_identity;
-    if (pem && (!d.pin || !d.client)) { _problem=@"Не удалось прочитать сертификат"; return nil; }
+- (NSData *)request:(NSString *)method path:(NSString *)path server:(NSString *)pem
+    timeout:(NSTimeInterval)timeout httpStatus:(NSInteger *)outStatus
+    cancelOnStop:(BOOL)cancelOnStop rawError:(BOOL)rawError {
+    BOOL reuse=pem && _server && [_server isEqual:pem] && _identity && timeout<=12;
     NSURL *url=[NSURL URLWithString:[NSString stringWithFormat:@"%@://%@:%d%@",
         pem?@"https":@"http",_host,pem?47984:47989,path]];
-    if (!url) return nil;
-    NSURLSessionConfiguration *cfg=NSURLSessionConfiguration.ephemeralSessionConfiguration;
-    cfg.URLCache=nil;
-    cfg.URLCredentialStorage=nil;
-    cfg.HTTPCookieStorage=nil;
-    cfg.timeoutIntervalForRequest=8;
-    cfg.timeoutIntervalForResource=12;
-    NSURLSession *session=[NSURLSession sessionWithConfiguration:cfg delegate:d delegateQueue:nil];
+    if (!url) { if (outStatus) *outStatus=0; return nil; }
+    NSURLSession *session=nil;
+    if (reuse) {
+        if (!_session || ![_sessionServer isEqual:pem]) {
+            [_session invalidateAndCancel];
+            Exchange *d=[Exchange new];
+            d.pin=certDER(pem);
+            d.client=_identity;
+            if (!d.pin) { _problem=@"Не удалось прочитать сертификат"; if (outStatus) *outStatus=0; return nil; }
+            NSURLSessionConfiguration *cfg=NSURLSessionConfiguration.ephemeralSessionConfiguration;
+            cfg.URLCache=nil;
+            cfg.URLCredentialStorage=nil;
+            cfg.HTTPCookieStorage=nil;
+            cfg.timeoutIntervalForRequest=8;
+            cfg.timeoutIntervalForResource=12;
+            _session=[NSURLSession sessionWithConfiguration:cfg delegate:d delegateQueue:nil];
+            _sessionServer=[pem copy];
+        }
+        session=_session;
+    } else {
+        Exchange *d=[Exchange new];
+        d.pin=certDER(pem);
+        d.client=_identity;
+        if (pem && (!d.pin || !d.client)) { _problem=@"Не удалось прочитать сертификат"; if (outStatus) *outStatus=0; return nil; }
+        NSURLSessionConfiguration *cfg=NSURLSessionConfiguration.ephemeralSessionConfiguration;
+        cfg.URLCache=nil;
+        cfg.URLCredentialStorage=nil;
+        cfg.HTTPCookieStorage=nil;
+        cfg.timeoutIntervalForRequest=timeout>0 ? timeout : 8;
+        cfg.timeoutIntervalForResource=(timeout>0 ? timeout : 8)+4;
+        session=[NSURLSession sessionWithConfiguration:cfg delegate:d delegateQueue:nil];
+    }
+    NSMutableURLRequest *req=[NSMutableURLRequest requestWithURL:url];
+    req.HTTPMethod=method ?: @"GET";
+    if (timeout>0) req.timeoutInterval=timeout;
     dispatch_semaphore_t done=dispatch_semaphore_create(0);
     __block NSData *result=nil;
     __block NSInteger code=0;
-    NSURLSessionDataTask *task=[session dataTaskWithURL:url completionHandler:^(NSData *data,NSURLResponse *r,NSError *err){
+    NSURLSessionDataTask *task=[session dataTaskWithRequest:req completionHandler:^(NSData *data,NSURLResponse *r,NSError *err){
         code=err ? err.code : [(NSHTTPURLResponse *)r statusCode];
-        if (!err && code==200 && data.length<=1048576) result=data;
+        if (!err && data.length<=1048576 && (code==200 || rawError)) result=data;
         dispatch_semaphore_signal(done);
     }];
     [task resume];
-    dispatch_semaphore_wait(done,DISPATCH_TIME_FOREVER);
-    [session finishTasksAndInvalidate];
-    _transientFailure=!result && (code==NSURLErrorTimedOut || code==NSURLErrorCannotConnectToHost ||
+    if (cancelOnStop) {
+        int64_t limitNS=(int64_t)((timeout>0 ? timeout : 12)+4)*NSEC_PER_SEC;
+        int64_t elapsed=0;
+        const int64_t slice=250*NSEC_PER_MSEC;
+        BOOL finished=NO;
+        while (elapsed<limitNS) {
+            if (!dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,slice))) {
+                finished=YES;
+                break;
+            }
+            if (atomic_load(&stopping)) break;
+            elapsed+=slice;
+        }
+        if (!finished) {
+            [task cancel];
+            code=NSURLErrorCancelled;
+            result=nil;
+        }
+    } else {
+        dispatch_semaphore_wait(done,DISPATCH_TIME_FOREVER);
+    }
+    if (!reuse) [session finishTasksAndInvalidate];
+    if (outStatus) *outStatus=code;
+    _transientFailure=(code!=200) && (code==NSURLErrorTimedOut || code==NSURLErrorCannotConnectToHost ||
         code==NSURLErrorNetworkConnectionLost || code==NSURLErrorNotConnectedToInternet ||
         code==NSURLErrorCannotFindHost || code==NSURLErrorDNSLookupFailed);
-    if (!result && code==NSURLErrorTimedOut)
-        _problem=@"Истекло время ожидания. Проверьте доступ к RM10 в настройках устройства или сетевом фильтре и повторите попытку.";
-    else if (!result) _problem=[NSString stringWithFormat:@"Ошибка соединения (%ld). Проверьте сеть и сопряжение.",(long)code];
+    if (code!=200) {
+        if (code==NSURLErrorTimedOut)
+            _problem=@"Истекло время ожидания. Проверьте доступ к RM10 в настройках устройства или сетевом фильтре и повторите попытку.";
+        else if (code==NSURLErrorCancelled)
+            _problem=@"Подключение отменено";
+        else
+            _problem=[NSString stringWithFormat:@"Ошибка соединения (%ld). Проверьте сеть и сопряжение.",(long)code];
+    }
     return result;
+}
+- (NSData *)get:(NSString *)path server:(NSString *)pem {
+    return [self request:@"GET" path:path server:pem timeout:12 httpStatus:NULL cancelOnStop:NO rawError:NO];
+}
+- (NSDictionary *)rateWithNonce:(uint64_t)nonce kbps:(unsigned)target level:(unsigned)level
+    rtt:(int)rtt jitter:(unsigned)jitter gaps:(unsigned)gaps frames:(unsigned)frames
+    httpStatus:(NSInteger *)outStatus {
+    if (!self.paired || level>2 || (!!target!=!!nonce)) {
+        if (outStatus) *outStatus=0;
+        return nil;
+    }
+    NSMutableString *path=[NSMutableString stringWithFormat:@"/rm10/rate?gen=%llu&kbps=%u&level=%u&jitter=%u&gaps=%u&frames=%u",
+        (unsigned long long)nonce,target,level,jitter,gaps,frames];
+    if (rtt>=0) [path appendFormat:@"&rtt=%d",rtt];
+    NSInteger code=0;
+    NSData *data=[self request:@"POST" path:path server:_server timeout:4 httpStatus:&code cancelOnStop:NO rawError:NO];
+    if (outStatus) *outStatus=code;
+    if (code!=200 || !data.length || data.length>4096) return nil;
+    id obj=[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    return [obj isKindOfClass:NSDictionary.class] ? obj : nil;
+}
+- (NSDictionary *)boardRequest:(NSString *)action httpStatus:(NSInteger *)outStatus
+    errorText:(NSString **)outError {
+    if (!self.paired || !action.length) {
+        if (outStatus) *outStatus=0;
+        return nil;
+    }
+    NSString *method=@"GET", *path=nil;
+    NSTimeInterval timeout=12;
+    if ([action isEqual:@"status"]) {
+        path=@"/rm10/board/status";
+    } else if ([action isEqual:@"start444"] || [action isEqual:@"start444wide"]) {
+        method=@"POST";
+        path=[action isEqual:@"start444wide"] ? @"/rm10/board/rgb?mode=wide" : @"/rm10/board/rgb?mode=hd";
+        timeout=125;
+    } else if ([action hasPrefix:@"video."]) {
+        method=@"POST";
+        path=[@"/rm10/board/video?action=" stringByAppendingString:action];
+        timeout=150;
+    } else {
+        if (outStatus) *outStatus=400;
+        return nil;
+    }
+    NSInteger code=0;
+    NSData *data=[self request:method path:path server:_server timeout:timeout httpStatus:&code cancelOnStop:YES rawError:YES];
+    if (outStatus) *outStatus=code;
+    NSDictionary *obj=data.length && data.length<=8192 ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+    if (![obj isKindOfClass:NSDictionary.class]) obj=nil;
+    if (code!=200) {
+        if (outError) *outError=[obj[@"error"] isKindOfClass:NSString.class] ? obj[@"error"] : nil;
+        return nil;
+    }
+    return obj;
 }
 - (BOOL)pair:(NSString *)pin {
     if (self.paired || pin.length!=4) return NO;
@@ -208,7 +315,11 @@ static NSString *value(PRNode *elem,NSString *name) {
         if (status!=LI_PS_SEND_REQ || !q) break;
         NSString *path=[NSString stringWithFormat:@"%s?%s",q->path,q->query ?: ""];
         NSString *pem=q->useHttps && q->unverifiedCertPem ? @(q->unverifiedCertPem) : nil;
-        prev=(q->useHttps && !pem) || q->postBody ? nil : [self get:path server:pem];
+        // Only this request waits for a person to enter the PIN on RM10 (45 s).
+        if ((q->useHttps && !pem) || q->postBody) prev=nil;
+        else if ([path containsString:@"phrase=getservercert"])
+            prev=[self request:@"GET" path:path server:pem timeout:50 httpStatus:NULL cancelOnStop:NO rawError:NO];
+        else prev=[self get:path server:pem];
         if (prev && pem) verified=pem;
         LiFreeHttpRequestData(q);
     }
@@ -218,13 +329,16 @@ static NSString *value(PRNode *elem,NSString *name) {
     all[@"server.pem"]=verified;
 #if TARGET_OS_IOS
     if (!PRSaveProfile(_host,all)) {
+        _problem=@"Не удалось сохранить локальный профиль"; return NO;
+    }
 #else
     NSString *file=[_dir stringByAppendingPathComponent:@"identity.plist"];
     if (![NSFileManager.defaultManager createDirectoryAtPath:_dir withIntermediateDirectories:YES
             attributes:@{NSFilePosixPermissions:@0700} error:NULL] || ![all writeToFile:file atomically:YES]) {
-#endif
         _problem=@"Не удалось сохранить локальный профиль"; return NO;
     }
+    chmod(file.fileSystemRepresentation,0600);
+#endif
     _server=verified;
     return YES;
 }

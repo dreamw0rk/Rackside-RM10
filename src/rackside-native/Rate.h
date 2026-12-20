@@ -54,12 +54,20 @@ static inline RNRatePlan RNPlan(RNLink *l,RNRateReply ack,int rtt,unsigned jitte
     }
     return (RNRatePlan){now,level};
 }
+typedef RNRateReply (^RNRateTransport)(uint64_t nonce,unsigned target,unsigned version,unsigned level,
+    int rtt,unsigned jitter,unsigned gaps,unsigned frames,BOOL *fallbackSSH);
+RNRateReply RNRateReplyFromJSON(NSDictionary *dict,uint64_t expectedNonce,
+    unsigned expectedTarget,unsigned expectedLevel);
+#if !TARGET_OS_IOS
 RNRateReply RNRateExchange(NSString *ip,uint64_t nonce,unsigned target);
+#endif
 @interface RNRate : NSObject
 @property(nonatomic,readonly) BOOL unavailable;
+@property(nonatomic,readonly) BOOL inband;
 @property(nonatomic,readonly) unsigned target,level,version;
 @property(nonatomic,readonly) NSString *status;
 - (instancetype)initWithIP:(NSString *)host;
+- (instancetype)initWithIP:(NSString *)host transport:(RNRateTransport)transport;
 - (void)sample:(BOOL)enabled rtt:(int)rtt variation:(unsigned)v gaps:(unsigned)gaps
         frames:(unsigned)frames traffic:(RNTraffic)traffic;
 @end

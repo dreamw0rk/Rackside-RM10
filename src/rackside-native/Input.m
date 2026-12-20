@@ -3,6 +3,7 @@
 #import "Native.h"
 #import "Surface.h"
 #include <Carbon/Carbon.h>
+#include <IOKit/hidsystem/IOLLEvent.h>
 
 // Physical Apple key codes -> Windows virtual keys. The HDMI host selects its
 // own keyboard layout. Only explicitly mapped Command shortcuts can cross.
@@ -291,16 +292,19 @@ static void sendKey(unsigned k,bool down,char flags) {
     if (_typingPlan) { [self cancelTyping]; return; }
     if (![self active]) return;
     unsigned k=e.keyCode;
-    NSEventModifierFlags f=e.modifierFlags,flag;
+    NSEventModifierFlags f=e.modifierFlags,flag,devMask,pairMask;
     if (f&NSEventModifierFlagCommand) { [self releaseAll]; return; }
     switch(k) {
-        case 56:case 60:flag=NSEventModifierFlagShift; break;
-        case 58:case 61:flag=NSEventModifierFlagOption; break;
-        case 59:case 62:flag=NSEventModifierFlagControl; break;
-        case 57:sendKey(k,true,0);sendKey(k,false,0);return;
-        default:return;
+        case 56: flag=NSEventModifierFlagShift; devMask=NX_DEVICELSHIFTKEYMASK; pairMask=NX_DEVICELSHIFTKEYMASK|NX_DEVICERSHIFTKEYMASK; break;
+        case 60: flag=NSEventModifierFlagShift; devMask=NX_DEVICERSHIFTKEYMASK; pairMask=NX_DEVICELSHIFTKEYMASK|NX_DEVICERSHIFTKEYMASK; break;
+        case 58: flag=NSEventModifierFlagOption; devMask=NX_DEVICELALTKEYMASK; pairMask=NX_DEVICELALTKEYMASK|NX_DEVICERALTKEYMASK; break;
+        case 61: flag=NSEventModifierFlagOption; devMask=NX_DEVICERALTKEYMASK; pairMask=NX_DEVICELALTKEYMASK|NX_DEVICERALTKEYMASK; break;
+        case 59: flag=NSEventModifierFlagControl; devMask=NX_DEVICELCTLKEYMASK; pairMask=NX_DEVICELCTLKEYMASK|NX_DEVICERCTLKEYMASK; break;
+        case 62: flag=NSEventModifierFlagControl; devMask=NX_DEVICERCTLKEYMASK; pairMask=NX_DEVICELCTLKEYMASK|NX_DEVICERCTLKEYMASK; break;
+        case 57: sendKey(k,true,0); sendKey(k,false,0); return;
+        default: return;
     }
-    BOOL down=(f&flag) && !_keys[k];
+    BOOL down=(f&pairMask) ? (f&devMask)!=0 : ((f&flag) && !_keys[k]);
     if (_keys[k]!=down) { sendKey(k,down,modifiers(f)); _keys[k]=down; }
 }
 - (BOOL)position:(NSEvent *)e {

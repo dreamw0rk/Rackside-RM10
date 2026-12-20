@@ -1,33 +1,45 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <TargetConditionals.h>
 #include <AudioToolbox/AudioToolbox.h>
-#include <opus/opus_multistream.h>
 #include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
 #include <string.h>
+#if TARGET_OS_IOS
+#import <AVFoundation/AVFoundation.h>
+#else
+#include <opus/opus_multistream.h>
+#endif
 
 // SPSC in stereo frames. The Opus callback never waits for the output device.
 // 15 ms are submitted to AudioQueue and the ring holds at most another 40 ms.
 enum { RNSlice=240, RNAudioCapacity=1920 };
 typedef struct {
     atomic_uint_fast64_t read, written;
-    opus_int16 pcm[RNAudioCapacity*2];
+    int16_t pcm[RNAudioCapacity*2];
 } RNAudioRing;
 static RNAudioRing audioRing;
 static AudioQueueRef audioOutput;
-static OpusMSDecoder *audioCodec;
 static bool audioRequested;
-static inline bool RNWrite(RNAudioRing *r,const opus_int16 *samples,unsigned frames) {
+#if TARGET_OS_IOS
+static AudioConverterRef audioConverter;
+static bool audioSessionActive;
+#else
+static OpusMSDecoder *audioCodec;
+#endif
+static inline bool RNWrite(RNAudioRing *r,const int16_t *samples,unsigned frames) {
     uint_fast64_t w=atomic_load_explicit(&r->written,memory_order_relaxed);
-    unsigned available=w-atomic_load_explicit(&r->read,memory_order_acquire);
+    unsigned available=(unsigned)(w-atomic_load_explicit(&r->read,memory_order_acquire));
     if (frames>RNAudioCapacity || available>RNAudioCapacity-frames) return false;
     for(unsigned i=0;i<frames;i++)
         memcpy(&r->pcm[2*((w+i)%RNAudioCapacity)],&samples[2*i],4);
     atomic_store_explicit(&r->written,w+frames,memory_order_release);
     return true;
 }
-static inline void RNRead(RNAudioRing *r,opus_int16 *out,unsigned frames) {
+static inline void RNRead(RNAudioRing *r,int16_t *out,unsigned frames) {
     uint_fast64_t pos=atomic_load_explicit(&r->read,memory_order_relaxed);
-    unsigned n=atomic_load_explicit(&r->written,memory_order_acquire)-pos;
+    unsigned n=(unsigned)(atomic_load_explicit(&r->written,memory_order_acquire)-pos);
     if (n>frames) n=frames;
     for(unsigned i=0;i<n;i++)
         memcpy(&out[2*i],&r->pcm[2*((pos+i)%RNAudioCapacity)],4);
@@ -42,8 +54,96 @@ static void RNFill(void *context,AudioQueueRef output,AudioQueueBufferRef b) {
 }
 static void RNEndAudio(void) {
     if (audioOutput) { AudioQueueDispose(audioOutput,true); audioOutput=NULL; }
+#if TARGET_OS_IOS
+    if (audioConverter) { AudioConverterDispose(audioConverter); audioConverter=NULL; }
+    if (audioSessionActive) {
+        audioSessionActive=false;
+        [AVAudioSession.sharedInstance setActive:NO
+            withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
+    }
+#else
     if (audioCodec) { opus_multistream_decoder_destroy(audioCodec); audioCodec=NULL; }
+#endif
 }
+#if TARGET_OS_IOS
+enum { kRNEndOfPacket = 0x524E4550 };
+typedef struct {
+    const void *ptr;
+    UInt32 len;
+    AudioStreamPacketDescription desc;
+    int used;
+} RNOpusPacketCtx;
+static OSStatus RNProvideOpus(AudioConverterRef conv,UInt32 *ioPackets,AudioBufferList *ioData,
+                              AudioStreamPacketDescription **outDesc,void *inUserData) {
+    (void)conv;
+    RNOpusPacketCtx *c=(RNOpusPacketCtx *)inUserData;
+    if (c->used) { *ioPackets=0; return kRNEndOfPacket; }
+    c->used=1;
+    ioData->mNumberBuffers=1;
+    ioData->mBuffers[0].mNumberChannels=2;
+    ioData->mBuffers[0].mDataByteSize=c->len;
+    ioData->mBuffers[0].mData=(void *)c->ptr;
+    c->desc.mStartOffset=0;
+    c->desc.mVariableFramesInPacket=0;
+    c->desc.mDataByteSize=c->len;
+    if (outDesc) *outDesc=&c->desc;
+    *ioPackets=1;
+    return noErr;
+}
+static void RNResumeAudioQueue(void) {
+    if (audioOutput) {
+        [AVAudioSession.sharedInstance setActive:YES error:nil];
+        AudioQueueStart(audioOutput,NULL);
+    }
+}
+static int RNAudioSetup(int config,const POPUS_MULTISTREAM_CONFIGURATION op,void *context,int flags) {
+    (void)config;(void)context;(void)flags;
+    if (!audioRequested || !op || op->sampleRate!=48000 || op->channelCount!=2 ||
+        op->streams!=1 || op->coupledStreams!=1) return 0;
+    AVAudioSession *session=AVAudioSession.sharedInstance;
+    if ([session setCategory:AVAudioSessionCategoryPlayback
+                 withOptions:AVAudioSessionCategoryOptionMixWithOthers error:nil]) {
+        [session setPreferredSampleRate:48000 error:nil];
+        [session setPreferredIOBufferDuration:0.005 error:nil];
+        audioSessionActive=[session setActive:YES error:nil];
+    }
+    AudioStreamBasicDescription in={.mSampleRate=48000,.mFormatID=kAudioFormatOpus,
+        .mChannelsPerFrame=2,.mFramesPerPacket=0};
+    AudioStreamBasicDescription out={.mSampleRate=48000,.mFormatID=kAudioFormatLinearPCM,
+        .mFormatFlags=kAudioFormatFlagIsSignedInteger|kAudioFormatFlagIsPacked,
+        .mBitsPerChannel=16,.mChannelsPerFrame=2,.mFramesPerPacket=1,.mBytesPerFrame=4,.mBytesPerPacket=4};
+    atomic_store(&audioRing.written,0);atomic_store(&audioRing.read,0);
+    if (AudioConverterNew(&in,&out,&audioConverter) || !audioConverter ||
+        AudioQueueNewOutput(&out,RNFill,NULL,NULL,NULL,0,&audioOutput)) {
+        RNEndAudio();return 0;
+    }
+    for (int i=0;i<3;i++) {
+        AudioQueueBufferRef b;
+        if (AudioQueueAllocateBuffer(audioOutput,RNSlice*4,&b)) { RNEndAudio();return 0; }
+        RNFill(NULL,audioOutput,b);
+    }
+    if (AudioQueueStart(audioOutput,NULL)) RNEndAudio();
+    return 0; // No output device must never block KVM.
+}
+static void RNDecodeAudio(char *packet,int size) {
+    if (!audioConverter) return;
+    int16_t data[2*960]={0};
+    bool plc=(!packet || size<=0);
+    static const unsigned char empty=0;
+    RNOpusPacketCtx ctx={.ptr=plc ? (const void *)&empty : (const void *)packet,
+                         .len=plc ? 0 : (UInt32)size,.used=0};
+    AudioBufferList abl={.mNumberBuffers=1,
+        .mBuffers={{.mNumberChannels=2,.mDataByteSize=sizeof(data),.mData=data}}};
+    UInt32 outFrames=960;
+    OSStatus st=AudioConverterFillComplexBuffer(audioConverter,RNProvideOpus,&ctx,&outFrames,&abl,NULL);
+    if ((st==noErr || st==kRNEndOfPacket) && outFrames>0) {
+        RNWrite(&audioRing,data,outFrames);
+    } else if (plc) {
+        memset(data,0,4*RNSlice);
+        RNWrite(&audioRing,data,RNSlice);
+    }
+}
+#else
 static int RNAudioSetup(int config,const POPUS_MULTISTREAM_CONFIGURATION op,void *context,int flags) {
     (void)config;(void)context;(void)flags;
     if (!audioRequested || !op || op->sampleRate!=48000 || op->channelCount!=2 ||
@@ -66,8 +166,11 @@ static int RNAudioSetup(int config,const POPUS_MULTISTREAM_CONFIGURATION op,void
     return 0; // No output device must never block KVM.
 }
 static void RNDecodeAudio(char *packet,int size) {
-    if (!audioCodec || !packet || size<=0) return;
-    opus_int16 data[2*960];
-    int n=opus_multistream_decode(audioCodec,(const unsigned char *)packet,size,data,960,0);
+    if (!audioCodec) return;
+    int16_t data[2*960];
+    int n=(!packet || size<=0)
+        ? opus_multistream_decode(audioCodec,NULL,0,data,480,0)
+        : opus_multistream_decode(audioCodec,(const unsigned char *)packet,size,data,960,0);
     if (n>0) RNWrite(&audioRing,data,(unsigned)n);
 }
+#endif

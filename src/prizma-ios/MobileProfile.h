@@ -2,6 +2,7 @@
 #pragma once
 #import <Foundation/Foundation.h>
 NSDictionary *PRReadProfile(NSString *host);
+NSArray<NSString *> *PRPairedHosts(void);
 BOOL PRSaveProfile(NSString *host,NSDictionary *profile);
 BOOL PRForgetProfile(NSString *host);
 @interface PRNode : NSObject

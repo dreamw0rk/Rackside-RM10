@@ -41,6 +41,7 @@
         d.colorProcessingMode=MTLFXSpatialScalerColorProcessingModePerceptual;
         _fx=[d newSpatialScalerWithDevice:device];
     }
+    if (!_fx) return nil;
     MTLTextureDescriptor *a=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
         width:size.width height:size.height mipmapped:NO];
     a.storageMode=MTLStorageModePrivate;

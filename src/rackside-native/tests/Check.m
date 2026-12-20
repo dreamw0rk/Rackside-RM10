@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Linked only with a loopback fixture. No HID delivery or real pairing files.
 #import "Native.h"
+#include <IOKit/hidsystem/IOLLEvent.h>
 #include <assert.h>
 
 static int failVK, releaseOnce, keys[256], kcount, mouseCount, actions[8];
@@ -147,6 +148,15 @@ static void testInput(void) {
     s.forwarding=NO;
     [s scrollWheel:(id)scroll];
     assert(horizontal==177 && vertical==-177);
+    s.forwarding=YES;
+    kcount=0;
+    [s flagsChanged:key(56,NSEventModifierFlagShift|NX_DEVICELSHIFTKEYMASK)];
+    [s flagsChanged:key(60,NSEventModifierFlagShift|NX_DEVICELSHIFTKEYMASK|NX_DEVICERSHIFTKEYMASK)];
+    [s flagsChanged:key(56,NSEventModifierFlagShift|NX_DEVICERSHIFTKEYMASK)];
+    [s flagsChanged:key(60,0)];
+    int shifts[]={0xa0,0xa1,-0xa0,-0xa1};
+    assert(kcount==4 && !memcmp(keys,shifts,sizeof shifts));
+    s.forwarding=NO;
     puts("VDI chords, rollback, view-only, Mac shortcuts and scroll tuning OK");
     puts("Input mapping, Command, mute, focus release and centre OK");
 }
@@ -165,6 +175,17 @@ int main(int argc,const char **argv) {
             @autoreleasepool {
                 Control *c=[[Control alloc] initWithHost:ip];
                 assert(c.paired);
+                if ([mode isEqual:@"inband"]) {
+                    NSInteger code=0;
+                    NSDictionary *probe=[c rateWithNonce:0 kbps:0 level:0 rtt:4 jitter:1 gaps:0 frames:60 httpStatus:&code];
+                    assert(code==200 && [probe[@"gen"] isEqual:@"18446744073709551615"] && [probe[@"current"] intValue]==60000);
+                    NSDictionary *set=[c rateWithNonce:UINT64_MAX kbps:25000 level:1 rtt:12 jitter:3 gaps:1 frames:59 httpStatus:&code];
+                    assert(code==200 && [set[@"current"] intValue]==25000 && [set[@"level"] intValue]==1 && [set[@"pacing_kbps"] intValue]==33750);
+                    NSString *err=nil;
+                    NSDictionary *st=[c boardRequest:@"status" httpStatus:&code errorText:&err];
+                    assert(code==200 && [st[@"ready"] isEqual:@"dvbm"] && [st[@"signal"] isEqual:@"2304x1440"]);
+                    exit(0);
+                }
                 c.wantsAudio=[mode isEqual:@"audio"];
                 NSDictionary *p=[c launchMode:@"2304x1440" mbps:60];
                 if ([mode isEqual:@"free"] && !p) fprintf(stderr,"fixture error %s\n",c.problem.UTF8String);

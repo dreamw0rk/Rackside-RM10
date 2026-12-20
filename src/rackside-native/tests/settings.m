@@ -141,6 +141,8 @@ int main(void) {
         atomic_store(&stopping,true);
         x=fixture(@[active]);
         assert(![x beginRGB] && x.actions.count==1);
+        x=fixture(@[]);
+        assert(![x waitForDVBM] && x.actions.count==0);
         atomic_store(&stopping,false);
         puts("RGB start, refusal, cancellation and DVBM restore OK");
         puts("Profiles, frame cadence and rollover, cancellation, busy, viewer race, profile preservation and HDMI verification OK");

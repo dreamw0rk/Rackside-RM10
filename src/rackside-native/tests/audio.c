@@ -26,6 +26,11 @@ int main(void) {
         for(int j=0;j<960;j++)power+=(double)y[j]*y[j];
     }
     assert(power>1e11);
+    RNDecodeAudio(NULL,0);
+    RNRead(&audioRing,y,480);
+    double plcPower=0;
+    for(int j=0;j<960;j++) plcPower+=(double)y[j]*y[j];
+    assert(plcPower>0);
     RNRead(&audioRing,y,480);
     for(int j=0;j<960;j++)assert(!y[j]);
     for(int n=0;n<4;n++)assert(RNWrite(&audioRing,x,480));

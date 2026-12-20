@@ -5,7 +5,7 @@
 #include <stdint.h>
 typedef struct {
     bool keys[256], buttons[6];
-    double x,y,scroll;
+    double x,y,scroll,scrollX;
 } PRInputState;
 
 // Keep fractional motion between events. Drop implausibly large deltas.

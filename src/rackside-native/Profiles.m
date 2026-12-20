@@ -1,8 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #import "Profiles.h"
+#import "StreamSettings.h"
 
 static NSString *const storageKey=@"PrizmaProfilesV1";
+static NSString *const playbackKey=@"PrizmaPlaybackByHostV1";
+static NSString *const selectionKey=@"PrizmaSelectedHostV1";
 static NSArray<NSString *> *profileKeys(void) { return @[@"home",@"vpn",@"external"]; }
+static NSArray<NSString *> *playbackKeys(void) {
+    return @[@"HDMIMode",@"DisplayFPS",@"VideoMbps",@"ChromaMode",@"BaseOnly",@"HDMIAudio"];
+}
+static NSDictionary *defaultPlayback(NSString *key) {
+    return @{@"HDMIMode":[key isEqual:@"external"] ? @"display" : @"auto",
+             @"DisplayFPS":@60,@"VideoMbps":[key isEqual:@"vpn"] ? @30 : @60};
+}
+static void resetPlayback(NSMutableDictionary *profile,NSString *key) {
+    [profile removeObjectsForKeys:playbackKeys()];
+    [profile addEntriesFromDictionary:defaultPlayback(key)];
+}
 
 // Only ordinary preferences may cross this boundary. In particular never
 // import credentials, pairing maps or information about a running session.
@@ -37,8 +51,16 @@ static NSDictionary *preferences(id source) {
 @implementation RNProfiles {
     NSUserDefaults *_defaults;
     NSMutableDictionary<NSString *,NSDictionary *> *_profiles;
+    PRConnectionStore *_store;
+    NSMutableDictionary<NSString *,NSDictionary *> *_playback;
+    NSString *_selection;
 }
 - (instancetype)initWithDefaults:(NSUserDefaults *)defaults {
+    NSString *root=defaults==NSUserDefaults.standardUserDefaults ?
+        NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory,NSUserDomainMask,YES).firstObject : nil;
+    return [self initWithDefaults:defaults supportRoot:root];
+}
+- (instancetype)initWithDefaults:(NSUserDefaults *)defaults supportRoot:(NSString *)root {
     if (!(self=[super init])) return nil;
     _defaults=defaults;
     NSDictionary *saved=[defaults dictionaryForKey:storageKey];
@@ -52,9 +74,9 @@ static NSDictionary *preferences(id source) {
         NSDictionary *stored=saved[key];
         BOOL external=[key isEqual:@"external"];
         NSMutableDictionary *values=[@{@"Reconnect":@YES,@"AutoQuality":@YES,@"LocalCursor":@YES,
-            @"ScaleMode":@1,@"DisplayFPS":@60,@"VideoMbps":[key isEqual:@"vpn"] ? @30 : @60,
-            @"EnterFullscreen":@(external),@"HDMIMode":external ? @"display" : @"auto",
+            @"ScaleMode":@1,@"EnterFullscreen":@(external),
             @"SessionDisplay":external ? RNAutoExternal : @""} mutableCopy];
+        [values addEntriesFromDictionary:defaultPlayback(key)];
         if ([stored isKindOfClass:NSDictionary.class]) {
             [values addEntriesFromDictionary:preferences(stored)];
         } else if ([key isEqual:@"home"]) {
@@ -67,14 +89,113 @@ static NSDictionary *preferences(id source) {
         _profiles[key]=[values copy];
     }
     if (!saved) [self save];
+    _store=[[PRConnectionStore alloc] initWithDefaults:defaults];
+    NSDictionary *prior=[defaults dictionaryForKey:playbackKey];
+    if (!prior) [self importConnections:root];
+    _playback=[NSMutableDictionary dictionary];
+    for (PRConnection *item in _store.connections)
+        _playback[item.host]=[self playbackForHost:item.host stored:prior[item.host]];
+    if (![prior isEqual:_playback]) [defaults setObject:_playback forKey:playbackKey];
+    NSString *selected=[defaults stringForKey:selectionKey];
+    if (selected && _playback[selected]) _selection=selected;
     return self;
+}
+- (void)importConnections:(NSString *)root {
+    NSMutableArray *hosts=[NSMutableArray array];
+    for (NSString *key in profileKeys()) {
+        NSString *host=_profiles[key][@"Host"];
+        if (host) [hosts addObject:host];
+    }
+    [hosts addObjectsFromArray:[_defaults dictionaryForKey:@"PairedProfiles"].allKeys ?: @[]];
+    // Import only addresses. Never read identity contents or follow the old profile paths.
+    NSFileManager *files=NSFileManager.defaultManager;
+    if (root) for (NSString *folder in @[@"Prizma",@"Rackside Native"]) {
+        NSString *dir=[root stringByAppendingPathComponent:folder];
+        for (NSString *ip in [files contentsOfDirectoryAtPath:dir error:nil]) {
+            if (!RNLocalIPv4(ip)) continue;
+            NSString *identity=[[dir stringByAppendingPathComponent:ip] stringByAppendingPathComponent:@"identity.plist"];
+            if ([files fileExistsAtPath:identity]) [hosts addObject:ip];
+        }
+    }
+    [_store importPairedHosts:hosts];
+}
+// New destinations get safe playback defaults, including when the previous
+// one requested RGB or audio. Input policy and display selection stay local to the profile.
+- (NSDictionary *)playbackForHost:(NSString *)host stored:(id)stored {
+    NSMutableDictionary *result=[NSMutableDictionary dictionary];
+    for (NSString *key in profileKeys()) {
+        NSDictionary *source=[stored isKindOfClass:NSDictionary.class] ? stored[key] : nil;
+        if (![source isKindOfClass:NSDictionary.class])
+            source=[host isEqual:_profiles[key][@"Host"]] ? _profiles[key] : @{};
+        NSDictionary *values=preferences(source);
+        NSMutableDictionary *settings=[defaultPlayback(key) mutableCopy];
+        for (NSString *field in playbackKeys()) if (values[field]) settings[field]=values[field];
+        result[key]=[settings copy];
+    }
+    return [result copy];
+}
+- (NSArray<PRConnection *> *)connections { return _store.connections; }
+- (PRConnection *)connectionForHost:(NSString *)host { return [_store connectionForHost:host]; }
+- (BOOL)selectConnection:(PRConnection *)item {
+    if (!item || ![_store isCurrent:item] || !_playback[item.host]) return NO;
+    _selection=[item.host copy];
+    [_defaults setObject:_selection forKey:selectionKey];
+    return YES;
+}
+- (void)replaceHost:(NSString *)old with:(NSString *)host {
+    if (old && ![old isEqual:host]) {
+        for (NSString *key in profileKeys()) {
+            if (![old isEqual:_profiles[key][@"Host"]]) continue;
+            NSMutableDictionary *base=[_profiles[key] mutableCopy];
+            base[@"Host"]=host ?: @"";
+            resetPlayback(base,key);
+            _profiles[key]=[base copy];
+        }
+        if ([old isEqual:_selection]) {
+            _selection=[host copy];
+            if (host) [_defaults setObject:host forKey:selectionKey];
+            else [_defaults removeObjectForKey:selectionKey];
+        }
+        if (host) _playback[host]=_playback[old];
+        [_playback removeObjectForKey:old];
+        [self save];
+    }
+    if (host && !_playback[host]) _playback[host]=[self playbackForHost:host stored:nil];
+    [_defaults setObject:_playback forKey:playbackKey];
+}
+- (NSString *)saveConnection:(PRConnection *)item replacing:(PRConnection *)original {
+    NSString *error=[_store save:item replacing:original];
+    if (!error) [self replaceHost:original.host with:item.host];
+    return error;
+}
+- (BOOL)removeConnection:(PRConnection *)item {
+    if (![_store remove:item]) return NO;
+    [self replaceHost:item.host with:nil];
+    return YES;
+}
+- (void)didConnect:(NSString *)host {
+    if (!RNLocalIPv4(host)) return;
+    if (![_store connectionForHost:host])
+        [self saveConnection:[[PRConnection alloc] initWithHost:host] replacing:nil];
+    [_store didConnect:host];
 }
 - (void)save {
     NSMutableDictionary *snapshot=[_profiles mutableCopy];
     snapshot[@"active"]=profileKeys()[_active];
     [_defaults setObject:snapshot forKey:storageKey];
 }
-- (NSDictionary *)settingsForProfile:(RNProfile)profile { return _profiles[profileKeys()[profile]]; }
+- (NSDictionary *)settingsForProfile:(RNProfile)profile {
+    NSString *key=profileKeys()[profile];
+    NSDictionary *base=_profiles[key];
+    NSString *host=_selection ?: base[@"Host"];
+    NSDictionary *playback=host ? _playback[host][key] : nil;
+    if (!playback) return base;
+    NSMutableDictionary *settings=[base mutableCopy];
+    [settings removeObjectsForKeys:playbackKeys()];
+    [settings addEntriesFromDictionary:playback];
+    settings[@"Host"]=host;
+    return [settings copy];
+}
 - (NSDictionary *)settings { return [self settingsForProfile:_active]; }
 - (NSString *)stringForKey:(NSString *)key { return self.settings[key]; }
 - (NSInteger)integerForKey:(NSString *)key { return [self.settings[key] integerValue]; }
@@ -89,10 +210,37 @@ static NSDictionary *preferences(id source) {
     else [self save];
 }
 - (void)update:(NSDictionary *)changes {
-    NSMutableDictionary *next=[self.settings mutableCopy];
-    [next addEntriesFromDictionary:preferences(changes)];
-    if ([next isEqual:self.settings]) return;
-    _profiles[profileKeys()[_active]]=[next copy];
+    NSString *key=profileKeys()[_active];
+    NSString *previous=_selection ?: _profiles[key][@"Host"];
+    NSMutableDictionary *patch=[preferences(changes) mutableCopy];
+    if (_selection && patch[@"Host"]) {
+        if ([_selection isEqual:patch[@"Host"]]) [patch removeObjectForKey:@"Host"];
+        else {
+            _selection=nil;
+            [_defaults removeObjectForKey:selectionKey];
+        }
+    }
+    NSString *host=_selection ?: patch[@"Host"] ?: _profiles[key][@"Host"];
+    if (host && _playback[host]) {
+        NSMutableDictionary *modes=[_playback[host] mutableCopy];
+        NSMutableDictionary *stream=[modes[key] mutableCopy];
+        for (NSString *field in playbackKeys()) if (patch[field]) {
+            stream[field]=patch[field];
+            [patch removeObjectForKey:field];
+        }
+        if (![stream isEqual:modes[key]]) {
+            modes[key]=[stream copy];
+            _playback[host]=[modes copy];
+            [_defaults setObject:_playback forKey:playbackKey];
+        }
+    }
+    NSMutableDictionary *next=[_profiles[key] mutableCopy];
+    // A manual edit can go through a blank or incomplete IP. Drop the old
+    // media preferences on departure, before a new host can inherit them.
+    if (patch[@"Host"] && previous.length && ![previous isEqual:host]) resetPlayback(next,key);
+    [next addEntriesFromDictionary:patch];
+    if ([next isEqual:_profiles[key]]) return;
+    _profiles[key]=[next copy];
     [self save];
 }
 @end

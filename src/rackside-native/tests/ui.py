@@ -9,7 +9,8 @@ b=s.index('- (void)startFromMenu:',a)
 s=s[:a]+'- (void)showPrizma:(id)sender { testShows++; }\n'+s[b:]
 s=s.replace('        _statusItem.menu=_quickMenu;', '        _statusItem.visible=NO; _statusItem.menu=_quickMenu;')
 s=s.replace('RNPathForHost(', 'testPath(').replace('[self externalAvailable]', 'testExternal')
-s=s.replace('@interface App : NSObject','''static BOOL testTunnel,testExternal,testUnknown;
+s=s.replace('@interface App : NSObject','''static BOOL testTunnel,testExternal,testUnknown,testIntercept;
+static NSString *testDestination;
 static unsigned testShows;
 static NSString *testTunnelHost;
 static RNPathKind testPath(NSString *host,NSString **device) {
@@ -248,6 +249,7 @@ s=s.replace('    [NSApp activate];','''    [_window makeFirstResponder:nil];
     assert(_working && testShows==3);
     [self startFromMenu:_quickAction];
     assert(testShows==3);''')
+s=s.replace("- (void)connect:(id)sender {", "- (void)connect:(id)sender { if (testIntercept) { testDestination=_host.stringValue; return; }")
 s=s.replace('- (BOOL)confirmSwitch:(RNChroma)target {', '- (BOOL)confirmSwitch:(RNChroma)target { return YES; }\n- (BOOL)unusedSwitch:(RNChroma)target {')
 assert '    [NSApp activate];' not in s and '// PROFILE_TESTS' in s
 assert '[_window makeKeyAndOrderFront:nil];' not in s

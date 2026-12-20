@@ -122,6 +122,9 @@ static CVMetalTextureRef texture(CVMetalTextureCacheRef cache,CVPixelBufferRef i
 #if TARGET_OS_IOS
     CGSize _lastInput,_lastOutput;
     BOOL _lastFX;
+    atomic_uint _mobileFrames,_mobileGaps;
+    uint32_t _mobileLast;
+    BOOL _mobileSeen;
 #else
     id<MTLRenderPipelineState> _effects[3];
     BOOL _refreshHints;
@@ -198,10 +201,13 @@ static CVMetalTextureRef texture(CVMetalTextureCacheRef cache,CVPixelBufferRef i
     id<MTLLibrary> lib=[gpu newDefaultLibrary];
     if (!lib) return nil;
 #else
-    NSString *path=[NSBundle.mainBundle pathForResource:@"Video" ofType:@"metal"];
-    NSString *source=[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:&err];
-    if (!source.length) return nil;
-    id<MTLLibrary> lib=[gpu newLibraryWithSource:source options:nil error:&err];
+    id<MTLLibrary> lib=[gpu newDefaultLibrary];
+    if (!lib) {
+        NSString *path=[NSBundle.mainBundle pathForResource:@"Video" ofType:@"metal"];
+        NSString *source=[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:&err];
+        if (!source.length) return nil;
+        lib=[gpu newLibraryWithSource:source options:nil error:&err];
+    }
 #endif
     MTLRenderPipelineDescriptor *d=[MTLRenderPipelineDescriptor new];
     d.vertexFunction=[lib newFunctionWithName:@"plane"];
@@ -348,6 +354,12 @@ static CVMetalTextureRef texture(CVMetalTextureCacheRef cache,CVPixelBufferRef i
         *out=_samples->bucket;
         _samples->bucket=(RNBucket){0};
     }
+}
+#else
+- (void)takeMobileFrames:(unsigned *)frames gaps:(unsigned *)gaps bytes:(uint64_t *)bytes {
+    if (frames) *frames=atomic_exchange(&_mobileFrames,0);
+    if (gaps) *gaps=atomic_exchange(&_mobileGaps,0);
+    if (bytes) *bytes=[self takeBytes];
 }
 #endif
 - (double)takePresentationMS {
@@ -562,11 +574,12 @@ static unsigned matchedTiles(id<MTLBuffer> buffer) {
 #if !TARGET_OS_SIMULATOR
     unsigned effects=atomic_load(&_imageFlags);
     id<MTLTexture> source=nil;
-    if ((effects&RNSpatialFlag) && !indicator && !measuring && target.width>size.width && target.height>size.height) {
+    if (!(effects&RNSpatialFlag)) _spatial=nil;
+    else if (!indicator && !measuring && target.width>size.width && target.height>size.height) {
         if (!_spatial) _spatial=[[RNSpatial alloc] initWithDevice:_layer.device library:_effectsLibrary];
         source=[_spatial prepare:target source:size];
         if (source) target=source;
-    } else _spatial=nil;
+    }
     usingFX=source && _spatial.active;
 #endif
     atomic_store(&_spatialActive,usingFX);
@@ -867,6 +880,14 @@ static unsigned matchedTiles(id<MTLBuffer> buffer) {
         stamp('X',idn,arrived,100u*unit->frameHostProcessingLatency);
     if (measuring && unit->receiveTimeUs && unit->enqueueTimeUs>=unit->receiveTimeUs)
         stamp('Y',idn,arrived,(unsigned)(unit->enqueueTimeUs-unit->receiveTimeUs));
+#else
+    if (!measuring) {
+        atomic_fetch_add(&_mobileFrames,1);
+        unsigned delta=idn-_mobileLast;
+        if (_mobileSeen && delta>1 && delta<10000) atomic_fetch_add(&_mobileGaps,delta-1);
+        _mobileLast=idn;
+        _mobileSeen=YES;
+    }
 #endif
     CMVideoDimensions dim=_encoded;
     bool wide=dim.width==W && dim.height==H;

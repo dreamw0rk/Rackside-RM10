@@ -6,6 +6,20 @@ Experimental single-window KVM client for the RM10 HDMI application. Four 60 Hz 
 
 The main decoder requests hardware VideoToolbox, passes NV12 via CoreVideo textures to Metal and keeps only the latest pending picture. The common four-byte Annex B slice layout is repacked in place after fragment assembly. Three-byte prefixes and discontinuous slices have a separate conversion path. Native 0.2 compares decoded blocks on the GPU and reconstructs chroma while rendering. Both VideoToolbox surfaces remain GPU inputs. The default shader uses a vertex-only prepass with no rasterization. A compute pipeline and the CPU reference are fallbacks. See the shared [Adaptive 4:2:2 adapter](../../research/rm10-612/dual422/enhanced/RM10Color.h). A delayed residual is only applied to matching 64 × 32 blocks of consecutive frames. Generation mismatch, missing detail or a malformed grid leaves the base picture available.
 
+## Prizma 0.25 for Mac
+
+The **Подключения** sidebar opens with the main window. Use **⌘N** to save a private IPv4 address offline and **⌘F** to filter by name or address. Clicking a row starts a connection. Click **ⓘ** to load its settings without opening a session. The star pins a favorite. Use the pencil or the context menu to change the name or address or remove an entry. Removing a row leaves pairing files intact. A different IP needs its own pairing.
+
+The first launch imports addresses from existing profiles, legacy preferences and pairing directories. A successful manual connection adds the address automatically. Favorites and other saved entries are shown separately, with successful connections promoted within their group. The sidebar uses the [iOS address book](../prizma-ios/Connections.m) with local storage on each device.
+
+An explicit selection keeps the same destination when the automatic profile changes. Each host has separate HDMI mode, frame rate, bitrate, chroma and audio settings for **Дома**, **VPN** and **Внешний монитор**. Keyboard and monitor preferences still follow the profile. Typing a different IP leaves the explicit selection. No board requests or video sessions are started by loading the list.
+
+The build uses [the shared artwork](../prizma-ios/Assets.xcassets/AppIcon.appiconset/Prizma.png) to render a native 10-image macOS icon set. Keep both source directories together. Run `bash tests/ui.sh` after building to exercise the address book, the sidebar, profile changes and simulated recovery in an isolated defaults suite.
+
+## Prizma 0.24 for Mac
+
+With RC2.10, the first pairing request shows the client address and a keypad on the RM10 panel. In Prizma, choose **Продолжить** first, then enter the four digits on the panel within 45 seconds. Existing profiles retain their pinned server certificate. The optional [board control service](../../research/rm10-612/SLOT.md#board-control) accepts requests from paired clients.
+
 ## Prizma 0.23 for Mac
 
 In Prizma 0.23, **Изображение → MetalFX · Авто Retina / 4K** adapts the scaler to the actual video area in display pixels. This is the default for profiles without a saved choice. Existing choices, including 1:1 and fit, are preserved. **MetalFX · До 4K** requests the largest aspect-preserving intermediate even in a smaller window. The limit is 3840 × 2160 and 2× per axis. A 2304 × 1440 source reaches 3456 × 2160. A 1920 × 1080 source reaches 3840 × 2160. Both modes scale after chroma reconstruction, without changing the desktop or network bitrate. A smaller window may need no upscaling in automatic mode. The menu shows the output dimensions and whether the spatial scaler is active.
@@ -241,7 +255,7 @@ export EXE="$OUT/Prizma.app/Contents/MacOS/Prizma"
 open "$OUT/Prizma.app"
 ```
 
-An existing pinned checkout can be selected by exporting ML_CLIENT **before** building. The app uses local settings under local.mindw0rk.Prizma. Enter the RM10 private IPv4 address and click **Подключиться**. For a new profile, enter the PIN on the RM10 before continuing. A fresh identity lives in the per-host directory under ~/Library/Application Support/Prizma. Existing paired measurement directories can be referenced read-only by an explicit host-to-directory mapping in the PairedProfiles defaults dictionary. Only uid, mac.crt, mac.key and server.pem are read. Never put a profile in this repo. The --check mode below only reads authenticated server information and the app list.
+An existing pinned checkout can be selected by exporting ML_CLIENT **before** building. The app uses local settings under local.mindw0rk.Prizma. Enter the RM10 private IPv4 address and click **Подключиться**. For a new profile, click **Продолжить** and enter the PIN on the RM10. A fresh identity lives in the per-host directory under ~/Library/Application Support/Prizma. Existing paired measurement directories can be referenced read-only by an explicit host-to-directory mapping in the PairedProfiles defaults dictionary. Only uid, mac.crt, mac.key and server.pem are read. Never put a profile in this repo. The --check mode below only reads authenticated server information and the app list.
 
 - **⌘9** toggles the local adaptive layer. The host can continue sending residuals. The percentage in the window counts rendered frames with color detail, not the fraction of image area.
 - **⌃⌘F** enters and leaves fullscreen. **⌘D** disconnects. **⌘Q** quits.

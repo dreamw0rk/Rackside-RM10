@@ -125,6 +125,11 @@ static unsigned keyCode(GCKeyCode c) {
     short v=PRDelta(&_state.scroll,value);
     if (v && ![self inspect:PRWheel a:v b:0]) LiSendHighResScrollEvent(v);
 }
+- (void)hwheel:(double)value {
+    if (!_enabled) return;
+    short h=PRDelta(&_state.scrollX,value);
+    if (h && ![self inspect:PRWheel a:h b:0]) LiSendHighResHScrollEvent(h);
+}
 - (BOOL)stroke:(PRStroke)stroke {
     // Don't release a physical key or combine it accidentally with a soft key.
     if (!_enabled || _local || _dragging) return NO;
@@ -237,6 +242,7 @@ static unsigned keyCode(GCKeyCode c) {
     _mouse.scroll.valueChangedHandler=^(GCControllerDirectionPad *pad,float x,float y){
         RemoteInput *s=owner;
         if (!s || generation!=s->_generation) return;
+        [s hwheel:120*x];
         [s wheel:120*y];
     };
     for (unsigned n=1;n<=3;n++) {

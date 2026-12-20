@@ -2,6 +2,7 @@
 #import "Displays.h"
 #import "ProfileRoute.h"
 #include <assert.h>
+#include "SavedHosts.inc"
 
 @interface TestDisplay : NSObject
 @property(copy) NSDictionary *deviceDescription;
@@ -81,6 +82,7 @@ int main(int argc,const char **argv) {
             assert([[profiles stringForKey:@"Host"] isEqual:@""]);
             [defaults removePersistentDomainForName:suite];
             checkMonitors();
+            checkSavedHosts();
             for (NSString *name in @[@"utun13",@"ppp0",@"ipsec5",@"tap2",@"wg0"])
                 assert(RNInterfaceKind(name,YES)==RNPathTunnel);
             assert(RNInterfaceKind(@"en0",NO)==RNPathLocal);

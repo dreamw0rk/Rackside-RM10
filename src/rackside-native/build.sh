@@ -44,9 +44,11 @@ cp Info.plist "$app/Contents/"
 plutil -replace LSMinimumSystemVersion -string "$MACOSX_DEPLOYMENT_TARGET" "$app/Contents/Info.plist"
 mkdir -p "$out/Prizma.iconset"
 clang -O2 -fobjc-arc tools/AppIcon.m -framework Cocoa -o "$out/RenderIcon"
-"$out/RenderIcon" "$out/Prizma.iconset"
+"$out/RenderIcon" "$out/Prizma.iconset" ../prizma-ios/Assets.xcassets/AppIcon.appiconset/Prizma.png
 iconutil -c icns "$out/Prizma.iconset" -o "$app/Contents/Resources/Prizma.icns"
 cp Video.metal "$app/Contents/Resources/"
+xcrun -sdk macosx metal -O2 -c Video.metal -o "$out/Video.air"
+xcrun -sdk macosx metallib "$out/Video.air" -o "$app/Contents/Resources/default.metallib"
 cp "$ml/LICENSE.txt" "$app/Contents/Resources/Moonlight.txt"
 cp "$ml/enet/LICENSE" "$app/Contents/Resources/ENet.txt"
 cp "$ml/nanors/LICENSE" "$app/Contents/Resources/nanors.txt"
@@ -54,7 +56,7 @@ cp "$opus/COPYING" "$app/Contents/Resources/Opus.txt"
 cp "$ssl/LICENSE.txt" "$app/Contents/Resources/OpenSSL.txt"
 clang -arch arm64 -O3 -fobjc-arc -fblocks -Wall -Wextra -Wno-unused-function -Wno-unused-parameter \
     -DRN_HDMI_AUDIO=1 -I"$opus/include" -I"$ml/src" -I"$ssl/include" -I"$adapters" -I"$adapters/enhanced" \
-    App.m Profiles.m ProfileRoute.m Control.m HDMI.m Stream.m Video.m Chroma444.m Input.m KeyboardTools.m KeyboardPanels.m Workspace.m Rate.m "$out/quiet/libmoonlight-common-c.a" "$out/quiet/enet/libenet.a" \
+    -I. App.m ConnectionSidebar.m Profiles.m ../prizma-ios/Connections.m ProfileRoute.m Control.m HDMI.m Stream.m Video.m Chroma444.m Input.m KeyboardTools.m KeyboardPanels.m Workspace.m Rate.m "$out/quiet/libmoonlight-common-c.a" "$out/quiet/enet/libenet.a" \
     "$opus/lib/libopus.a" -framework AudioToolbox "$ssl/lib/libcrypto.a" -lexpat -framework Cocoa -framework Security -framework VideoToolbox \
     -framework CoreVideo -framework CoreMedia -framework Metal -framework MetalFX -framework QuartzCore \
     -o "$app/Contents/MacOS/Prizma"

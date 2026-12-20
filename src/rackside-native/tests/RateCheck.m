@@ -58,7 +58,27 @@ static void policy(void) {
     assert(r.kbps==10000 && !r.level);
     assert(!RNRateExchange(@"bad address",0,0).nonce);
     assert(!RNRateExchange(@"127.0.0.1",1,9000).nonce);
-    puts("Rate ceiling, loss, RTT floor, jitter, recovery, disabled transport OK");
+    // In-band JSON parsing preserves full 64-bit nonces and enforces bounds.
+    NSDictionary *good=@{@"v":@2,@"gen":@"18446744073709551615",@"current":@25000,@"ceiling":@60000,@"level":@1};
+    RNRateReply parsed=RNRateReplyFromJSON(good,UINT64_MAX,25000,1);
+    assert(parsed.nonce==UINT64_MAX && parsed.current==25000 && parsed.ceiling==60000 && parsed.version==2 && parsed.level==1);
+    assert(!RNRateReplyFromJSON(good,UINT64_MAX-1,25000,1).nonce);
+    assert(!RNRateReplyFromJSON(@{@"v":@2,@"gen":@"0",@"current":@25000,@"ceiling":@60000,@"level":@0},0,0,0).nonce);
+    assert(!RNRateReplyFromJSON(@{@"v":@2,@"gen":@"42",@"current":@900,@"ceiling":@60000,@"level":@2},0,0,0).nonce);
+    assert(!RNRateReplyFromJSON(@{@"v":@2,@"gen":@"42",@"current":@9000,@"ceiling":@60000,@"level":@0},0,0,0).nonce);
+    assert(RNRateReplyFromJSON(@{@"v":@2,@"gen":@"42",@"current":@5000,@"ceiling":@8000,@"level":@0},0,0,0).current==5000);
+    // Custom in-band transport drives RNRate without touching SSH.
+    __block unsigned calls=0;
+    RNRate *ib=[[RNRate alloc] initWithIP:@"192.168.1.10" transport:^RNRateReply(uint64_t nonce,unsigned target,unsigned version,unsigned level,int rtt,unsigned jitter,unsigned gaps,unsigned frames,BOOL *fallbackSSH){
+        calls++;
+        (void)version; (void)rtt; (void)jitter; (void)gaps; (void)frames;
+        if (fallbackSSH) *fallbackSSH=NO;
+        return nonce ? (RNRateReply){nonce,target,60000,2,level} : (RNRateReply){99,60000,60000,2,0};
+    }];
+    [ib sample:YES rtt:5 variation:1 gaps:0 frames:60 traffic:ok];
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode,0.2,false);
+    assert(calls==1 && ib.inband && ib.target==60000);
+    puts("Rate ceiling, loss, RTT floor, jitter, recovery, disabled transport, in-band JSON OK");
 }
 int main(int argc,char **argv) {
     @autoreleasepool {

@@ -2,6 +2,18 @@
 #pragma once
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
+#include <arpa/inet.h>
+#include <string.h>
+
+// Keep the saved destination list and the transport on the same LAN policy.
+static inline BOOL RNLocalIPv4(NSString *ip) {
+    struct in_addr addr;
+    if (![ip isKindOfClass:NSString.class] || !ip.length || ip.length>15) return NO;
+    const char *text=ip.UTF8String;
+    if (!text || strlen(text)!=ip.length || inet_pton(AF_INET,text,&addr)!=1) return NO;
+    uint32_t h=ntohl(addr.s_addr);
+    return h>>24==10 || h>>20==0xac1 || h>>16==0xc0a8;
+}
 
 // Exactly the EDIDs provided by rc2/control.py and the matching Moonlight
 // server modes. The server currently rejects any other transport cadence.

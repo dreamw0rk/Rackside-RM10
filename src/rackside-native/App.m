@@ -5,6 +5,7 @@
 #import "Surface.h"
 #import "Displays.h"
 #import "Profiles.h"
+#import "ConnectionSidebar.h"
 #import "ProfileRoute.h"
 #import "KeyboardPanels.h"
 #import "Rate.h"
@@ -74,6 +75,9 @@ static int measure(BOOL pipeMode) {
 @end
 @implementation App {
     RNProfiles *_profiles;
+    RNConnectionSidebar *_sidebar;
+    NSTextField *_heading;
+    NSButton *_favorite,*_editConnection,*_saveConnection;
     NSButton *_automatic;
     NSMenuItem *_autoMenu,*_iconMenu,*_quickAuto,*_quickInfo,*_quickAction;
     NSStatusItem *_statusItem;
@@ -97,7 +101,7 @@ static int measure(BOOL pipeMode) {
     NSMenu *_fpsMenu,*_inputMenu,*_scrollMenu,*_displayMenu;
     NSMenuItem *_macMenu,*_pasteMenu,*_bindingsItem;
     NSMenu *_bindings;
-    NSButton *_displayButton;
+    NSButton *_displayButton,*_audio;
     BOOL _movingDisplay,_transitioning;
     Video *_video;
     BOOL _enteredForSession, _transportReady, _showHUD;
@@ -108,6 +112,7 @@ static int measure(BOOL pipeMode) {
     NSPopUpButton *_detail, *_hudAdaptive, *_hudRateLimit;
     RNChroma _preferredLayer;
     unsigned _requestMbps;
+    unsigned _rttFloor;
     NSMenuItem *_menuInput, *_menuHUD;
     NSMenuItem *_menuMode;
     NSMenu *_pacingMenu;
@@ -120,6 +125,7 @@ static int measure(BOOL pipeMode) {
     RNQuality _quality;
     RNNetwork _network;
     RNRate *_rate;
+    Control *_control;
     RNHistory *_history;
     NSPanel *_graphs;
     RNPalette *_palette;
@@ -418,10 +424,13 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     _hud.hidden=!_inSession || !_showHUD;
     [_hud setFrameOrigin:NSMakePoint(round((s.width-620)/2),MAX(4,s.height-330))];
     _home.hidden=_inSession;
+    _sidebar.hidden=_inSession;
     if (!solo) _window.backgroundColor=_inSession ? NSColor.blackColor : NSColor.windowBackgroundColor;
     _screen.hidden=!_inSession;
     if (!solo) {
-        _home.frame=NSMakeRect(round((s.width-600)/2),round((s.height-512)/2),600,512);
+        CGFloat side=MIN(272,MAX(172,s.width-624));
+        _sidebar.frame=NSMakeRect(0,0,side,s.height);
+        _home.frame=NSMakeRect(side+round((s.width-side-600)/2),round((s.height-512)/2),600,512);
         _bar.frame=NSMakeRect(0,0,s.width,48);
         CGFloat footer=full ? 0 : 48;
         NSRect bounds=NSMakeRect(0,footer,s.width,s.height-footer);
@@ -693,6 +702,10 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     [_window makeFirstResponder:_host.stringValue.length ? _start : _host];
 }
 - (void)loadProfile {
+    _host.stringValue=[_profiles stringForKey:@"Host"] ?: @"";
+    [self applyProfile];
+}
+- (void)applyProfile {
     _sourceColor=RNValidSourceColor([_profiles integerForKey:@"SourceColor"]);
     _scaleMode=(unsigned)[_profiles integerForKey:@"ScaleMode"];
     if (_scaleMode>RNUltraHD) _scaleMode=RNRetinaAuto;
@@ -705,7 +718,7 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     [self updateProfileLabels];
     for (NSMenuItem *item in _profileMenu.itemArray)
         if (item.action==@selector(changeProfile:)) item.state=item.tag==_profiles.active;
-    _host.stringValue=[_profiles stringForKey:@"Host"] ?: @"";
+    [self refreshConnection];
     _rgbApproved=NO;
     _previousResolution=0;
     NSInteger extra=(NSInteger)RNResolutions().count+2;
@@ -726,6 +739,7 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     [self input:nil];
     for (NSMenuItem *item in @[_recoveryMenu,_qualityMenu,_cursorMenu,_audioMenu,_macMenu])
         item.state=[_profiles boolForKey:item.representedObject];
+    _audio.state=_audioMenu.state;
     _screen.localCursor=_cursorMenu.state;
     [self applyInputPreferences];
     [self loadKeyboardCommands];
@@ -1041,7 +1055,9 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     if (_inSession) [_window makeFirstResponder:_screen];
 }
 - (void)editingEnabled:(BOOL)enabled {
-    for (NSControl *control in @[_automatic,_profilePicker,_host,_verify,_start,_preset,_resolution,_bitrate,_fps,_detail,_viewOnly,_fullscreen])
+    _sidebar.enabled=enabled;
+    [self refreshConnection];
+    for (NSControl *control in @[_automatic,_profilePicker,_host,_verify,_start,_preset,_resolution,_bitrate,_fps,_detail,_viewOnly,_fullscreen,_audio])
         control.enabled=enabled;
     [self observeProfileChanges];
     [self updateStatusIcon];
@@ -1058,6 +1074,8 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
         choice.state=choice==item ? NSControlStateValueOn : NSControlStateValueOff;
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.action==@selector(addConnection:) || item.action==@selector(findConnection:))
+        return [self canChangeProfile] && !_sleeping;
     if (item.action==@selector(commands:)) return _window.visible && !NSApp.modalWindow && !_transitioning;
     if (item.action==@selector(changeProfile:) || item.action==@selector(toggleAutomatic:)) return [self canChangeProfile];
     if (item.action==@selector(startFromMenu:)) return [self canChangeProfile] && _start.enabled && !_sleeping;
@@ -1102,8 +1120,13 @@ static NSString *distribution(RNMetric *m) {
     if (!m->count) return @"—";
     return [NSString stringWithFormat:@"%.1f/%.1f",RNPercentile(m,50),RNPercentile(m,95)];
 }
+- (void)audioChanged:(NSButton *)sender {
+    if (!_working && sender.state!=_audioMenu.state) [self sessionPreference:_audioMenu];
+    sender.state=_audioMenu.state;
+}
 - (void)sessionPreference:(NSMenuItem *)sender {
     sender.state=!sender.state;
+    if (sender==_audioMenu) _audio.state=sender.state;
     [_profiles update:@{sender.representedObject:@(sender.state==NSControlStateValueOn)}];
     if (sender==_betterChroma) [self applyImage];
     if (sender==_rateMenu && !sender.state) {
@@ -1142,6 +1165,7 @@ static NSString *distribution(RNMetric *m) {
     _movingDisplay=NO;
     [_palette.panel close];
     _rate=nil;
+    _control=nil;
     _rateMenu.title=@"Адаптивный битрейт DVBM";
     _rateMenu.toolTip=@"При перегрузке снижает битрейт. С обновлённым DVBM временно отключает дополнительный цвет и уменьшает ключевые кадры. Требуется SSH.";
     _history.status=@"Соединение прервано · ожидание восстановления";
@@ -1225,12 +1249,18 @@ static NSString *distribution(RNMetric *m) {
     [_history append:(RNSample){t,{rttOK?(double)rtt:-1,rttOK?(double)variance:-1,b.gaps,
         RNPercentile(&b.stages[RNDecode],95),RNPercentile(&b.stages[RNGPU],95),RNPercentile(&b.stages[RNShown],95),
         b.arrived/dt,shown?frames/dt:-1,rate}}];
-    BOOL networkPressure=b.gaps>=2 || (rttOK && (rtt>45 || variance>15));
+    unsigned rttExtra=0;
+    if (rttOK) {
+        if (!_rttFloor || rtt<_rttFloor) _rttFloor=rtt;
+        rttExtra=rtt>_rttFloor ? rtt-_rttFloor : 0;
+    }
+    BOOL rateManaged=_rateMenu.state && supported && !_rate.unavailable;
+    BOOL networkPressure=!rateManaged && (b.gaps>=2 || (rttOK && (rttExtra>=25 || variance>15)));
     BOOL pressure=networkPressure || b.stalls>=8 || client>11;
-    BOOL healthy=b.arrived>0 && client>=0 && client<8 && !b.gaps && b.stalls<4 && (!rttOK || (rtt<30 && variance<10));
-    RNNetworkStep(&_network,_qualityMenu.state,networkPressure,healthy,_requestMbps);
+    BOOL healthy=b.arrived>0 && client>=0 && client<8 && !b.gaps && b.stalls<4 && (!rttOK || (rttExtra<10 && variance<10));
+    RNNetworkStep(&_network,_qualityMenu.state && !rateManaged,networkPressure,healthy,_requestMbps);
     BOOL wasBase=_quality.base;
-    BOOL base=RNQualityStep(&_quality,_qualityMenu.state && layer!=RNBase,pressure,healthy);
+    BOOL base=RNQualityStep(&_quality,_qualityMenu.state && !rateManaged && layer!=RNBase,pressure,healthy);
     if (base!=wasBase) setAdaptive(!base && layer!=RNBase);
     _pipeline[0].stringValue=[NSString stringWithFormat:@"мс · p50/p95     RM10 %@     Сборка пакетов %@",distribution(&b.stages[RNHost]),distribution(&b.stages[RNAssembly])];
     _pipeline[0].toolTip=@"RM10 от метки источника до пакетизации. Сборка от первого пакета кадра до готовности декодера. RTT измеряется отдельно.";
@@ -1264,6 +1294,7 @@ static NSString *distribution(RNMetric *m) {
     _movingDisplay=NO;
     [_palette.panel close];
     _rate=nil;
+    _control=nil;
     _rateMenu.title=@"Адаптивный битрейт DVBM";
     _rateMenu.toolTip=@"При перегрузке снижает битрейт. С обновлённым DVBM временно отключает дополнительный цвет и уменьшает ключевые кадры. Требуется SSH.";
     _history.status=@"Сеанс завершён · последние измерения";
@@ -1286,12 +1317,106 @@ static NSString *distribution(RNMetric *m) {
     [_window makeFirstResponder:_start];
     if (_quitting) [NSApp replyToApplicationShouldTerminate:YES];
 }
+- (void)refreshConnection {
+    NSString *host=[_profiles stringForKey:@"Host"];
+    PRConnection *item=[_profiles connectionForHost:host];
+    [_sidebar highlight:host];
+    _heading.stringValue=item.name.length ? item.name : @"Prizma";
+    _heading.toolTip=_heading.stringValue;
+    _favorite.hidden=_editConnection.hidden=!item;
+    _saveConnection.hidden=item!=nil;
+    _favorite.enabled=_editConnection.enabled=_sidebar.enabled;
+    _saveConnection.enabled=_sidebar.enabled && [Control valid:host];
+    _favorite.toolTip=_favorite.accessibilityLabel=item.favorite ? @"Убрать из избранного" : @"В избранное";
+    _favorite.image=[NSImage imageWithSystemSymbolName:item.favorite ? @"star.fill" : @"star" accessibilityDescription:_favorite.toolTip];
+    _favorite.contentTintColor=item.favorite ? NSColor.systemOrangeColor : NSColor.secondaryLabelColor;
+}
+- (void)connectionAction:(RNConnectionAction)action item:(PRConnection *)item {
+    if (![self canChangeProfile] || _sleeping || ![_window makeFirstResponder:nil]) return;
+    if (action!=RNAddHost && !item) return;
+    if (action==RNOpenHost || action==RNInspectHost) {
+        if (![_profiles selectConnection:item]) {
+            [_sidebar reload:_profiles.connections];
+            _status.stringValue=@"Подключение изменилось. Выберите его заново.";
+            return;
+        }
+        // Pin the requested IP before route selection. A change of profile can
+        // change the stream settings, but must never redirect this click.
+        [self loadProfile];
+        [self resolveProfile];
+        [_window makeFirstResponder:_start];
+        _status.stringValue=RNSessionTip;
+        if (action==RNOpenHost && _start.enabled) [self connect:nil];
+        return;
+    }
+    if (action==RNFavoriteHost) {
+        PRConnection *draft=[item copy];
+        draft.favorite=!item.favorite;
+        NSString *error=[_profiles saveConnection:draft replacing:item];
+        [_sidebar reload:_profiles.connections];
+        [self refreshConnection];
+        if (error) _status.stringValue=error;
+        return;
+    }
+    if (action==RNRemoveHost) {
+        NSAlert *confirm=[NSAlert new];
+        confirm.messageText=[NSString stringWithFormat:@"Убрать «%@» из списка?",item.title];
+        confirm.informativeText=[NSString stringWithFormat:
+            @"Настройки видео и звука для %@ будут удалены на этом Mac. Сопряжение сохранится.",item.host];
+        [confirm addButtonWithTitle:@"Отмена"];
+        [confirm addButtonWithTitle:@"Убрать"].hasDestructiveAction=YES;
+        if ([confirm runModal]!=NSAlertSecondButtonReturn || ![self canChangeProfile]) return;
+        BOOL removed=[_profiles removeConnection:item];
+        [_sidebar reload:_profiles.connections];
+        [self loadProfile];
+        _status.stringValue=removed ? @"Подключение удалено из списка. Сопряжение сохранено." :
+            @"Подключение изменилось. Выберите его заново.";
+        return;
+    }
+    NSString *host=[_profiles stringForKey:@"Host"];
+    NSString *address=[_profiles connectionForHost:host] ? nil : host;
+    RNConnectionEditor *editor=[[RNConnectionEditor alloc] initWithConnection:item address:address];
+    while ([self canChangeProfile]) {
+        NSModalResponse reply=[editor.alert runModal];
+        if (reply==NSAlertThirdButtonReturn && item) {
+            [self connectionAction:RNRemoveHost item:item];
+            return;
+        }
+        if (reply!=NSAlertFirstButtonReturn || ![self canChangeProfile]) return;
+        PRConnection *draft=editor.draft;
+        NSString *error=[_profiles saveConnection:draft replacing:item];
+        if (error) { [editor showError:error]; continue; }
+        [_sidebar reload:_profiles.connections];
+        [self connectionAction:RNInspectHost item:draft];
+        [_sidebar reveal:draft.host];
+        return;
+    }
+}
+- (void)addConnection:(id)sender {
+    if (![self canChangeProfile]) return;
+    if (!_window.visible || _window.miniaturized) [self showPrizma:nil];
+    [self connectionAction:RNAddHost item:nil];
+}
+- (void)findConnection:(id)sender {
+    if (![self canChangeProfile]) return;
+    if (!_window.visible || _window.miniaturized) [self showPrizma:nil];
+    [_sidebar focusSearch];
+}
+- (void)changeConnection:(NSButton *)sender {
+    PRConnection *item=[_profiles connectionForHost:[_profiles stringForKey:@"Host"]];
+    [self connectionAction:sender==_favorite ? RNFavoriteHost : RNEditHost item:item];
+}
 - (void)controlTextDidChange:(NSNotification *)note {
     if (note.object!=_host) return;
     _status.stringValue=@"";
     NSString *ip=[_host.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     // Never persist arbitrary text pasted into the address field.
+    NSString *old=[_profiles stringForKey:@"Host"];
     [_profiles update:@{@"Host":[Control valid:ip] ? ip : @""}];
+    // A manually entered saved IP must restore its settings without replacing
+    // the field editor's text or moving the insertion point.
+    if ((old.length && ![old isEqual:ip]) || [_profiles connectionForHost:ip]) [self applyProfile];
+    else [self refreshConnection];
     [self profileEnvironmentChanged];
 }
 - (void)verify:(id)sender {
@@ -1343,7 +1468,7 @@ static NSString *distribution(RNMetric *m) {
         LiFreePairingPin(digits);
         NSAlert *a=[NSAlert new];
         a.messageText=[NSString stringWithFormat:@"Сопряжение с %@  ·  %@",ip,pin];
-        a.informativeText=@"Введите этот PIN на RM10 в настройках Moonlight. Затем нажмите «Продолжить».";
+        a.informativeText=@"Нажмите «Продолжить», затем введите PIN на экране RM10 и нажмите OK. На ввод есть 45 секунд.";
         [a addButtonWithTitle:@"Продолжить"];
         [a addButtonWithTitle:@"Отмена"];
         if ([a runModal]!=NSAlertFirstButtonReturn) return;
@@ -1391,10 +1516,14 @@ static NSString *distribution(RNMetric *m) {
     if (resume) _start.enabled=YES;
     setAdaptive(choice!=RNBase);
     _status.stringValue=rgb ? @"Переключаю HDMI на RGB888 · до 90 секунд…" : @"Проверяю RM10 HDMI";
+    if (pin) _status.stringValue=[NSString stringWithFormat:@"Введите PIN %@ на экране RM10 и нажмите OK.",pin];
     atomic_store(&stopping,false);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
         @autoreleasepool {
             BOOL ready=c.paired || [c pair:pin];
+            if (pin) dispatch_async(dispatch_get_main_queue(),^{
+                self->_status.stringValue=ready ? @"Сопряжение сохранено" : @"Сопряжение не удалось";
+            });
             RNBoard *board=nil;
             BOOL startedRGB=NO,waitingForBoard=NO;
             // The original session may have disappeared while HDMI was
@@ -1402,17 +1531,17 @@ static NSString *distribution(RNMetric *m) {
             if (ready && requireDVBM && !atomic_load(&stopping)) {
                 ready=[c check] && !c.occupied;
                 if (ready) {
-                    board=[[RNBoard alloc] initWithHost:ip];
+                    board=[[RNBoard alloc] initWithHost:ip control:c];
                     ready=[board dvbmReady];
                     waitingForBoard=!ready;
                 }
             }
             if (ready && rgb && !atomic_load(&stopping)) {
-                board=[[RNBoard alloc] initWithHost:ip];
+                board=[[RNBoard alloc] initWithHost:ip control:c];
                 ready=[c check] && !c.occupied && [board beginRGBWide:choice==RNWide444];
                 startedRGB=ready;
             } else if (ready && ![mode isEqual:@"auto"] && !atomic_load(&stopping)) {
-                board=[[RNBoard alloc] initWithHost:ip];
+                board=[[RNBoard alloc] initWithHost:ip control:c];
                 ready=[c check] && [board prepare:mode color:color confirm:^BOOL(NSString *from,NSString *to,BOOL useColor) {
                     __block BOOL ok=NO;
                     dispatch_sync(dispatch_get_main_queue(),^{
@@ -1436,17 +1565,36 @@ static NSString *distribution(RNMetric *m) {
                 }];
             }
             NSDictionary *cfg=ready && !atomic_load(&stopping) ? [c launchMode:mode mbps:mbps] : nil;
+            if (cfg) {
+                NSMutableDictionary *m=[cfg mutableCopy];
+                m[@"vpn"]=@(_profiles.active==RNVPN);
+                cfg=m;
+            }
             __block BOOL online=NO;
             int rc=cfg ? play(v,cfg,^{
                 if (atomic_load(&stopping)) return;
                 online=YES;
+                if (!resume) {
+                    [self->_profiles didConnect:ip];
+                    [self->_sidebar reload:self->_profiles.connections];
+                    [self refreshConnection];
+                }
                 self->_recovering=NO;
                 self->_didConnect=YES;
                 self->_awaitDVBM=NO;
                 self->_rgbSession=startedRGB;
                 for (int i=0;i<4;i++) self->_pipeline[i].stringValue=@"—";
                 if (!resume) [self->_history reset];
-                self->_rate=[[RNRate alloc] initWithIP:ip];
+                self->_control=c;
+                __weak Control *ctl=c;
+                self->_rate=[[RNRate alloc] initWithIP:ip transport:^RNRateReply(uint64_t nonce,unsigned target,unsigned version,unsigned level,int rtt,unsigned jitter,unsigned gaps,unsigned frames,BOOL *fallbackSSH){
+                    Control *strong=ctl;
+                    if (!strong.paired) { if (fallbackSSH) *fallbackSSH=YES; return (RNRateReply){0}; }
+                    NSInteger code=0;
+                    NSDictionary *reply=[strong rateWithNonce:nonce kbps:target level:level rtt:rtt jitter:jitter gaps:gaps frames:frames httpStatus:&code];
+                    if (code==404) { if (fallbackSSH) *fallbackSSH=YES; return (RNRateReply){0}; }
+                    return RNRateReplyFromJSON(reply,nonce,target,level);
+                }];
                 self->_inSession=self->_transportReady=YES;
                 [self updateStatusIcon];
                 self->_window.title=@"Prizma   ·   RM10 HDMI   ·   Панель сеанса ⌘I";
@@ -1455,6 +1603,7 @@ static NSString *distribution(RNMetric *m) {
                 self->_hudFPS.stringValue=self->_hudRate.stringValue=self->_hudRTT.stringValue=self->_hudTime.stringValue=@"—";
                 [v takePresentationMS];
                 self->_last=nowUS()/1e6;
+                self->_rttFloor=0;
                 atomic_store(&presented,0); atomic_store(&applied,0);
                 atomic_store(&completed,0); atomic_store(&colored,0);
                 [v takeBytes];
@@ -1471,7 +1620,7 @@ static NSString *distribution(RNMetric *m) {
                     self->_enteredForSession=YES;
                     [self->_window toggleFullScreen:nil];
                 }
-            },^{ self->_transportReady=NO; self->_screen.forwarding=NO; }) : 21;
+            },^{ self->_transportReady=NO; self->_screen.forwarding=NO; self->_control=nil; }) : 21;
             // /cancel on this server is global. After loss of ownership the
             // server expires the transport; never cancel a later viewer.
             __block BOOL interrupted=NO;
@@ -1556,7 +1705,8 @@ static NSString *distribution(RNMetric *m) {
     if (!_quickTracking) [self resolveProfile];
     NSString *name=[_profilePicker labelForSegment:_profiles.active];
     NSString *ip=[_profiles stringForKey:@"Host"];
-    _quickInfo.title=[NSString stringWithFormat:@"Prizma  ·  %@  ·  %@",name,ip.length ? ip : @"Нет адреса"];
+    NSString *alias=[_profiles connectionForHost:ip].name;
+    _quickInfo.title=[NSString stringWithFormat:@"%@  ·  %@  ·  %@",alias.length ? alias : @"Prizma",name,ip.length ? ip : @"Нет адреса"];
     BOOL stop=_inSession || _recovering;
     _quickAction.action=stop ? @selector(stopFromMenu:) : @selector(startFromMenu:);
     _quickAction.title=_recovering ? @"Отменить восстановление" : _inSession ? @"Отключиться" :
@@ -1613,6 +1763,9 @@ static NSString *distribution(RNMetric *m) {
     NSMenu *session=[[NSMenu alloc] initWithTitle:@"Сеанс"];
     [main addItemWithTitle:session.title action:nil keyEquivalent:@""].submenu=session;
     _sessionMenu=session;
+    [session addItemWithTitle:@"Новое подключение…" action:@selector(addConnection:) keyEquivalent:@"n"].target=self;
+    [session addItemWithTitle:@"Найти подключение" action:@selector(findConnection:) keyEquivalent:@"f"].target=self;
+    [session addItem:NSMenuItem.separatorItem];
     _history=[[RNHistory alloc] initWithFrame:NSMakeRect(0,0,720,550)];
     _history.accessibilityElement=YES;
     _history.accessibilityRole=NSAccessibilityGroupRole;
@@ -1722,13 +1875,18 @@ static NSString *distribution(RNMetric *m) {
     _screen.videoSize=RNSize(@"auto");
     _screen.layer=[CAMetalLayer layer]; _screen.wantsLayer=YES;
     _home=[NSView new]; _bar=[NSView new];
-    for (NSView *v in @[_screen,_home,_bar]) [_window.contentView addSubview:v];
+    _sidebar=[[RNConnectionSidebar alloc] initWithFrame:NSMakeRect(0,0,272,648)];
+    _sidebar.action=^(RNConnectionAction action,PRConnection *item) { [inputOwner connectionAction:action item:item]; };
+    [_sidebar reload:_profiles.connections];
+    for (NSView *v in @[_screen,_sidebar,_home,_bar]) [_window.contentView addSubview:v];
     _home.frame=NSMakeRect(0,0,600,512);
     NSImageView *logo=[NSImageView imageViewWithImage:NSApp.applicationIconImage];
     logo.imageScaling=NSImageScaleProportionallyUpOrDown;
     logo.frame=NSMakeRect(-3,442,68,68);
     [_home addSubview:logo];
-    fieldLabel(_home,@"Prizma",NSMakeRect(74,470,360,32),25,YES);
+    _heading=fieldLabel(_home,@"Prizma",NSMakeRect(74,470,360,32),25,YES);
+    _heading.maximumNumberOfLines=1;
+    _heading.lineBreakMode=NSLineBreakByTruncatingTail;
     _subtitle=fieldLabel(_home,@"",NSMakeRect(75,449,366,20),13,NO);
     _subtitle.maximumNumberOfLines=1;
     _subtitle.lineBreakMode=NSLineBreakByTruncatingTail;
@@ -1762,10 +1920,17 @@ static NSString *distribution(RNMetric *m) {
     _host.font=[NSFont monospacedDigitSystemFontOfSize:16 weight:NSFontWeightRegular];
     _host.alignment=NSTextAlignmentCenter;
     _host.cell.usesSingleLineMode=YES;
-    _host.frame=NSMakeRect(4,354,367,31);
+    _host.frame=NSMakeRect(4,354,251,31);
     _host.target=self; _host.action=@selector(connect:);
     [(NSTextFieldCell *)_host.cell setSendsActionOnEndEditing:NO];
     [_home addSubview:_host];
+    _favorite=symbolButton(_home,self,@selector(changeConnection:),@"star",@"В избранное",NSMakeRect(275,350,42,38));
+    _editConnection=symbolButton(_home,self,@selector(changeConnection:),@"square.and.pencil",@"Изменить подключение",NSMakeRect(320,350,42,38));
+    _favorite.symbolConfiguration=_editConnection.symbolConfiguration=
+        [NSImageSymbolConfiguration configurationWithPointSize:18 weight:NSFontWeightMedium];
+    _saveConnection=[NSButton buttonWithTitle:@"Сохранить…" target:self action:@selector(addConnection:)];
+    _saveConnection.frame=NSMakeRect(263,352,108,34);
+    [_home addSubview:_saveConnection];
     _start=[NSButton buttonWithTitle:@"Подключиться" target:self action:@selector(connect:)];
     _start.controlSize=NSControlSizeLarge;
     _start.bezelColor=NSColor.controlAccentColor;
@@ -1812,15 +1977,18 @@ static NSString *distribution(RNMetric *m) {
     _hint=fieldLabel(_home,@"",NSMakeRect(7,74,587,36),13,NO);
     _viewOnly=[NSButton checkboxWithTitle:@"Только просмотр" target:self action:@selector(input:)];
     _fullscreen=[NSButton checkboxWithTitle:@"На весь экран" target:self action:@selector(optionsChanged:)];
-    _viewOnly.frame=NSMakeRect(6,44,182,27);
-    _fullscreen.frame=NSMakeRect(435,44,159,27);
+    _audio=[NSButton checkboxWithTitle:@"Звук HDMI" target:self action:@selector(audioChanged:)];
+    _audio.toolTip=@"Воспроизводить звук HDMI этого подключения на Mac";
+    _viewOnly.frame=NSMakeRect(6,44,154,27);
+    _audio.frame=NSMakeRect(165,44,105,27);
+    _fullscreen.frame=NSMakeRect(467,44,130,27);
     _displayButton=[NSButton buttonWithTitle:@"Текущий дисплей"
         image:[NSImage imageWithSystemSymbolName:@"display" accessibilityDescription:nil]
         target:self action:@selector(showDisplayMenu:)];
-    _displayButton.frame=NSMakeRect(191,40,218,33);
+    _displayButton.frame=NSMakeRect(267,40,190,33);
     _displayButton.accessibilityLabel=@"Дисплей для сеанса";
     _displayButton.cell.lineBreakMode=NSLineBreakByTruncatingTail;
-    for (NSButton *b in @[_viewOnly,_displayButton,_fullscreen]) [_home addSubview:b];
+    for (NSButton *b in @[_viewOnly,_audio,_displayButton,_fullscreen]) [_home addSubview:b];
     _status=label(RNSessionTip,13,NSFontWeightRegular,NSColor.secondaryLabelColor);
     _status.frame=NSMakeRect(0,0,600,38);
     [_home addSubview:_status];

@@ -14,7 +14,7 @@ targets:
         excludes: ["Tests/**"]
       - path: Assets.xcassets
       - path: ../rackside-native
-        includes: [Stream.m, Video.m, Chroma444.m, Control.m, Video.metal, Native.h, StreamSettings.h, DisplayColor.h, SessionPolicy.h, Spatial.h, Upscale.h]
+        includes: [Stream.m, Video.m, Chroma444.m, Control.m, Playback.h, Rate.h, Rate.m, RTPHealth.h, Video.metal, Native.h, StreamSettings.h, DisplayColor.h, SessionPolicy.h, Spatial.h, Upscale.h]
     settings:
       base:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -69,6 +69,8 @@ targets:
       - sdk: CoreGraphics.framework
       - sdk: CoreVideo.framework
       - sdk: CoreMedia.framework
+      - sdk: AudioToolbox.framework
+      - sdk: AVFoundation.framework
       - sdk: VideoToolbox.framework
       - sdk: GameController.framework
       - sdk: Metal.framework

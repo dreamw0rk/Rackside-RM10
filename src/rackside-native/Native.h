@@ -34,6 +34,7 @@ typedef NS_ENUM(NSInteger, RNDisplayPolicy) {
 - (BOOL)spatialActive;
 #if TARGET_OS_IOS
 + (void)checkSpatial:(void (^)(BOOL))completion;
+- (void)takeMobileFrames:(unsigned *)frames gaps:(unsigned *)gaps bytes:(uint64_t *)bytes;
 // Invoked on main only after the new GPU configuration completed a frame.
 @property(nonatomic,copy) void (^outputChanged)(CGSize input,CGSize output,BOOL spatial);
 #endif
@@ -50,6 +51,9 @@ typedef NS_ENUM(NSInteger, RNDisplayPolicy) {
 - (void)finish;
 @end
 int play(Video *video, NSDictionary *config, void (^connected)(void), void (^disconnecting)(void));
+#if TARGET_OS_IOS
+void RNResumeAudioOutput(void);
+#endif
 #if !TARGET_OS_IOS
 @interface Screen : NSView
 @property (nonatomic) BOOL forwarding;
@@ -84,5 +88,10 @@ int play(Video *video, NSDictionary *config, void (^connected)(void), void (^dis
 @property(nonatomic,readonly) BOOL transientFailure;
 - (BOOL)pair:(NSString *)pin;
 - (NSDictionary *)launchMode:(NSString *)mode mbps:(unsigned)rate;
+- (NSDictionary *)rateWithNonce:(uint64_t)nonce kbps:(unsigned)target level:(unsigned)level
+    rtt:(int)rtt jitter:(unsigned)jitter gaps:(unsigned)gaps frames:(unsigned)frames
+    httpStatus:(NSInteger *)outStatus;
+- (NSDictionary *)boardRequest:(NSString *)action httpStatus:(NSInteger *)outStatus
+    errorText:(NSString **)outError;
 - (void)close;
 @end

@@ -1,7 +1,39 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #import "Rate.h"
+#import <TargetConditionals.h>
 #include <arpa/inet.h>
+#include <errno.h>
+#include <stdlib.h>
 
+RNRateReply RNRateReplyFromJSON(NSDictionary *dict,uint64_t expectedNonce,
+    unsigned expectedTarget,unsigned expectedLevel) {
+    RNRateReply none={0},reply={0};
+    if (![dict isKindOfClass:NSDictionary.class]) return none;
+    NSString *genStr=dict[@"gen"];
+    if (![genStr isKindOfClass:NSString.class] || !genStr.length) return none;
+    const char *raw=genStr.UTF8String;
+    char *end=NULL;
+    errno=0;
+    unsigned long long parsed=strtoull(raw,&end,10);
+    if (errno || !raw[0] || !end || *end || !parsed) return none;
+    NSNumber *v=dict[@"v"], *cur=dict[@"current"], *cap=dict[@"ceiling"], *lvl=dict[@"level"];
+    if (![v isKindOfClass:NSNumber.class] || ![cur isKindOfClass:NSNumber.class] ||
+        ![cap isKindOfClass:NSNumber.class] || ![lvl isKindOfClass:NSNumber.class]) return none;
+    reply.nonce=parsed;
+    reply.version=v.unsignedIntValue;
+    reply.current=cur.unsignedIntValue;
+    reply.ceiling=cap.unsignedIntValue;
+    reply.level=lvl.unsignedIntValue;
+    if ((reply.version!=1 && reply.version!=2) || reply.level>RNRescue) return none;
+    unsigned minCurrent=(reply.level || reply.ceiling<10000) ? 1000u : 10000u;
+    if (reply.ceiling<1000 || reply.ceiling>60000 || reply.current<minCurrent || reply.current>reply.ceiling)
+        return none;
+    if (expectedNonce && (reply.nonce!=expectedNonce || reply.current!=expectedTarget || reply.level!=expectedLevel))
+        return none;
+    return reply;
+}
+
+#if !TARGET_OS_IOS
 // Strict known-host checking as for HDMI controls. No password prompt,
 // new network service, shell interpolation of addresses or lease writes.
 // Drop privileges before accessing the kvmd-owned runtime directory.
@@ -66,32 +98,45 @@ static RNRateReply exchange(NSString *ip,uint64_t nonce,unsigned target,unsigned
 RNRateReply RNRateExchange(NSString *ip,uint64_t nonce,unsigned target) {
     return exchange(ip,nonce,target,1,0);
 }
+#endif
 
 @implementation RNRate {
     RNRateReply _reply;
     NSString *_host;
+    RNRateTransport _transport;
     RNLink _link;
-    BOOL _pending,_enabled;
+    BOOL _pending,_enabled,_inband,_forceSSH;
     unsigned _failures,_retryTicks;
     BOOL _seenVideo;
 }
 - (instancetype)initWithIP:(NSString *)host {
-    if ((self=[super init])) _host=[host copy];
+    return [self initWithIP:host transport:nil];
+}
+- (instancetype)initWithIP:(NSString *)host transport:(RNRateTransport)transport {
+    if ((self=[super init])) {
+        _host=[host copy];
+        _transport=[transport copy];
+    }
     return self;
 }
+- (BOOL)inband { return _inband; }
 - (BOOL)unavailable { return _failures>=2; }
 - (unsigned)target { return self.unavailable ? 0 : _reply.current; }
 - (unsigned)level { return _reply.level; }
 - (unsigned)version { return _reply.version; }
 - (NSString *)status {
-    if (_failures>=2) return @"Нет управления битрейтом · проверьте SSH и версию DVBM";
+    if (_failures>=2) {
+        return _transport ? @"Нет управления битрейтом · проверьте прошивку DVBM" :
+            @"Нет управления битрейтом · проверьте SSH и версию DVBM";
+    }
     if (_pending || _failures) return @"Проверка битрейта на RM10…";
     if (!_enabled) return @"Фиксированный битрейт";
     if (!_reply.nonce) return @"Ожидание DVBM";
     NSString *mode=_reply.version==1 ? @"Только битрейт · RC2.9.2" :
         _reply.level==RNRescue ? @"Восстановление · 4:2:0" :
         _reply.level==RNBaseOnly ? @"Перегрузка · 4:2:0" : @"Авто";
-    return [NSString stringWithFormat:@"%@ · цель %.1f из %.1f Мбит/с",mode,_reply.current/1000.,_reply.ceiling/1000.];
+    NSString *via=_inband ? @" · in-band" : @"";
+    return [NSString stringWithFormat:@"%@%@ · цель %.1f из %.1f Мбит/с",mode,via,_reply.current/1000.,_reply.ceiling/1000.];
 }
 - (void)sample:(BOOL)enabled rtt:(int)rtt variation:(unsigned)v gaps:(unsigned)gaps
         frames:(unsigned)frames traffic:(RNTraffic)traffic {
@@ -107,17 +152,32 @@ RNRateReply RNRateExchange(NSString *ip,uint64_t nonce,unsigned target) {
                                       (RNRatePlan){_reply.ceiling,RNFull};
     if (nonce && plan.kbps==_reply.current && plan.level==_reply.level && !_failures) return;
     _pending=YES;
+#if !TARGET_OS_IOS
     NSString *host=_host;
+#endif
+    RNRateTransport transport=_transport;
+    BOOL forceSSH=_forceSSH;
     __weak RNRate *owner=self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
         if (!owner) return;
-        RNRateReply reply=exchange(host,nonce,plan.kbps,version,plan.level);
+        RNRateReply reply={0};
+        BOOL usedInband=NO, fallback=NO;
+        if (transport && !forceSSH) {
+            reply=transport(nonce,plan.kbps,version,plan.level,rtt,v,gaps,frames,&fallback);
+            if (reply.nonce) usedInband=YES;
+        }
+#if !TARGET_OS_IOS
+        if (!reply.nonce && (!transport || fallback || forceSSH)) {
+            reply=exchange(host,nonce,plan.kbps,version,plan.level);
+        }
+#endif
         dispatch_async(dispatch_get_main_queue(),^{
             RNRate *s=owner;
             if (!s) return;
             s->_pending=NO;
+            if (fallback) s->_forceSSH=YES;
             if (reply.nonce) {
-                s->_reply=reply; s->_failures=0;
+                s->_reply=reply; s->_failures=0; s->_inband=usedInband;
             } else if (++s->_failures>=2) s->_retryTicks=9;
         });
     });
