@@ -1,0 +1,7 @@
+--- a/drivers/video/rockchip/mpp/mpp_service.c
++++ b/drivers/video/rockchip/mpp/mpp_service.c
+@@ -17,0 +18 @@
++#include <linux/sched.h>
+@@ -435,0 +437,2 @@
++		if (!IS_ERR(queue->kworker_task))
++			sched_set_fifo(queue->kworker_task);

@@ -17,7 +17,7 @@ class TestRC2(unittest.TestCase):
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
         self.d = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-        for name in ("STATE", "DV", "RUN"):
+        for name in ("STATE", "DV", "RUN", "CONFIG"):
             stack.enter_context(patch.object(session, name, self.d))
         self.ready = self.d / "early"
         stack.enter_context(patch.object(session, "OWNER", self.d / "owned"))
@@ -254,6 +254,103 @@ class TestRC2(unittest.TestCase):
             self.assertTrue(session.wait_idle())
             self.assertEqual(len(samples), 32)
 
+    def test_busy_start_waits_for_capture_then_rechecks_once(self):
+        (self.d / "mode").write_text("dvbm")
+        flag = self.d / "hdmi.lease"
+        ticks = []
+        with (self.d / "picture").open() as web:
+            fcntl.flock(web, fcntl.LOCK_SH)
+            with patch.object(session, "wait_signal"):
+                session.main("qualify")
+            self.assertEqual((self.d / "issue").read_text(), "busy")
+            self.assertFalse(self.ready.exists())
+            def tick(_):
+                self.assertEqual(self.wire.read_text(), "0")
+                ticks.append(1)
+                self.assertLess(len(ticks), 40)
+                if len(ticks) == 16:
+                    flag.touch()
+                    fcntl.flock(web, fcntl.LOCK_UN)
+                if len(ticks) == 18:
+                    flag.unlink()
+            with patch.object(session.time, "sleep", side_effect=tick), \
+                    patch.object(session, "qualify") as proof:
+                session.monitor()
+                proof.assert_called_once()
+                self.assertEqual(len(ticks), 33)
+
+    def test_busy_recheck_cancelled_on_mode_change(self):
+        mode = self.d / "mode"
+        mode.write_text("dvbm")
+        session.issue("busy")
+        with patch.object(session.time, "sleep", side_effect=lambda _: mode.write_text("normal")), \
+                patch.object(session, "qualify") as proof:
+            session.monitor()
+            proof.assert_not_called()
+        self.assertFalse(self.ready.exists())
+
+    def test_capture_owner_on_connect_releases_marker_for_normal_stream(self):
+        self.ready.touch()
+        with (self.d / "picture").open() as web, \
+                patch.object(session, "lease", return_value=(7, 60000)), \
+                patch.object(session, "wait_idle", return_value=False) as idle, \
+                patch.object(session, "preflight") as preflight, \
+                patch.object(session, "qualify") as proof, \
+                patch.object(session.time, "sleep", side_effect=AssertionError("busy loop")):
+            fcntl.flock(web, fcntl.LOCK_SH)
+            session.monitor()
+            self.assertFalse(self.ready.exists())
+            self.assertEqual((self.d / "issue").read_text(), "busy")
+            self.assertEqual(self.wire.read_text(), "0")
+            preflight.assert_not_called()
+            proof.assert_not_called()
+            idle.assert_called_once()
+
+    def test_worker_refusal_only_rearms_after_release_and_complete_proof(self):
+        (self.d / "mode").write_text("dvbm")
+        self.ready.touch()
+        def idle():
+            self.assertFalse(self.ready.exists())
+            self.assertFalse(session.OWNER.exists())
+            self.assertEqual(self.wire.read_text(), "0")
+            return True
+        with patch.object(session, "lease", return_value=(1, 60000)), \
+                patch.object(session, "preflight", return_value="/dev/video11"), \
+                patch.object(session, "WAIT", self.d / "picture"), \
+                patch.object(session, "LOW", self.d / "picture"), \
+                patch.object(session, "SINK", self.d / "picture"), \
+                patch.object(session.sp, "Popen") as start, \
+                patch.object(session, "wait_idle", side_effect=idle) as wait, \
+                patch.object(session, "qualify_pair") as proof:
+            worker = start.return_value.__enter__.return_value
+            worker.poll.return_value = worker.returncode = 76
+            real_open = Path.open
+            def fake_open(p, *a, **k):
+                if str(p) == "/dev/rm10-dvbm":
+                    p = self.d / "picture"
+                return real_open(p, *a, **k)
+            with patch.object(Path, "open", autospec=True, side_effect=fake_open):
+                session.monitor()
+            self.assertEqual(start.call_count, 2)
+            wait.assert_called_once()
+            proof.assert_called_once()
+            self.assertFalse(self.ready.exists())
+            self.assertEqual((self.d / "issue").read_text(), "stream")
+
+    def test_failed_recheck_and_unrelated_faults_stay_disarmed(self):
+        (self.d / "mode").write_text("dvbm")
+        for cause in ("unarmed", RuntimeError("ISP stopped before disconnect")):
+            self.ready.touch()
+            with patch.object(session, "lease", return_value=(1, 60000)), \
+                    patch.object(session, "serve", side_effect=[cause]), \
+                    patch.object(session, "wait_idle", return_value=True) as idle, \
+                    patch.object(session, "qualify_pair", side_effect=ValueError("bad identity")) as proof:
+                session.main("watch")
+                self.assertEqual(proof.call_count, int(cause == "unarmed"))
+                self.assertEqual(idle.call_count, proof.call_count)
+                self.assertFalse(self.ready.exists())
+                self.assertEqual(self.wire.read_text(), "0")
+
     @patch.object(control.sp, "check_output", return_value="active")
     def test_status_does_not_disclose_address_or_files(self, _):
         control.MODE.write_text("dvbm")
@@ -424,3 +521,45 @@ class TestRC2(unittest.TestCase):
                 self.assertEqual(b.recv(256), expected)
             finally:
                 b.close()
+
+    def test_setup_rt_affinity_pins_media_and_net_and_sets_schedutil(self):
+        interrupts = self.d / "interrupts"
+        interrupts.write_text(
+            "           CPU0 CPU1 CPU2 CPU3\n"
+            " 69: 1 0 0 0 rockchip_gpio_irq 3 Edge PANEL-TE\n"
+            " 70: 1 0 0 0 GICv2 232 Level eth0\n"
+            " 77: 1 0 0 0 rockchip_gpio_irq 2 Edge spd2010\n"
+            " 79: 1 0 0 0 GICv2 185 Level rkcifhw\n"
+            " 88: 1 0 0 0 GICv2 190 Level rkisp_hw\n"
+            "104: 1 0 0 0 GICv2 161 Level 21f40000.rkvenc\n"
+            "105: 1 0 0 0 GICv2 174 Level 209f0f00.iommu, rga2\n"
+        )
+        irq_root = self.d / "irq"
+        for num in ("69", "70", "77", "79", "88", "104", "105"):
+            (irq_root / num).mkdir(parents=True)
+            (irq_root / num / "smp_affinity_list").write_text("0-3\n")
+        cpufreq = self.d / "cpufreq"
+        (cpufreq / "policy0").mkdir(parents=True)
+        (cpufreq / "policy0/scaling_available_governors").write_text("interactive schedutil performance\n")
+        (cpufreq / "policy0/scaling_governor").write_text("interactive\n")
+        (cpufreq / "policy1").mkdir(parents=True)
+        (cpufreq / "policy1/scaling_available_governors").write_text("interactive performance\n")
+        (cpufreq / "policy1/scaling_governor").write_text("interactive\n")
+
+        # Skip on <4 CPUs
+        control.setup_rt_affinity(interrupts, irq_root, cpufreq, cpu_count=2, net_iface="eth0")
+        self.assertEqual((irq_root / "79/smp_affinity_list").read_text(), "0-3\n")
+        self.assertEqual((cpufreq / "policy0/scaling_governor").read_text(), "interactive\n")
+
+        # Apply on 4 CPUs
+        control.setup_rt_affinity(interrupts, irq_root, cpufreq, cpu_count=4, net_iface="eth0")
+        for num in ("79", "88", "104"):
+            self.assertEqual((irq_root / num / "smp_affinity_list").read_text(), "1\n")
+        self.assertEqual((irq_root / "70/smp_affinity_list").read_text(), "2\n")
+        for num in ("69", "77", "105"):
+            self.assertEqual((irq_root / num / "smp_affinity_list").read_text(), "0-3\n")
+        self.assertEqual((cpufreq / "policy0/scaling_governor").read_text(), "schedutil\n")
+        self.assertEqual((cpufreq / "policy1/scaling_governor").read_text(), "interactive\n")
+
+        # Missing paths and read-only failures must be ignored
+        control.setup_rt_affinity(self.d / "missing", self.d / "no_irq", self.d / "no_cpu", cpu_count=4, net_iface="")

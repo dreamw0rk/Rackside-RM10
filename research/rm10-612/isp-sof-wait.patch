@@ -1,0 +1,70 @@
+--- a/drivers/video/rockchip/dvbm/rm10-gate.inc
++++ b/drivers/video/rockchip/dvbm/rm10-gate.inc
+@@ -42,0 +43 @@
++#include <linux/wait.h>
+@@ -86,0 +88 @@
++static DECLARE_WAIT_QUEUE_HEAD(rm10_sof_wq);
+@@ -95 +97 @@
+-		producer.cookie = source;
++		WRITE_ONCE(producer.cookie, source);
+@@ -102,0 +105,2 @@
++	if (!end)
++		wake_up_all(&rm10_sof_wq);
+@@ -359,0 +364 @@
++	u8 expected_id = 0;
+@@ -392,0 +398 @@
++	expected_id = (u8)(online.retained_id + 1);
+@@ -429,10 +435,33 @@
+-	/* Fresh FIFO only: once the new frame is past its launch window,
+-	 * the next SOF cannot qualify against this baseline. Stop polling
+-	 * early so we can disconnect before that SOF. The sequence read is
+-	 * only a hint for rejection, never authorization to start DMA. */
+-	ret = readl_poll_timeout(base + V511_ISP, value,
+-		(attached || ((first ^ value) & GENMASK(23, 16))) &&
+-		(value & BIT(27)) && (value & 0x3fff) >= 16 &&
+-		((value & 0x3fff) <= limit ||
+-		 (live && !attached && (value & 0x3fff) <= height &&
+-		  READ_ONCE(producer.seq) != baseline)), 60, timeout_us);
++	/* Sleep once until the hardware SOF IRQ (or ISP stop), instead of
++	 * repeated usleep_range polls that can overshoot the 16..88 line window. */
++	ret = wait_event_hrtimeout(rm10_sof_wq,
++		READ_ONCE(producer.seq) != baseline || !READ_ONCE(producer.cookie),
++		ns_to_ktime(timeout_us * 1000ULL));
++	if (!ret && !READ_ONCE(producer.cookie))
++		ret = -ENODEV;
++	if (!ret) {
++		u64 poll_now = ktime_get_ns();
++		u64 poll_us;
++
++		if (poll_now >= deadline) {
++			ret = -ETIMEDOUT;
++			value = readl(base + V511_ISP);
++		} else {
++			poll_us = DIV_ROUND_UP_ULL(deadline - poll_now, 1000);
++			if (poll_us > 1200)
++				poll_us = 1200;
++			ret = readl_poll_timeout_atomic(base + V511_ISP, value,
++				(attached ?
++				 ((u8)(value >> 16) == expected_id) :
++				 ((first ^ value) & GENMASK(23, 16))) &&
++				(value & BIT(27)) && (value & 0x3fff) >= 16 &&
++				((value & 0x3fff) <= limit ||
++				 (live && (value & 0x3fff) <= height &&
++				  READ_ONCE(producer.seq) != baseline)),
++				15, poll_us);
++		}
++	} else {
++		if (ret == -ETIME)
++			ret = -ETIMEDOUT;
++		value = readl(base + V511_ISP);
++	}
+@@ -463 +492,2 @@
+-		if ((!retries || (retries == 1 && missed && producer.cookie == online.buf &&
++		if (ret != -ENODEV &&
++		    (!retries || (retries == 1 && missed && producer.cookie == online.buf &&
+@@ -614 +644 @@
+-			online.retained = online.variant == 69 && !online.last &&
++			online.retained = !online.last &&
+@@ -621 +651 @@
+-			if (!online.retained || online.variant != 69)
++			if (!online.retained || online.variant < 69)

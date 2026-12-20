@@ -1,0 +1,16 @@
+--- a/source/encoder/search.cpp
++++ b/source/encoder/search.cpp
+@@ -1244,3 +1244,12 @@
+     cu.getIntraTUQtDepthRange(tuDepthRange, 0);
+-
++
++    // RM10 8-bit chroma residuals only. Use the existing preselected
++    // direction path, retaining x265 prediction, transform and entropy coding.
++    if (m_param->keyframeMax == 1 && m_param->minCUSize == 32 &&
++        m_param->maxCUSize == 32 && partSize == SIZE_2Nx2N && m_csp == X265_CSP_I420)
++    {
++        cu.setLumaIntraDirSubParts(DC_IDX, 0, cuGeom.depth);
++        cu.setChromIntraDirSubParts(DM_CHROMA_IDX, 0, cuGeom.depth);
++    }
++
+     intraMode.initCosts();

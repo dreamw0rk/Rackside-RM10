@@ -94,14 +94,14 @@
 								<div id="ml-extra" hidden>
 									<h3>Adaptive color layer</h3>
 									<div class="ml-grid">
-										<label>Color layer bitrate target
+										<label>Color layer quality
 											<select id="ml-aux">
-												<option value="5">5 Mbps</option><option value="10">10 Mbps</option>
-												<option value="15">15 Mbps</option><option value="20">20 Mbps</option>
-												<option value="25">25 Mbps</option><option value="30">30 Mbps</option>
+												<option value="5">5 · Smallest updates</option><option value="10">10</option>
+												<option value="15">15</option><option value="20">20</option>
+												<option value="25">25</option><option value="30">30 · Finest detail</option>
 											</select>
 										</label>
-										<p class="net-small ml-hint">Up to 30 Mbps for color detail only. Updates are intermittent. The main H.265 stream keeps its own limit.</p>
+										<p class="net-small ml-hint">Higher quality can increase the size of color updates on still areas. The main H.265 stream keeps its own bitrate limit.</p>
 									</div>
 									<details class="ml-advanced">
 										<summary>Advanced timing</summary>

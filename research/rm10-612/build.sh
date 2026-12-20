@@ -7,6 +7,18 @@ id=470f9dccbdc42e7b8a824d0a5c5640a10e9457d2
 tarball=$(realpath "${1:?path to the Rockchip kernel archive}")
 echo "3b6da867142d24b7d0282763debc072992f5d3bccc8c3dd7c9e68186b0284990  $tarball" | sha256sum -c -
 test "$(uname -m)" = aarch64
+case "${RM10_LAB_ISP_WINDOW:-}" in
+    ""|0|1) ;;
+    *) echo "Expected RM10_LAB_ISP_WINDOW=0 or 1" >&2; exit 1 ;;
+esac
+case "${RM10_LAB_ISP_SOF_WAIT:-}" in
+    ""|0|1) ;;
+    *) echo "Expected RM10_LAB_ISP_SOF_WAIT=0 or 1" >&2; exit 1 ;;
+esac
+case "${RM10_LAB_MPP_RT:-}" in
+    ""|0|1) ;;
+    *) echo "Expected RM10_LAB_MPP_RT=0 or 1" >&2; exit 1 ;;
+esac
 mkdir linux overlay fit
 cp -R "$lab/../../patches" overlay/
 patch --batch --fuzz=0 -d overlay -p1 < "$lab/context.patch"
@@ -135,6 +147,11 @@ tar xzf "$tarball" -C linux --strip-components=1 "kernel-$id"
         echo "$gate  drivers/video/rockchip/dvbm/rm10-gate.inc" | sha256sum -c -
     fi
     if [[ ${RM10_LAB_MODES:-0} == 1 && ${RM10_LAB_ISP_ADMISSION:-0} == 1 ]]; then
+        : "${RM10_LAB_ISP_WINDOW:=1}" "${RM10_LAB_ISP_SOF_WAIT:=1}" "${RM10_LAB_MPP_RT:=1}"
+        if [[ $RM10_LAB_ISP_SOF_WAIT == 1 && $RM10_LAB_ISP_WINDOW != 1 ]]; then
+            echo "ISP SOF wait requires RM10_LAB_ISP_WINDOW=1" >&2
+            exit 1
+        fi
         echo "da9729d7c714ec4d16ca82b1ab4c406a16d0ab26f4351f4495db04f1bbfd8e21  drivers/video/rockchip/mpp/mpp_rkvenc2.c" | sha256sum -c -
         git apply --unidiff-zero --whitespace=error --no-index "$lab/isp-timeout.patch"
         echo "81de6e8e1eeb9c10ba5c34e96f83f2443c380ecc3144544ed274b537490a19c4  drivers/video/rockchip/dvbm/rm10-gate.inc" | sha256sum -c -
@@ -144,7 +161,25 @@ tar xzf "$tarball" -C linux --strip-components=1 "kernel-$id"
         echo "bbb0996b5e13c57b0c0fe64a7d9410916dd4f9ea918d5a2aa77360a725a71ffa  include/soc/rockchip/rm10-gate.h" | sha256sum -c -
         echo "0730c0a5eaa7fc0c83408ee7711643730126c8883352fe116120910dc00fc539  drivers/video/rockchip/mpp/mpp_rkvenc2.c" | sha256sum -c -
         echo "df7cbb3caba5a09143f4f1fceaf227b039710de0e8051e365057b86e1c2a4461  drivers/video/rockchip/dvbm/rm10-gate.inc" | sha256sum -c -
-        bash "$lab/test-isp-gate.sh" "$PWD"
+        bash "$lab/test-isp-gate.sh" "$PWD" --rc2101
+        if [[ $RM10_LAB_ISP_WINDOW == 1 ]]; then
+            git apply --unidiff-zero --whitespace=error --no-index "$lab/isp-window.patch"
+            echo "f137110d421a5ea5310dcdc5e8405fbb4c10f522ed270e2965ec7e9ee97071ff  drivers/video/rockchip/dvbm/rm10-gate.inc" | sha256sum -c -
+            if [[ $RM10_LAB_ISP_SOF_WAIT == 1 ]]; then
+                git apply --unidiff-zero --whitespace=error --no-index "$lab/isp-sof-wait.patch"
+                echo "865b32fc02567d4e4bcb866637e3d0a6cdeeeaa48dc70604368cbc9a1784a484  drivers/video/rockchip/dvbm/rm10-gate.inc" | sha256sum -c -
+            fi
+            bash "$lab/test-isp-gate.sh" "$PWD"
+        fi
+        if [[ $RM10_LAB_MPP_RT == 1 ]]; then
+            mpp_srv=drivers/video/rockchip/mpp/mpp_service.c
+            echo "f568a6a1c42f46002d5269986678bd072fca500f5843ac9c78f95fd1dc653d31  $mpp_srv" | sha256sum -c -
+            git apply --unidiff-zero --whitespace=error --no-index "$lab/mpp-rt-worker.patch"
+            echo "bcbb6d6e2f52c192964fcbfabfdac858570137ebe61867485e1fb42be27d5503  $mpp_srv" | sha256sum -c -
+        fi
+    else
+        test "${RM10_LAB_ISP_WINDOW:-0}" = 0 && test "${RM10_LAB_ISP_SOF_WAIT:-0}" = 0 ||
+            { echo "ISP window/SOF wait require modes and admission" >&2; exit 1; }
     fi
     export ARCH=arm64 LOCALVERSION=-rm10-slice1
     make rv1126bp_gl_rm10_defconfig
@@ -152,9 +187,19 @@ tar xzf "$tarball" -C linux --strip-components=1 "kernel-$id"
     if [[ ${RM10_LAB_DVBM:-0} == 1 ]]; then
         echo CONFIG_ROCKCHIP_DVBM=y >> ../extra.config
     fi
+    if [[ ${RM10_LAB_FTRACE:-0} == 1 ]]; then
+        printf 'CONFIG_FTRACE=y\nCONFIG_SCHED_DEBUG=y\n' >> ../extra.config
+    fi
     scripts/kconfig/merge_config.sh -m .config ../overlay/patches/kernel/rm10.config ../extra.config
     make olddefconfig
     ! grep -qx CONFIG_FRAMEBUFFER_CONSOLE=y .config
+    grep -qx CONFIG_PREEMPT=y .config
+    ! grep -qx CONFIG_PREEMPT_NONE=y .config
+    grep -qx CONFIG_HZ_1000=y .config
+    grep -qx CONFIG_HZ=1000 .config
+    grep -qx CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y .config
+    grep -qx CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y .config
+    ! grep -qx CONFIG_RT_GROUP_SCHED=y .config
     grep -qx CONFIG_NET_SCH_FQ=y .config
     grep -qx CONFIG_NET_SCH_ETF=y .config
     if [[ ${RM10_LAB_DVBM:-0} == 1 ]]; then

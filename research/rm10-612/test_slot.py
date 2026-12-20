@@ -136,6 +136,23 @@ class SlotPackagingTests(unittest.TestCase):
         img_spec.loader.exec_module(mod)
         return mod
 
+    def test_static_adaptive_worker(self):
+        mod = self._load_slot_image()
+        cpu = b"NV16 CPU accepted= NV16 CPU worker unavailable"
+        mod.check_cpu422(cpu + b" libx265.so\0")
+        for old in (b"NV16 applied=", cpu + b" libx265.so.199", cpu + b" libnuma.so.1"):
+            with self.assertRaises(ValueError):
+                mod.check_cpu422(old)
+
+    def test_module_abi_requires_preempt_even_for_same_release(self):
+        mod = self._load_slot_image()
+        current = b"vermagic=" + mod.REL.encode() + b" SMP preempt mod_unload aarch64\0"
+        mod.check_module_abi(current)
+        for wrong in (current.replace(b"preempt ", b""), current.replace(b"preempt", b"preempt_rt"),
+                      current.replace(b"aarch64", b"x86_64"), current[:-1]):
+            with self.assertRaises(ValueError):
+                mod.check_module_abi(wrong)
+
     def test_plan_control_assets_and_moonlight_unit(self):
         here = Path(__file__).resolve().parent
         mod = self._load_slot_image()

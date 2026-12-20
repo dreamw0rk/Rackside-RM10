@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0
 #pragma once
 #include "extension.h"
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
 #ifdef RM10_MAIN_GEOMETRY
 enum { GRID_WIDTH=W, GRID_HEIGHT=H };
 #else
@@ -23,22 +26,66 @@ static inline void grid_observe(struct grid *g,uint8_t *prior,const uint8_t *uv,
         memcpy(prior,uv,GRID_WIDTH*GRID_HEIGHT);
         memset(g->valid,0,GRID_BYTES);
         for(int i=0;i<GRID_COUNT;i++) g->changed[i]=sof;
-    } else if(memcmp(prior,uv,GRID_WIDTH*GRID_HEIGHT)) {
+    } else {
         for(int row=0;row<GRID_ROWS;row++) {
-            int start=row*GRID_Y*GRID_WIDTH;
+            size_t start=(size_t)row*GRID_Y*GRID_WIDTH;
             int rows=grid_span(GRID_HEIGHT-row*GRID_Y,GRID_Y);
-            if(!memcmp(prior+start,uv+start,rows*GRID_WIDTH)) continue;
+            size_t band=(size_t)rows*GRID_WIDTH;
+            if(!memcmp(prior+start,uv+start,band)) continue;
+            uint8_t dirty[GRID_COLS]={0};
+            for(int y=0;y<rows;y++) {
+                size_t line=start+(size_t)y*GRID_WIDTH;
+                uint8_t *p=prior+line;
+                const uint8_t *u=uv+line;
+#ifdef __ARM_NEON
+                _Static_assert(GRID_X==64,"NEON tile width");
+                for(int col=0;col<GRID_WIDTH/64;col++) {
+                    int x=col*64;
+                    uint8x16_t p0=vld1q_u8(p+x),u0=vld1q_u8(u+x);
+                    uint8x16_t p1=vld1q_u8(p+x+16),u1=vld1q_u8(u+x+16);
+                    uint8x16_t p2=vld1q_u8(p+x+32),u2=vld1q_u8(u+x+32);
+                    uint8x16_t p3=vld1q_u8(p+x+48),u3=vld1q_u8(u+x+48);
+                    uint8x16_t diff=vorrq_u8(vorrq_u8(veorq_u8(p0,u0),veorq_u8(p1,u1)),
+                                             vorrq_u8(veorq_u8(p2,u2),veorq_u8(p3,u3)));
+#ifdef __aarch64__
+                    int changed=vmaxvq_u32(vreinterpretq_u32_u8(diff))!=0;
+#else
+                    int changed=vget_lane_u64(vreinterpret_u64_u8(vorr_u8(vget_low_u8(diff),vget_high_u8(diff))),0)!=0;
+#endif
+                    if(changed) {
+                        vst1q_u8(p+x,u0);
+                        vst1q_u8(p+x+16,u1);
+                        vst1q_u8(p+x+32,u2);
+                        vst1q_u8(p+x+48,u3);
+                        dirty[col]=1;
+                    }
+                }
+                if(GRID_WIDTH%64) {
+                    int x=(GRID_WIDTH/64)*64;
+                    size_t rem=(size_t)(GRID_WIDTH-x);
+                    if(memcmp(p+x,u+x,rem)) {
+                        memcpy(p+x,u+x,rem);
+                        dirty[GRID_COLS-1]=1;
+                    }
+                }
+#else
+                for(int col=0;col<GRID_COLS;col++) {
+                    int x=col*GRID_X;
+                    size_t span=(size_t)grid_span(GRID_WIDTH-x,GRID_X);
+                    if(memcmp(p+x,u+x,span)) {
+                        memcpy(p+x,u+x,span);
+                        dirty[col]=1;
+                    }
+                }
+#endif
+            }
             for(int col=0;col<GRID_COLS;col++) {
-                int i=row*GRID_COLS+col;
-                for(int y=0;y<rows;y++) {
-                    int off=start+y*GRID_WIDTH+col*GRID_X;
-                    if(!memcmp(prior+off,uv+off,grid_span(GRID_WIDTH-col*GRID_X,GRID_X))) continue;
+                if(dirty[col]) {
+                    int i=row*GRID_COLS+col;
                     grid_set(g->valid,i,0);
                     g->changed[i]=sof;
-                    break;
                 }
             }
-            memcpy(prior+start,uv+start,rows*GRID_WIDTH);
         }
     }
     g->stable=g->usable=0;

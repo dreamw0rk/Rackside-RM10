@@ -10,7 +10,15 @@
 #include "blocks.h"
 _Static_assert(GRID_COUNT<=2430 && AH*3==H,"block profile");
 #endif
+#ifdef VE_CPU422
+#if !defined(VE_BLOCK422) || !defined(VE_REUSE422) || !defined(VE_ISP_SCHEDULE)
+#error CPU422 requires the scheduled adaptive block profile with reuse
+#endif
+#include "cpu422.h"
+#endif
+#include <sched.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <stddef.h>
@@ -56,7 +64,21 @@ static int same_scene(const uint8_t *a, const uint8_t *b) {
     return memcmp(a+P,b,P)==0;
 }
 #endif
+static void side_demote(void) {
+    struct sched_param sp = {0};
+    (void)sched_setscheduler(0, SCHED_OTHER, &sp);
+    (void)setpriority(PRIO_PROCESS, 0, 10);
+    long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+    if (cpus >= 4) {
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        CPU_SET(0, &set);
+        (void)sched_setaffinity(0, sizeof(set), &set);
+    }
+}
+
 static void side_worker(int sock,struct tuning t) {
+    side_demote();
     char go;
     if(recv(sock,&go,1,0)!=1 || go!='G') return;
 #ifdef VE_ISP_SCHEDULE
@@ -74,7 +96,13 @@ static void side_worker(int sock,struct tuning t) {
     int started=0;
 #endif
     struct decision *note=NULL;
-    uint8_t *prior=NULL,*out=NULL;
+    uint8_t *prior=malloc(P);
+    note=calloc(1,sizeof(*note));
+#ifdef VE_CPU422
+    struct cpu422 *cpu=cpu_start(t.detail);
+    if(!cpu || !prior || !note) goto done;
+#else
+    uint8_t *out=NULL;
     Encoder *enc=ve_create_parts(W,AH,265,(int)t.detail*1000,1,0);
     if(enc) {
         MppBufferGroup cg=NULL;
@@ -101,10 +129,9 @@ static void side_worker(int sock,struct tuning t) {
         if(enc->api->control(enc->ctx,MPP_ENC_SET_CFG,enc->cfg)) goto done;
     }
     uint8_t *mapped=enc?mpp_buffer_get_ptr(enc->buffer):NULL;
-    note=calloc(1,sizeof(*note));
-    prior=malloc(P);
     out=malloc(P);
     if(!enc || !mapped || !note || !prior || !out) goto done;
+#endif
     uint32_t generation=0,valid=0;
 #ifdef VE_BLOCK422
     struct grid g={0};
@@ -112,9 +139,8 @@ static void side_worker(int sock,struct tuning t) {
     int64_t since=0,attempt=0;
 #endif
 #ifdef VE_REUSE422
-    int cached_bytes=0,cached_full=0;
+    int cached_bytes=0;
     unsigned reused=0,encoded=0;
-    (void)cached_full;
 #endif
     int produced=0;
     for(;;) {
@@ -140,14 +166,30 @@ static void side_worker(int sock,struct tuning t) {
         note->text=client.map;
 #endif
 #ifdef VE_BLOCK422
+#ifdef VE_CPU422
+        if(g.last && (sof<=g.last || sof-g.last>100000000LL)) cpu->obsolete=1;
+#endif
         grid_observe(&g,prior,pic+P,sof,(int64_t)t.settle*1000000);
         if(side_queue(&cam,b.index)) break;
         note->sof=sof;
+#ifdef VE_CPU422
+        if(atomic_load(&cpu->state)==CPU_FAILED) break;
+        if(atomic_load(&cpu->state)==CPU_READY) {
+            if(job_trace) fprintf(stderr,"NV16 CPU %" PRId64 " %" PRId64 " %" PRId64 " %d\n",
+                                  cpu->sof,cpu->submitted,cpu->finished,cpu->bytes);
+            int n=cpu_accept(cpu,&g,note->data);
+            if(n) {
+                if(++generation>=0x40000000u) break;
+                valid=generation;
+                cached_bytes=produced=n;
+            }
+        }
+#endif
         note->generation=g.usable?valid:0;
         note->partial=g.usable<GRID_COUNT;
         memcpy(note->mask,g.valid,GRID_BYTES);
 #ifdef VE_REUSE422
-        if(g.usable<GRID_COUNT || g.stable<GRID_COUNT) cached_full=0;
+        if(!g.usable) cached_bytes=0;
 #endif
         if(!g.usable) produced=0;
         note->bytes=produced;
@@ -173,9 +215,12 @@ static void side_worker(int sock,struct tuning t) {
         if(sent>0) produced=0;
 #ifdef VE_BLOCK422
         if(produced || !grid_due(&g,(int64_t)t.repeat*1000000)) continue;
+#ifdef VE_CPU422
+        if(atomic_load(&cpu->state)!=CPU_IDLE) continue;
+#endif
         g.attempt=sof;
 #ifdef VE_REUSE422
-        if(g.usable==GRID_COUNT && g.stable==GRID_COUNT && valid && cached_bytes && cached_full
+        if(g.usable>0 && g.usable==g.stable && valid && cached_bytes
 #ifdef VE_ISP_SCHEDULE
            && cache_active
 #endif
@@ -212,6 +257,9 @@ static void side_worker(int sock,struct tuning t) {
         encoded++;
 #endif
 #endif
+#ifdef VE_CPU422
+        if(!cpu_submit(cpu,&g,prior)) break;
+#else
 #ifdef VE_ISP_SCHEDULE
         int64_t packing=ns();
 #endif
@@ -238,10 +286,10 @@ static void side_worker(int sock,struct tuning t) {
         memcpy(g.valid,g.steady,GRID_BYTES);
 #ifdef VE_REUSE422
         cached_bytes=n;
-        cached_full=(g.stable==GRID_COUNT);
 #endif
 #elif defined(VE_REUSE422)
         cached_bytes=n;
+#endif
 #endif
     }
 #if defined(VE_REUSE422)
@@ -253,8 +301,16 @@ done:
     text_stop(&client);
 #endif
     side_close(&cam);
+#ifdef VE_CPU422
+    if(cpu) fprintf(stderr,"NV16 CPU accepted=%u stale=%u oversize=%u failed=%d\n",
+                    cpu->accepted,cpu->stale,cpu->oversize,atomic_load(&cpu->state)==CPU_FAILED);
+    else fprintf(stderr,"NV16 CPU worker unavailable\n");
+    cpu_stop(cpu);
+#else
     ve_free(enc);
-    free(note); free(out); free(prior);
+    free(out);
+#endif
+    free(note); free(prior);
 }
 
 struct enhancement {
@@ -293,6 +349,7 @@ static struct enhancement *side_start(struct tuning t) {
            dup2(pair[1],3)<0 || syscall(SYS_close_range,4u,~0u,0u)) _exit(1);
         // MPP initializes DMA heap descriptors before main(). Re-exec to
         // reacquire them and isolate the auxiliary context from DVBM.
+        side_demote();
         if(fcntl(3,F_SETFD,0)<0 || dup2(STDIN_FILENO,STDOUT_FILENO)<0) _exit(1);
         execl("/proc/self/exe","picture","adaptive-side",(char *)NULL);
         _exit(1);

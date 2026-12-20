@@ -1,4 +1,9 @@
-# RM10 6.12 HEVC RC2.10.1 LAN
+# RM10 6.12 HEVC RC2.10.3 LAN
+
+RC2.10.3 keeps the RC2.10.2 kernel and routes Adaptive 4:2:2 to a
+[CPU worker](dual422/ADAPTIVE.md). Only the main stream uses VEPU511.
+The candidate passed offline slot tests. Its workers have also run from
+RAM on the RC2.10.2 board. The new slot itself has yet to boot on hardware.
 
 This is an unsigned local Rackside OS 0.27.0 derivative. Keep the working
 6.1.172 slot, the original boot and recovery images, and an independently
@@ -66,7 +71,11 @@ The helper checks the client's UID and service cgroup before handling input.
 Use the ARM64 Linux environment and pinned kernel from [README](README.md).
 Use new, empty staging directories. Build the native Hybrid and Moonlight
 artifacts in the source tree first. Use `build-isp-modes.sh` for the
-four [ISP](ISP.md) worker sets. Build `rm10-screen` with the [Buildroot
+four [ISP](ISP.md) worker sets. Set `x265_archive` to the absolute path
+of the pinned [x265 3.5 source archive](https://deb.debian.org/debian/pool/main/x/x265/x265_3.5.orig.tar.gz).
+The helper verifies the digest and builds a private static library with
+GCC, G++, CMake, Make and patch on ARM64 Linux. Keep Zig for the other
+two programs in each set. Build `rm10-screen` with the [Buildroot
 recipe](../../os/package/rm10-screen/rm10-screen.mk) and pinned LVGL 9.6.0.
 When building in ARM64 Debian with libjpeg62 headers and libraries, pass
 `JPEG_LIBS=-l:libjpeg.a` to make. The signed base ships libjpeg.so.8.
@@ -78,6 +87,27 @@ The host that assembles the image needs squashfs-tools 4.7.5 and an
 OpenSSL build with ML-DSA verification. The base signature covers the
 upstream manifest only. The generated checksum detects local file changes.
 
+Rebuild all four `picture` binaries with the supervisor. The packer
+checks their refusal and scheduling diagnostics to catch stale workers.
+The release string is unchanged, but enabling `CONFIG_PREEMPT` changes
+the module ABI. Rebuild all four Wi-Fi modules and the RGB module.
+The packer requires `SMP preempt mod_unload aarch64` on all five.
+
+Multi-mode builds with admission enable `RM10_LAB_ISP_WINDOW`,
+`RM10_LAB_ISP_SOF_WAIT` and `RM10_LAB_MPP_RT` by default. For a comparison
+with polling, set `RM10_LAB_ISP_SOF_WAIT=0`. To disable the early retry
+too, set both ISP flags to zero. The MPP scheduling flag is independent.
+These switches leave the PREEMPT kernel configuration in place.
+See [the gate replay](VEPU511-SCHEDULING.md).
+
+Check the actual scheduler policies during a stream. MPP workers should
+run at FIFO 50 and the main `picture` and encoder threads at FIFO 45 on
+CPU 1. The auxiliary encoder uses normal scheduling with nice +10 on
+CPU 0. Moonlight uses nice −10 on CPUs 2 and 3. The startup controller
+requests CPU 1 for capture and encoder IRQs, CPU 2 for Ethernet and
+`schedutil` for CPU frequency scaling. Verify the masks in
+`/proc/irq` and the governor in sysfs since these requests are best effort.
+
 ```sh
 lab="$repo/research/rm10-612"
 export RM10_LAB_MAC=1 RM10_LAB_SLICE_IRQ=1 RM10_LAB_CSI_LINE=1
@@ -87,12 +117,14 @@ bash "$lab/build.sh" kernel.tgz
 mkdir stage slot-fit
 bash "$lab/slot-modules.sh" linux "$aic_archive" stage
 bash "$lab/slot-fit.sh" linux slot-fit
+export RM10_X265="$PWD/rm10-x265"
+sh "$lab/dual422/build-x265.sh" "$x265_archive" "$RM10_X265"
 sh "$lab/build-isp-modes.sh" "$probes"
 cp "$lab/rgb888/Makefile" "$lab/rgb888/rm10_rgb.c" "$rgb/"
 kernel="$PWD/linux"
 (cd "$rgb" && bash "$lab/rgb888/build.sh" "$kernel" && \
   strip --strip-debug rm10_rgb.ko && bash "$lab/dual444/build.sh")
-image=rm10-6.12-hevc-rc2.10.1-lan.squashfs
+image=rm10-6.12-hevc-rc2.10.3-lan.squashfs
 python3 -B "$lab/slot-image.py" "$base" "$manifest" "$signature" \
   slot-fit stage/system "$probes" "$image" --screen "$screen" --rgb-dir "$rgb"
 sha256sum -c "$image.sha256"
@@ -165,8 +197,11 @@ the splitter build for kernel 6.12 and the loop-out privacy policy.
 
 The root controller saves a validated profile in
 **/userdata/system/rm10-hevc/video** (0600) on Apply. Its one ASCII line holds
-adaptive enabled, main cap, text boost, auxiliary bitrate, idle time, repeat
-time, maximum wait and preferred resolution. The last three numbers use
+adaptive enabled, main cap, text boost, auxiliary quality, idle time, repeat
+time, maximum wait and preferred resolution. The fourth field retains its
+5–30 range. In RC2.10.3 it selects color quality, with 30 giving the
+finest detail. Older images interpret it as an auxiliary Mbps target.
+The three timing fields use
 milliseconds, milliseconds and microseconds. The main cap of zero follows
 the client up to 60 Mbps. A resolution change only commits after the HDMI
 signal matches. The HDMI unit reads the preference on startup even when
@@ -293,11 +328,21 @@ web video request waits for release. The normal path uses a shared lock.
 KVMD stays running for HID. In automatic privacy mode the HDMI daemon also
 recognizes the live socket associated with the current Moonlight lease.
 
-Only 2304×1440 progressive 59.94/60 is eligible. Unsupported timing, busy
-devices and rejected counters disarm early capture. Re-select DVBM after
-clearing the cause. A backend failure requests a standard video stream on
-the HID connection. The client may need to reconnect on a timeout. This
-fallback cannot recover a kernel hang. Review `journalctl -b -u rm10-isp`
+The live path accepts 1920×1080, 1920×1200, 2304×1440 and 2560×1440 at
+59.94/60 Hz with the matching kernel and workers. Ultrawide stays on
+completed frames. Unsupported timing, busy devices and rejected counters
+disarm early capture. A backend failure requests a standard video stream on
+the HID connection. The client may need to reconnect on a timeout.
+
+The post-RC2.10.1 supervisor defers one full proof pair on a busy startup.
+During streaming it allows one recovery per supervisor lifetime for a
+late-frame exit (75), a confirmed pre-start refusal (76), or capture
+ownership lost before route selection. It waits for 15 seconds without
+a lease, checks the capture lock, then repeats both controls. A new lease
+resets the idle interval. A failed proof, unknown encoder error or repeated
+failure leaves completed frames active. After clearing the cause, use
+**Recheck DVBM** while disconnected. This cannot recover a kernel hang.
+Review `journalctl -b -u rm10-isp` and `journalctl -b -k` together
 and verify mode, HDMI and release after disconnect. Confirm an IDR on
 reconnection, HEVC target rate, server identity, USB HID, web access and
 a normal-mode round trip before leaving the board unattended.

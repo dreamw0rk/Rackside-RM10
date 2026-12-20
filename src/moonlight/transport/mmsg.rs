@@ -56,11 +56,12 @@ pub(crate) fn compute_plan(
         return fallback;
     }
     if mode == PaceMode::Auto {
+        // A large frame alone is not congestion. At 60 Mbps the old
+        // 32 KiB trigger delayed a 110-shard refresh by 13 ms.
         let should_pace = packet_size <= 1024
-            || (target_kbps > 0 && target_kbps < 55_000)
+            || target_kbps < 55_000
             || rtt_ms >= 10
-            || gaps > 0
-            || bytes >= 32_768;
+            || gaps > 0;
         if !should_pace {
             return fallback;
         }
@@ -95,6 +96,21 @@ pub(crate) fn compute_plan(
     }
 }
 
+#[derive(Clone, Copy)]
+struct Schedule {
+    first: u64,
+    horizon: u64,
+    interval: u64,
+}
+
+impl Schedule {
+    fn slot(self, index: usize) -> u64 {
+        self.first
+            .saturating_add(self.interval.saturating_mul(index as u64))
+            .min(self.horizon)
+    }
+}
+
 pub(crate) struct Pacer {
     pub(crate) mode: PaceMode,
     next_tx_ns: AtomicU64,
@@ -113,34 +129,30 @@ impl Pacer {
         }
     }
 
-    pub(crate) fn next_slot(
-        &self,
-        now_ns: u64,
-        interval_ns: u64,
-        lead_ns: u64,
-        max_horizon_ns: u64,
-    ) -> u64 {
-        let floor = now_ns.saturating_add(lead_ns);
-        let horizon = now_ns.saturating_add(max_horizon_ns);
-        loop {
-            let prev = self.next_tx_ns.load(Ordering::Acquire);
-            let mut slot = prev.max(floor);
-            let clamped = slot > horizon;
-            if clamped {
-                slot = horizon;
-            }
-            let next = slot.saturating_add(interval_ns);
-            if self
-                .next_tx_ns
-                .compare_exchange_weak(prev, next, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-            {
-                if clamped {
-                    self.horizon_clamps.fetch_add(1, Ordering::Relaxed);
-                }
-                return slot;
-            }
+    // The socket has one UDP worker. Compute timestamps speculatively,
+    // then advance only for messages accepted by sendmmsg. EAGAIN and
+    // partial sends must not leave a hole in the schedule.
+    fn schedule(&self, now_ns: u64, interval_ns: u64) -> Schedule {
+        Schedule {
+            first: self.next_tx_ns.load(Ordering::Acquire).max(now_ns.saturating_add(150_000)),
+            horizon: now_ns.saturating_add(20_000_000),
+            interval: interval_ns,
         }
+    }
+
+    fn accepted(&self, schedule: Schedule, count: usize) {
+        if count == 0 {
+            return;
+        }
+        let last = schedule.slot(count - 1);
+        if last == schedule.horizon {
+            self.horizon_clamps.fetch_add(1, Ordering::Relaxed);
+        }
+        self.next_tx_ns.store(last.saturating_add(schedule.interval), Ordering::Release);
+    }
+
+    fn pending(&self, now_ns: u64) -> bool {
+        self.next_tx_ns.load(Ordering::Acquire) > now_ns
     }
 
     #[cfg(target_os = "linux")]
@@ -353,7 +365,7 @@ fn attempt_txtime(
     let chunk = plan.group * stride;
     let count = buf.len().div_ceil(chunk).min(MAX);
     let mut addr = make_sockaddr(peer);
-    let now = now_mono_ns();
+    let schedule = pacer.schedule(now_mono_ns(), plan.interval_ns);
     // SAFETY: zero is valid for all fields of Linux mmsghdr/iovec/cmsghdr.
     // Each message gets its own control buffer with aligned space for UDP_SEGMENT + SCM_TXTIME.
     unsafe {
@@ -364,7 +376,7 @@ fn attempt_txtime(
         let tx_space = libc::CMSG_SPACE(8) as usize;
         assert!(seg_space + tx_space <= std::mem::size_of_val(&ctrls[0]));
         for (i, part) in buf.chunks(chunk).take(count).enumerate() {
-            let slot = pacer.next_slot(now, plan.interval_ns, 150_000, 20_000_000);
+            let slot = schedule.slot(i);
             let ctrl_ptr = ctrls[i].as_mut_ptr().cast::<u8>();
             let mut offset = 0usize;
             if part.len() > stride {
@@ -406,6 +418,7 @@ fn attempt_txtime(
         if n == 0 {
             return Err(io::ErrorKind::WriteZero.into());
         }
+        pacer.accepted(schedule, n as usize);
         Ok((n as usize * chunk).min(buf.len()))
     }
 }
@@ -433,7 +446,9 @@ pub(super) async fn send(
         pacer.mode,
     );
     let mut fallback = 0;
-    if !plan.active {
+    // An unpaced tail must not pass a prefix already queued in fq.
+    // Keep the next departure time, but add no extra spacing for the tail.
+    if !plan.active && !(pacer.use_txtime() && pacer.pending(now_mono_ns())) {
         while !buf.is_empty() {
             let result = socket
                 .async_io(tokio::io::Interest::WRITABLE, || {
@@ -494,9 +509,18 @@ pub(super) async fn send(
         }
     }
 
-    // Software sub-frame pacing: emit one small GSO chunk per slot.
+    // Wait before the next chunk, including on a switch from TXTIME
+    // with a partially accepted batch. A short send never pays twice.
     let mut chunk_group = plan.group;
     while !buf.is_empty() {
+        let slot = pacer.next_tx_ns.load(Ordering::Acquire);
+        let now = now_mono_ns();
+        let wait_ns = slot.saturating_sub(now);
+        if wait_ns >= 1_000_000 {
+            tokio::time::sleep(std::time::Duration::from_nanos(wait_ns)).await;
+        } else if wait_ns >= 100_000 {
+            sleep_until_ns(slot);
+        }
         let len = (chunk_group * stride).min(buf.len());
         let part = &buf[..len];
         let result = socket
@@ -507,16 +531,8 @@ pub(super) async fn send(
         match result {
             Ok(sent) => {
                 buf = &buf[sent..];
-                if !buf.is_empty() && plan.interval_ns > 0 {
-                    let now = now_mono_ns();
-                    let slot = pacer.next_slot(now, plan.interval_ns, 0, 20_000_000);
-                    let wait_ns = slot.saturating_sub(now);
-                    if wait_ns >= 1_000_000 {
-                        tokio::time::sleep(std::time::Duration::from_nanos(wait_ns)).await;
-                    } else if wait_ns >= 100_000 {
-                        sleep_until_ns(slot);
-                    }
-                }
+                let spacing = plan.interval_ns * chunk_group as u64 / plan.group as u64;
+                pacer.next_tx_ns.store(now.max(slot).saturating_add(spacing), Ordering::Release);
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) if chunk_group > 1 => {
@@ -592,13 +608,13 @@ mod tests {
     }
 
     #[test]
-    fn auto_activates_for_vpn_loss_rtt_low_rate_and_large_keyframes() {
+    fn auto_activates_for_vpn_loss_rtt_and_low_rate() {
         for (bytes, kbps, pkt, rtt, gaps) in [
             (12_000, 60_000, 1024, 2, 0),
             (12_000, 40_000, 1200, 2, 0),
             (12_000, 60_000, 1200, 10, 0),
             (12_000, 60_000, 1200, 2, 1),
-            (48_000, 60_000, 1200, 2, 0),
+            (48_000, 0, 1200, 2, 0),
         ] {
             let plan = compute_plan(
                 bytes,
@@ -671,21 +687,48 @@ mod tests {
     }
 
     #[test]
-    fn pacer_next_slot_is_monotonic_and_clamps_horizon() {
-        let p = Pacer::new(PaceMode::Soft, false);
-        let t0 = 1_000_000_000;
-        let s1 = p.next_slot(t0, 1_000_000, 150_000, 20_000_000);
-        let s2 = p.next_slot(t0, 1_000_000, 150_000, 20_000_000);
-        assert_eq!(s1, t0 + 150_000);
-        assert_eq!(s2, s1 + 1_000_000);
-        assert_eq!(p.clamps(), 0);
-
-        let mut last = s2;
-        for _ in 0..30 {
-            let next = p.next_slot(t0, 1_000_000, 150_000, 20_000_000);
-            assert!(next >= last && next <= t0 + 20_000_000);
-            last = next;
+    fn clean_lan_skips_pacing_for_large_frames_and_both_slices() {
+        for n in [4, 10, 26, 27, 64, 110, 224] {
+            for prefix in [false, true] {
+                let plan = compute_plan(
+                    n * 1248, 1248, 52, 60_000, 16_666_667, prefix, 1200, 4, 0, PaceMode::Auto,
+                );
+                assert!(!plan.active);
+                assert_eq!(plan.group, 52);
+            }
         }
-        assert!(p.clamps() > 0);
+    }
+
+    #[test]
+    fn retry_reserves_only_accepted_slots_and_short_tail_stays_in_order() {
+        let p = Pacer::new(PaceMode::Auto, true);
+        let now = 1_000_000_000;
+        let plan = p.schedule(now, 1_000_000);
+        assert_eq!(plan.slot(0), now + 150_000);
+        p.accepted(plan, 0);
+        assert!(!p.pending(now));
+        p.accepted(plan, 3);
+        assert!(p.pending(now + 1_000_000));
+        assert_eq!(p.schedule(now, 1_000_000).slot(0), plan.slot(3));
+        let tail = p.schedule(now + 1_000_000, 0);
+        assert!(tail.slot(0) > plan.slot(2));
+        assert_eq!(tail.slot(1), tail.slot(0));
+        p.accepted(tail, 2);
+        assert!(!p.pending(tail.slot(0)));
+        assert_eq!(p.clamps(), 0);
+    }
+
+    #[test]
+    fn departure_times_are_monotonic_and_bounded() {
+        let p = Pacer::new(PaceMode::TxTime, true);
+        let now = 1_000_000_000;
+        let window = p.schedule(now, 1_000_000);
+        for i in 1..32 {
+            assert!(window.slot(i) >= window.slot(i - 1));
+            assert!(window.slot(i) <= now + 20_000_000);
+        }
+        p.accepted(window, 32);
+        assert_eq!(p.clamps(), 1);
+        assert_eq!(p.schedule(now, 0).slot(0), window.slot(31));
     }
 }

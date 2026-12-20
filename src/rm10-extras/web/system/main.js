@@ -560,7 +560,7 @@ function moonlightPanel() {
 		$("ml-main-rate").textContent = (ready || rgb) && s.video.cap ?
 			"Limit " + s.video.cap + " Mbps" : "Client · up to 60 Mbps";
 		$("ml-color-rate").textContent = rgb ? "On demand · part of total" : !configured ? "Off" : !ready ? "Unavailable" :
-			s.video.aux + " Mbps target · on demand";
+			"Quality " + s.video.aux + " · on demand";
 		const warning = rgb ? "Temporary RGB888 session. The saved DVBM profile returns after disconnect." :
 			res === "3440x1440" ? reasons.fullframe :
 			!dvbm ? "Adaptive color needs a supported DVBM profile. Full frame uses 4:2:0." :

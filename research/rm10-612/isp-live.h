@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0
 // One ISP write, one imported DMA-BUF, one VEPU511 HEVC job per picture.
 #pragma once
+#include <sched.h>
 #include "isp-phase.h"
+#include "isp-refusal.h"
 #include "live-rate.h"
 #ifdef VE_ADAPTIVE
 #include "dual422/adaptive.h"
@@ -65,6 +67,20 @@ static void *report_live(void *unused) {
     }
     return NULL;
 }
+static void live_set_rt(void) {
+    struct sched_param sp = { .sched_priority = 45 };
+    if (sched_setscheduler(0, SCHED_FIFO, &sp))
+        fprintf(stderr, "DVBM RT priority unavailable (%d)\n", errno);
+    long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+    if (cpus >= 4) {
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        CPU_SET(1, &set);
+        if (sched_setaffinity(0, sizeof(set), &set))
+            fprintf(stderr, "DVBM CPU affinity unavailable (%d)\n", errno);
+    }
+}
+
 static void live_cleanup(struct live_rate *live,Encoder *enc,
 #ifdef VE_ADAPTIVE
                          struct enhancement *extra,
@@ -118,6 +134,7 @@ static int isp_live(const char *length,const char *dest,int refresh) {
     }
     struct enhancement *extra=session ? side_start(tune) : NULL;
 #endif
+    if(session) live_set_rt();
     Encoder *enc=ve_create_parts(W,H,265,kbps,60,(((H+31)/32)+1)/2);
     uint8_t *out=malloc(FULL);
     CHECK(enc && out);
@@ -180,7 +197,23 @@ static int isp_live(const char *length,const char *dest,int refresh) {
         int64_t end=ns();
         struct rm10_live x;
         struct rm10_meter r;
-        CHECK(n>6 && imported && !ioctl(gate,RM10_LIVE,&x));
+        if(n<=6 || !imported) {
+            struct rm10_ids ids={0};
+            // The HAL may return an empty packet on a withheld start.
+            // errno after ve_frame_parts is not an ioctl result.
+            if(session && prev && !ended && imported && n<0 && !parts.prefix.n &&
+               isp_refused_before_start(gate,selected,&ids)) {
+                fprintf(stderr,"DVBM start refused last=%u mode=%u isp=%08x ctrl=%08x\n",
+                        prev,selected,ids.isp,ids.ctrl);
+                // No bitstream to forward. Leave teardown to process exit as
+                // for other HAL failures. The supervisor owns route cleanup.
+                exit(76);
+            }
+            fprintf(stderr,"DVBM encode failed last=%u mode=%u bytes=%d imported=%d\n",
+                    prev,selected,n,imported);
+            exit(1);
+        }
+        CHECK(!ioctl(gate,RM10_LIVE,&x));
         for(int j=0; j<12 && !x.fe; j++) {
             usleep(50);
             CHECK(!ioctl(gate,RM10_LIVE,&x));

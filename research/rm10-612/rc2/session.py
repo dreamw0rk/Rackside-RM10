@@ -101,6 +101,10 @@ class TimingUnavailable(RuntimeError):
     """No qualified input yet. No route or MPP error is retryable here."""
 
 
+class CaptureBusy(BlockingIOError):
+    """A capture owner was observed before we changed the route."""
+
+
 def timing_ok(timeout=2):
     try:
         text = sp.check_output(["v4l2-ctl", "-d", "/dev/kvmd-video-subdev", "--query-dv-timings"],
@@ -138,9 +142,12 @@ def wait_signal(deadline):
 def preflight():
     check(os.uname().release == "6.12.69-rm10-slice1", "Wrong kernel")
     check(os.geteuid() == 0 and defaults(), "Busy controls")
-    check(sp.run(["fuser", "/dev/video0"], capture_output=True, timeout=2).returncode == 1,
-          "CIF busy")
-    check(not Path("/proc/mpp_service/rkvenc0/sessions-info").read_text().strip(), "MPP busy")
+    status = sp.run(["fuser", "/dev/video0"], capture_output=True, timeout=2).returncode
+    check(status in (0, 1), "CIF ownership check failed")
+    if not status:
+        raise CaptureBusy("CIF busy")
+    if Path("/proc/mpp_service/rkvenc0/sessions-info").read_text().strip():
+        raise CaptureBusy("MPP busy")
     check(int(Path("/sys/class/thermal/thermal_zone0/temp").read_text()) < 76500, "Hot device")
     check(PACK.read_text().strip() == "N", "Unexpected pixel packing")
     check(stat.S_ISCHR(Path("/dev/rm10-dvbm").lstat().st_mode), "No hardware gate")
@@ -152,7 +159,10 @@ def preflight():
 @contextmanager
 def exclusive(*, idle=False):
     with (DV / "picture").open("rb") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise CaptureBusy("Capture lock busy") from error
         if idle:
             idle_for_proof()
         node = preflight()
@@ -279,6 +289,8 @@ def serve(key):
                     time.sleep(0.15)
                 if worker.returncode == 75:
                     return "late"
+                if worker.returncode == 76:
+                    return "unarmed"
                 check(lease() != key or worker.returncode == 0, "ISP stopped before disconnect")
             finally:
                 if worker.poll() is None:
@@ -297,34 +309,51 @@ def wait_idle():
         else:
             idle += 1
             if idle >= 16:
-                return True
+                # Web capture uses a shared lock, independent of the lease.
+                # Do not spend the one deferred proof while it still owns CIF.
+                # exclusive(idle=True) checks both again before changing WIRE.
+                with (DV / "picture").open("rb") as lock:
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        pass
+                    else:
+                        return True
         time.sleep(1)
     return False
 
 
 def monitor():
-    # A source booting alongside the KVM may outlive the foreground
-    # timeout. The fallback remains usable until idle and stable. Only
-    # timing failures may trigger this one deferred proof.
+    # A restart can precede the release of the previous full-frame capture.
+    # A rejected proof or an arbitrary worker fault must stay disarmed.
     reason = RUN / "issue"
-    if (not READY.exists() and reason.exists() and reason.read_text().strip() == "timing"
-            and (CONFIG / "mode").read_text().strip() == "dvbm"):
-        wait_signal(time.monotonic() + 90)
-        idle_for_proof()
-        qualify()
+    if not READY.exists() and reason.exists() and (CONFIG / "mode").read_text().strip() == "dvbm":
+        initial = reason.read_text().strip()
+        if initial == "timing":
+            wait_signal(time.monotonic() + 90)
+            idle_for_proof()
+            qualify()
+        elif initial == "busy" and wait_idle():
+            qualify()
     recovered = False
     while READY.is_file():
         key = lease()
         if key:
             try:
                 result = serve(key)
+            except CaptureBusy as error:
+                # A viewer arrived after qualification but KVMD already
+                # owns the camera. Release the marker so demand.py can
+                # request the existing stream instead of polling forever.
+                print(error, flush=True)
+                result = "busy"
             except BlockingIOError:
                 time.sleep(0.2)
                 continue
-            if result == "late":
+            if result in ("late", "unarmed", "busy"):
                 READY.unlink(missing_ok=True)
-                issue("late")
-                print("Late DVBM frame, falling back until idle", flush=True)
+                issue("stream" if result == "unarmed" else result)
+                print(f"DVBM {result}, using completed frames", flush=True)
                 if recovered or not wait_idle():
                     return
                 recovered = True
@@ -361,7 +390,7 @@ def main(cmd):
             (qualify if cmd == "qualify" else monitor)()
         except Exception as error:
             READY.unlink(missing_ok=True)
-            issue("busy" if isinstance(error, BlockingIOError) or str(error) == "CIF busy"
+            issue("busy" if isinstance(error, CaptureBusy)
                   else "timing" if isinstance(error, TimingUnavailable)
                   else "proof" if cmd == "qualify" else "stream")
             print("Completed-frame fallback:", error, flush=True)

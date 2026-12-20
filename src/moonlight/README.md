@@ -66,9 +66,17 @@ FEC ratio, sequence counters and frame numbering. The ARM64 Linux
 `wire` example emits a synthetic packet corpus to stdout. Its SHA-256
 on the original packetizer and the optimized version is
 `35fe80c03da6f3602975fb85211836d3940ecb0487e9c295e5ac2ca77cc50b6b`.
-The `mmsg_check` example exercises UDP message ordering across batch
-boundaries on Linux loopback. Build examples with the same Cargo target
-and environment as the server.
+In automatic mode the sender uses direct GSO batches on a full-rate LAN
+(at least 55 Mbit/s, packet size above 1024, reported RTT below 10 ms
+and no reported gaps). Larger frames alone do not trigger pacing.
+Lower rates, VPN-sized packets and reports of congestion still enable
+pacing. A short tail waits behind any prefix already scheduled in fq.
+
+Run `cargo test --locked --example mmsg_check` to check the pacing
+decisions and retry accounting. The Linux `mmsg_check` executable also
+checks UDP ordering across batches on loopback. Run it in an isolated
+network namespace with fq on loopback to exercise SO_TXTIME. Build
+examples with the same Cargo target and environment as the server.
 
 ### Native HEVC slices on the test kernel
 

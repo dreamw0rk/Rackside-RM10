@@ -10,6 +10,8 @@ StartLimitIntervalSec=0
 User=kvmd
 Group=kvmd
 SupplementaryGroups=audio
+Nice=-10
+CPUAffinity=2 3
 EnvironmentFile=/userdata/system/rm10-hevc/address
 EnvironmentFile=-/userdata/system/rm10-hevc/lan
 Environment=RM10_SOURCE=hdmi RM10_VIDEO=direct RM10_UDP=segments HOME=/userdata/system/rm10-hevc/home

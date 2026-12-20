@@ -1,0 +1,54 @@
+--- a/drivers/video/rockchip/dvbm/rm10-gate.inc
++++ b/drivers/video/rockchip/dvbm/rm10-gate.inc
+@@ -96 +96 @@
+-		producer.seq = seq;
++		WRITE_ONCE(producer.seq, seq);
+@@ -358,2 +358,2 @@
+-	bool live, ready = false, continuous, attached, retried = false;
+-	u32 baseline;
++	bool live, ready = false, continuous, attached, missed;
++	u32 baseline, limit, height;
+@@ -361 +361 @@
+-	int ret;
++	int retries = 0, ret;
+@@ -371,0 +372,2 @@
++	limit = continuous ? 512 : 88;
++	height = online.height;
+@@ -387 +389 @@
+-	/* Share one bounded poll budget across both attempts. */
++	/* Share one bounded poll budget across all attempts. */
+@@ -423 +425 @@
+-	if (live && !retried && timeout_us > cap)
++	if (live && !retries && timeout_us > cap)
+@@ -426,0 +429,4 @@
++	/* Fresh FIFO only: once the new frame is past its launch window,
++	 * the next SOF cannot qualify against this baseline. Stop polling
++	 * early so we can disconnect before that SOF. The sequence read is
++	 * only a hint for rejection, never authorization to start DMA. */
+@@ -429,2 +435,7 @@
+-		(value & BIT(27)) &&
+-		(value & 0x3fff) >= 16 && (value & 0x3fff) <= (continuous ? 512 : 88), 60, timeout_us);
++		(value & BIT(27)) && (value & 0x3fff) >= 16 &&
++		((value & 0x3fff) <= limit ||
++		 (live && !attached && (value & 0x3fff) <= height &&
++		  READ_ONCE(producer.seq) != baseline)), 60, timeout_us);
++	missed = !ret && (value & 0x3fff) > limit;
++	if (missed)
++		ret = -ETIME;
+@@ -446 +457,2 @@
+-		pr_info_ratelimited("rm10: rearm seq=%u/%u id=%u slot=%u keep=%d retry=%d poll=%d\n",
++		pr_info_ratelimited("rm10: rearm seq=%u/%u id=%u slot=%u keep=%d retry=%d poll=%d "
++				     "first=%08x sample=%08x locked=%08x\n",
+@@ -448,2 +460,7 @@
+-				     index, attached, retried, ret);
+-		if (!retried && ktime_get_ns() < deadline) {
++				     index, attached, retries, ret, first, value, ids.isp);
++		/* A second early miss can leave time for one last fresh SOF.
++		 * Never extend the deadline or retry repeated identity failures. */
++		if ((!retries || (retries == 1 && missed && producer.cookie == online.buf &&
++		     rm10_isp_admit(false, baseline, producer.seq, 0,
++				    (u8)(value >> 16), (u8)(ids.isp >> 16), index))) &&
++		    ktime_get_ns() < deadline) {
+@@ -451 +468 @@
+-			retried = true;
++			retries++;

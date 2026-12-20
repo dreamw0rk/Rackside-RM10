@@ -1,13 +1,65 @@
 # Adaptive 4:2:2 over Moonlight
 
-For the opt-in per-tile SEI and DMA-BUF variant see [GRID.md](../npu-roi/GRID.md).
+## RC2.10.3 CPU color updates
+
+The four DVBM modes now reserve VEPU511 for the main picture. The NV16
+reader continues to track [tiles](../npu-roi/GRID.md) on CPU 0 with
+normal scheduling and nice +10. It returns each V4L2 buffer before
+submitting a private chroma copy to the CPU encoder. A busy encoder
+accepts no more work. With the default wait of zero, a missing update
+leaves the main picture running at 4:2:0 in the affected area.
+
+After the settling interval (150 ms by default), the reader snapshots
+the stable tile mask and UV plane. The x265 thread packs the residuals
+and produces an independent Main-profile IDR for the existing SEI.
+Only tiles continuously stable since that snapshot can be published.
+A changed tile stays invalid even if its content returns to the old value.
+A discontinuity or result older than 500 ms discards the update. The
+full-picture cache is reusable only when every tile is still valid.
+
+The saved `aux` value maps to QP 32 at 5 and QP 17 at 30. An IDR larger
+than 114688 bytes gets one retry at QP +12 if the time budget still
+allows it. An expired budget or a second overflow drops the
+update. The private x265 build limits the intra search to DC luma and
+derived chroma for this 32×32 all-intra profile. Do not use this build
+as the system x265 library. Keep the original source, patch and license
+with the image.
+
+Follow [SLOT.md](../SLOT.md) to build all modes. For a lab comparison,
+`RM10_CPU422=0` selects the original MPP worker. The RC2.10.3 slot
+packer requires the CPU worker and its license.
+
+### Offline round trip
+
+From this directory on Linux ARM64, use each of 2304×1440, 1920×1080,
+1920×1200 and 2560×1440. The fixture generates synthetic chroma only.
+
+```sh
+w=2304
+h=1440
+cc -O3 -Wall -Wextra -Werror -DRM10_WIDTH="$w" -DRM10_HEIGHT="$h" \
+  -I"$RM10_X265/include" test-cpu422.c "$RM10_X265/lib/libx265.a" \
+  -lstdc++ -lm -lpthread -ldl -o /tmp/test-cpu422
+/tmp/test-cpu422 sei > "$w"x"$h".sei
+```
+
+Copy the SEI to the Mac. From the same source directory, verify the
+decoded dimensions and residual planes with Prizma's VideoToolbox decoder.
+
+```sh
+clang -O2 -Wall -Wextra -Werror test-cpu422-mac.c -framework VideoToolbox \
+  -framework CoreMedia -framework CoreVideo -framework CoreFoundation -o /tmp/check-vt
+/tmp/check-vt 2304 1440 < 2304x1440.sei
+```
+
+## Earlier MPP design
 
 This is a live companion to the [synthetic dual encoder bench](README.md).
 The first hardware trial used the 6.12 RC2.2 image with DVBM at 2304×1440.
 That trial used temporary RAM overlays. [RC2.3](../SLOT.md) integrates the
 server, adaptive encoder and web controls into the board image.
 
-## Pipeline
+### Pipeline
 
 * The ISP mainpath keeps its original imported DMA buffer and early VEPU511
   submission. A separate unprivileged process reads NV16 on the ISP selfpath.

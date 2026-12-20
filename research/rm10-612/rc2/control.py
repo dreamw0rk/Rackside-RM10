@@ -115,6 +115,52 @@ def setup_pacing(iface=None):
         return False
 
 
+def setup_rt_affinity(
+    interrupts=Path("/proc/interrupts"),
+    irq_root=Path("/proc/irq"),
+    cpufreq_root=Path("/sys/devices/system/cpu/cpufreq"),
+    cpu_count=None,
+    net_iface=None,
+):
+    """Best-effort CPU/IRQ pinning and schedutil selection on 4-core RM10."""
+    cpus = os.cpu_count() if cpu_count is None else cpu_count
+    if (cpus or 1) < 4:
+        return
+    media_irqs = {"rkcifhw", "rkisp_hw", "21f40000.rkvenc"}
+    net_irqs = {"eth0"}
+    iface = bind_interface() if net_iface is None else net_iface
+    if iface:
+        net_irqs.add(iface)
+    try:
+        lines = Path(interrupts).read_text().splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        m = re.match(r"^\s*(\d+):\s*(.*)$", line)
+        if not m:
+            continue
+        num, rest = m.group(1), m.group(2)
+        tokens = set(re.split(r"[\s,]+", rest))
+        target = "1" if tokens & media_irqs else "2" if tokens & net_irqs else None
+        if target is None:
+            continue
+        try:
+            (Path(irq_root) / num / "smp_affinity_list").write_text(target + "\n")
+        except OSError:
+            pass
+    try:
+        policies = sorted(Path(cpufreq_root).glob("policy*"))
+    except OSError:
+        policies = []
+    for policy in policies:
+        try:
+            avail = (policy / "scaling_available_governors").read_text().split()
+            if "schedutil" in avail:
+                (policy / "scaling_governor").write_text("schedutil\n")
+        except OSError:
+            pass
+
+
 def refuse(message):
     print(message, file=sys.stderr)
     raise SystemExit(2)
@@ -395,6 +441,7 @@ def main(args):
         setup()
         restore_video()
         setup_pacing()
+        setup_rt_affinity()
         return
     if args == ["display"]:
         # Also runs when the Moonlight server is disabled. Do not hotplug twice.

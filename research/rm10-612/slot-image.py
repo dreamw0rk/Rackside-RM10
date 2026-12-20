@@ -20,6 +20,20 @@ REL = "6.12.69-rm10-slice1"
 EXTRA_MODES = ("1920x1080", "1920x1200", "2560x1440")
 
 
+def check_cpu422(picture):
+    # The static library contains an unused literal "libx265.so" for other bit depths.
+    # Screen for versioned SONAMEs here. build-line-probe checks DT_NEEDED.
+    require(b"NV16 CPU accepted=" in picture and b"NV16 CPU worker unavailable" in picture
+            and b"libnuma.so" not in picture and b"libx265.so." not in picture,
+            "Rebuild picture with the static CPU Adaptive 4:2:2 encoder")
+
+
+def check_module_abi(module):
+    # RC2.10.1 uses the same release string but lacks PREEMPT.
+    expected = b"vermagic=" + REL.encode() + b" SMP preempt mod_unload aarch64\0"
+    require(expected in module, "Incorrect module vermagic for PREEMPT kernel")
+
+
 def bind_rgb_service(source, notes, kernel, module):
     """Keep the runtime kernel and module checks tied to the staged build."""
     require(len(notes) >= 32 and kernel.count(notes) == 1, "Wrong kernel notes for RGB")
@@ -123,7 +137,7 @@ def image(args):
             if path.suffix == ".ko":
                 modules.append(path.name)
                 # modinfo and depmod already ran in the ARM64 staging container.
-                require(b"vermagic=" + REL.encode() + b" " in path.read_bytes(), "Incorrect vermagic")
+                check_module_abi(path.read_bytes())
             put(key, None if path.is_dir() else path.read_bytes())
         require(sorted(modules) == ["aic8800_bsp.ko", "aic8800_btlpm.ko", "aic8800_fdrv.ko",
                                     "bcmdhd.ko"], "Unexpected kernel module set")
@@ -193,7 +207,7 @@ def image(args):
                 arm(rgb_target + "/" + name, args.rgb_dir / name)
                 changes_allowed.add(rgb_target + "/" + name)
             ko = (args.rgb_dir / "rm10_rgb.ko").read_bytes()
-            require(b"vermagic=" + REL.encode() + b" " in ko, "Incorrect rm10_rgb.ko vermagic")
+            check_module_abi(ko)
             image_bytes = (args.fit / "Image").read_bytes()
             require(image_bytes in boot, "RGB kernel differs from slot FIT")
             service_py = bind_rgb_service((rc / "rgb-service.py").read_bytes(),
@@ -213,6 +227,10 @@ def image(args):
                 changes_allowed.add(units + name)
         probe = target + "/dvbm"
         put(probe, None)
+        license_data = (args.probes / "COPYING.x265").read_bytes()
+        require(base.digest(license_data) == "d8afb1bcc7a2cfc603683b168d6987ef0a48e59e0da3693bf55c5d33b67e2b49",
+                "Unexpected x265 license")
+        put(probe + "/COPYING.x265", license_data)
         pictures = set()
         for mode in ("", *EXTRA_MODES):
             folder = args.probes / mode
@@ -224,7 +242,10 @@ def image(args):
                 put(dest, None)
             picture = (folder / "picture").read_bytes()
             require(b"NV16 applied=" in picture and b"/run/rm10-moonlight/video" in picture
-                    and b"DVBM rate kbps=%u level=%u" in picture, "Rebuild adaptive picture-probe")
+                    and b"DVBM rate kbps=%u level=%u" in picture
+                    and b"DVBM start refused last=" in picture
+                    and b"DVBM RT priority unavailable" in picture, "Rebuild adaptive picture-probe")
+            check_cpu422(picture)
             require(base.digest(picture) not in pictures, "Duplicate picture-probe across modes")
             pictures.add(base.digest(picture))
             for name in ("synth", "picture", "isp-source"):
@@ -251,9 +272,9 @@ def image(args):
             put(dest, video_ui.render(page, files[dest][2]), files[dest][1][1], replace=True)
             changes_allowed.add(dest)
         os_id = "usr/lib/os-release"
-        release = files[os_id][2].replace(b"local Direct Hybrid 2.1.2", b"local 6.12 HEVC RC2.10.1")
-        release = release.replace(b"hybrid212", b"hevc612rc2101")
-        require(b"VARIANT_ID=hevc612rc2101" in release.splitlines(), "Missing release identifier")
+        release = files[os_id][2].replace(b"local Direct Hybrid 2.1.2", b"local 6.12 HEVC RC2.10.3")
+        release = release.replace(b"hybrid212", b"hevc612rc2103")
+        require(b"VARIANT_ID=hevc612rc2103" in release.splitlines(), "Missing release identifier")
         put(os_id, release, replace=True)
         # Only the specified modules, boot, identity and applications may differ from Hybrid.
         changes = {k for k in files.keys() | original.keys() if files.get(k) != original.get(k)}

@@ -9,6 +9,7 @@ PartOf=rm10-moonlight.service
 Type=simple
 UMask=0077
 LimitCORE=0
+LimitRTPRIO=50
 TimeoutStartSec=40
 TimeoutStopSec=5
 NoNewPrivileges=yes
