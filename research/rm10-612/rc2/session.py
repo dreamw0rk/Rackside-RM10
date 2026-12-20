@@ -323,6 +323,9 @@ def wait_idle():
     return False
 
 
+RECOVERY_COOLDOWN = 600.0
+
+
 def monitor():
     # A restart can precede the release of the previous full-frame capture.
     # A rejected proof or an arbitrary worker fault must stay disarmed.
@@ -335,7 +338,7 @@ def monitor():
             qualify()
         elif initial == "busy" and wait_idle():
             qualify()
-    recovered = False
+    last_recovery = None
     while READY.is_file():
         key = lease()
         if key:
@@ -354,9 +357,12 @@ def monitor():
                 READY.unlink(missing_ok=True)
                 issue("stream" if result == "unarmed" else result)
                 print(f"DVBM {result}, using completed frames", flush=True)
-                if recovered or not wait_idle():
+                now = time.monotonic()
+                if last_recovery is not None and now - last_recovery < RECOVERY_COOLDOWN:
                     return
-                recovered = True
+                if not wait_idle():
+                    return
+                last_recovery = time.monotonic()
                 qualify()
         else:
             time.sleep(0.05)

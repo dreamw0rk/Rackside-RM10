@@ -17,9 +17,20 @@
 enum { RNSlice=240, RNAudioCapacity=1920 };
 typedef struct {
     atomic_uint_fast64_t read, written;
+    atomic_uint_fast32_t underruns;
     int16_t pcm[RNAudioCapacity*2];
 } RNAudioRing;
+typedef struct {
+    int32_t avgFillQ8;     // Q8 smoothed pre-write occupancy in stereo frames
+    uint32_t lastUnderruns;
+    unsigned cooldown;
+    bool primed;           // true once async playback occupancy >= 240 or underrun observed
+    uint64_t dropped;
+    uint64_t inserted;
+    uint64_t overruns;
+} RNAudioDrift;
 static RNAudioRing audioRing;
+static RNAudioDrift audioDrift;
 static AudioQueueRef audioOutput;
 static bool audioRequested;
 #if TARGET_OS_IOS
@@ -41,10 +52,78 @@ static inline void RNRead(RNAudioRing *r,int16_t *out,unsigned frames) {
     uint_fast64_t pos=atomic_load_explicit(&r->read,memory_order_relaxed);
     unsigned n=(unsigned)(atomic_load_explicit(&r->written,memory_order_acquire)-pos);
     if (n>frames) n=frames;
+    else if (n<frames) atomic_fetch_add_explicit(&r->underruns,1,memory_order_relaxed);
     for(unsigned i=0;i<n;i++)
         memcpy(&out[2*i],&r->pcm[2*((pos+i)%RNAudioCapacity)],4);
     memset(out+2*n,0,4*(frames-n));
     atomic_store_explicit(&r->read,pos+n,memory_order_release);
+}
+static inline int32_t RNSampleAbs(int32_t x) { return x<0 ? -x : x; }
+static inline unsigned RNFindSplice(const int16_t *samples,unsigned frames) {
+    unsigned best=1;
+    int32_t bestScore=INT32_MAX;
+    for (unsigned i=1;i+1<frames;i++) {
+        int32_t l=samples[2*i], rv=samples[2*i+1];
+        int32_t pl=samples[2*(i-1)], prv=samples[2*(i-1)+1];
+        int32_t score=RNSampleAbs(l-pl)+RNSampleAbs(rv-prv)+(RNSampleAbs(l)+RNSampleAbs(rv))/4;
+        if (score<bestScore) { bestScore=score; best=i; }
+    }
+    return best;
+}
+static inline bool RNWritePaced(RNAudioRing *r,RNAudioDrift *d,const int16_t *samples,unsigned frames) {
+    uint_fast64_t w=atomic_load_explicit(&r->written,memory_order_relaxed);
+    unsigned available=(unsigned)(w-atomic_load_explicit(&r->read,memory_order_acquire));
+    uint32_t und=atomic_load_explicit(&r->underruns,memory_order_relaxed);
+    if (!d->primed && available>=240) {
+        d->primed=true;
+        d->avgFillQ8=(int32_t)(available<<8);
+    }
+    if (und!=d->lastUnderruns) {
+        d->lastUnderruns=und;
+        d->primed=true;
+        if (!d->avgFillQ8) d->avgFillQ8=(int32_t)(available<<8);
+    } else if (d->primed) {
+        d->avgFillQ8+=((int32_t)(available<<8)-d->avgFillQ8)>>5;
+    }
+    int adj=0;
+    if (d->primed && frames>=4 && frames<RNAudioCapacity) {
+        int32_t avg=d->avgFillQ8>>8;
+        if (avg>1152) {
+            if (avg>1440) adj=-1;
+            else if (!d->cooldown) { adj=-1; d->cooldown=3; }
+            else d->cooldown--;
+        } else if (avg<192) {
+            if (avg<96) adj=1;
+            else if (!d->cooldown) { adj=1; d->cooldown=3; }
+            else d->cooldown--;
+        } else if (d->cooldown>0) {
+            d->cooldown--;
+        }
+    }
+    bool ok;
+    if (adj!=0 && frames<=960) {
+        int16_t scratch[2*961];
+        unsigned best=RNFindSplice(samples,frames);
+        if (adj<0) {
+            memcpy(scratch,samples,4*best);
+            scratch[2*best]=(int16_t)(((int32_t)samples[2*best]+samples[2*(best+1)])/2);
+            scratch[2*best+1]=(int16_t)(((int32_t)samples[2*best+1]+samples[2*(best+1)+1])/2);
+            memcpy(scratch+2*(best+1),samples+2*(best+2),4*(frames-best-2));
+            ok=RNWrite(r,scratch,frames-1);
+            if (ok) d->dropped++;
+        } else {
+            memcpy(scratch,samples,4*best);
+            scratch[2*best]=(int16_t)(((int32_t)samples[2*(best-1)]+samples[2*best])/2);
+            scratch[2*best+1]=(int16_t)(((int32_t)samples[2*(best-1)+1]+samples[2*best+1])/2);
+            memcpy(scratch+2*(best+1),samples+2*best,4*(frames-best));
+            ok=RNWrite(r,scratch,frames+1);
+            if (ok) d->inserted++;
+        }
+    } else {
+        ok=RNWrite(r,samples,frames);
+    }
+    if (!ok) d->overruns++;
+    return ok;
 }
 static void RNFill(void *context,AudioQueueRef output,AudioQueueBufferRef b) {
     (void)context;
@@ -113,6 +192,7 @@ static int RNAudioSetup(int config,const POPUS_MULTISTREAM_CONFIGURATION op,void
         .mFormatFlags=kAudioFormatFlagIsSignedInteger|kAudioFormatFlagIsPacked,
         .mBitsPerChannel=16,.mChannelsPerFrame=2,.mFramesPerPacket=1,.mBytesPerFrame=4,.mBytesPerPacket=4};
     atomic_store(&audioRing.written,0);atomic_store(&audioRing.read,0);
+    atomic_store(&audioRing.underruns,0);audioDrift=(RNAudioDrift){0};
     if (AudioConverterNew(&in,&out,&audioConverter) || !audioConverter ||
         AudioQueueNewOutput(&out,RNFill,NULL,NULL,NULL,0,&audioOutput)) {
         RNEndAudio();return 0;
@@ -137,10 +217,10 @@ static void RNDecodeAudio(char *packet,int size) {
     UInt32 outFrames=960;
     OSStatus st=AudioConverterFillComplexBuffer(audioConverter,RNProvideOpus,&ctx,&outFrames,&abl,NULL);
     if ((st==noErr || st==kRNEndOfPacket) && outFrames>0) {
-        RNWrite(&audioRing,data,outFrames);
+        RNWritePaced(&audioRing,&audioDrift,data,outFrames);
     } else if (plc) {
         memset(data,0,4*RNSlice);
-        RNWrite(&audioRing,data,RNSlice);
+        RNWritePaced(&audioRing,&audioDrift,data,RNSlice);
     }
 }
 #else
@@ -154,6 +234,7 @@ static int RNAudioSetup(int config,const POPUS_MULTISTREAM_CONFIGURATION op,void
         .mFormatFlags=kAudioFormatFlagIsSignedInteger|kAudioFormatFlagIsPacked,
         .mBitsPerChannel=16,.mChannelsPerFrame=2,.mFramesPerPacket=1,.mBytesPerFrame=4,.mBytesPerPacket=4};
     atomic_store(&audioRing.written,0);atomic_store(&audioRing.read,0);
+    atomic_store(&audioRing.underruns,0);audioDrift=(RNAudioDrift){0};
     if (!audioCodec || error || AudioQueueNewOutput(&fmt,RNFill,NULL,NULL,NULL,0,&audioOutput)) {
         RNEndAudio();return 0;
     }
@@ -171,6 +252,6 @@ static void RNDecodeAudio(char *packet,int size) {
     int n=(!packet || size<=0)
         ? opus_multistream_decode(audioCodec,NULL,0,data,480,0)
         : opus_multistream_decode(audioCodec,(const unsigned char *)packet,size,data,960,0);
-    if (n>0) RNWrite(&audioRing,data,(unsigned)n);
+    if (n>0) RNWritePaced(&audioRing,&audioDrift,data,(unsigned)n);
 }
 #endif

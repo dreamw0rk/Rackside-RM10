@@ -240,6 +240,19 @@ class TestRC2(unittest.TestCase):
             qualify.assert_called_once()
             self.assertFalse(self.ready.exists())
 
+    def test_recovery_rearms_after_cooldown_and_stops_on_rapid_repeat(self):
+        self.ready.touch()
+        with patch.object(session, "wait_idle", return_value=True) as idle, \
+                patch.object(session, "qualify", side_effect=self.ready.touch) as qualify, \
+                patch.object(session, "lease", return_value=(2, 60000)), \
+                patch.object(session, "serve", return_value="late") as worker, \
+                patch.object(session.time, "monotonic", side_effect=[100.0, 100.0, 800.0, 800.0, 900.0]):
+            session.monitor()
+            self.assertEqual(worker.call_count, 3)
+            self.assertEqual(idle.call_count, 2)
+            self.assertEqual(qualify.call_count, 2)
+            self.assertFalse(self.ready.exists())
+
     def test_idle_clock_resets_on_reconnection(self):
         (self.d / "mode").write_text("dvbm")
         flag = self.d / "hdmi.lease"
