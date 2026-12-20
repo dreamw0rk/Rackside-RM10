@@ -41,7 +41,8 @@ static void writel(u32 value, void *address);
 static u32 mmio[0x5200 / sizeof(u32)];
 #define REG(off) mmio[(off) / sizeof(u32)]
 static unsigned slots[2], polls, writes, first_write;
-static u64 response_ns[2], budgets[2];
+static u64 response_ns[2], budgets[2], sof_age_ns[2];
+static u32 test_width = 2304;
 
 static void writel(u32 value, void *address)
 {
@@ -52,7 +53,7 @@ static void writel(u32 value, void *address)
 
 static void sample(u64 timeout_us)
 {
-    assert(polls < 2 && timeout_us && timeout_us <= 41000);
+    assert(polls < 2 && timeout_us && timeout_us <= (online.width == 3440 ? 58000u : 41000u));
     unsigned i = polls++;
     unsigned frame = 12 + i;
     budgets[i] = timeout_us;
@@ -62,7 +63,7 @@ static void sample(u64 timeout_us)
         return;
     }
     now_ns += response_ns[i];
-    producer.sof = now_ns - 200000;
+    producer.sof = now_ns - (sof_age_ns[i] ? sof_age_ns[i] : 200000);
     producer.seq++;
     REG(V511_ISP) = BIT(27) | (frame << 16) | 20;
     REG(V511_CTRL) = 0x00cb0910 | slots[i];
@@ -80,13 +81,13 @@ static bool run(unsigned first, unsigned next, u64 second_ns, bool retained)
     online.variant = retained ? 69 : 70;
     online.retained = retained;
     online.retained_id = 11;
-    online.width = 2304;
+    online.width = test_width;
     online.height = 1440;
     REG(V511_DVBM) = retained ? 0x33 : 0;
     REG(V511_ISP) = 11u << 16;
     slots[0] = first;
     slots[1] = next;
-    response_ns[0] = 16683000;
+    response_ns[0] = test_width == 3440 ? 25000000 : 16683000;
     response_ns[1] = second_ns;
     polls = writes = first_write = rm10_fresh = rm10_rearms = 0;
     return rm10_arm_ids(0, mmio, 0x10000000);
@@ -145,6 +146,16 @@ int main(void)
     assert(polls == 2 && !writes && !REG(V511_DVBM));
     assert(run(1, 0, 0, true));
     assert(first_write == 1 && online.live.slot == 1 && !rm10_fresh);
-    puts("OK: fresh, rearm, refusal, deadline, retained, ISP stall, MPP timeout");
+    sof_age_ns[0] = 9000000;
+    assert(!run(0, 0, 0, false));
+    test_width = 3440;
+    sof_age_ns[0] = 9000000;
+    assert(run(0, 0, 0, false));
+    assert(budgets[0] == 29500);
+    sof_age_ns[0] = sof_age_ns[1] = 0;
+    assert(run(1, 0, 25000000, false));
+    assert(budgets[0] == 29500 && polls == 2 && first_write == 2 && online.live.slot == 0);
+    test_width = 2304;
+    puts("OK: fresh, rearm, refusal, deadline, retained, ISP stall, MPP timeout, 3440x1440");
 #endif
 }

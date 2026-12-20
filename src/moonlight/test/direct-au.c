@@ -83,6 +83,26 @@ int main(void) {
     struct timespec expired[2] = {{1, 0}, {1, 0}};
     assert(!futimens(lease, expired) && !au_demand());
     close(lease);
+    // Monotonic v2 lease survives wall-clock mtime steps (futimens).
+    lease = open(ML_LEASE, O_WRONLY | O_TRUNC, 0600);
+    struct timespec mono;
+    assert(lease >= 0 && !clock_gettime(CLOCK_MONOTONIC, &mono));
+    uint64_t now_ns = (uint64_t)mono.tv_sec * 1000000000ULL + (uint64_t)mono.tv_nsec;
+    uint8_t v2[16];
+    uint32_t magic = ML_LEASE_MAGIC;
+    memcpy(v2, &kbps, 4);
+    memcpy(v2 + 4, &magic, 4);
+    memcpy(v2 + 8, &now_ns, 8);
+    assert(write(lease, v2, 16) == 16);
+    assert(!futimens(lease, expired) && au_recent(&st));
+    uint64_t old_ns = now_ns > 1000000000ULL ? now_ns - 1000000000ULL : 0;
+    memcpy(v2 + 8, &old_ns, 8);
+    assert(pwrite(lease, v2 + 8, 8, 8) == 8 && !au_recent(&st));
+    magic ^= 1;
+    memcpy(v2 + 4, &magic, 4);
+    memcpy(v2 + 8, &now_ns, 8);
+    assert(pwrite(lease, v2, 16, 0) == 16 && !au_recent(&st));
+    close(lease);
     assert(!unlink(addr.sun_path) && !unlink(ML_LEASE));
     return 0;
 }

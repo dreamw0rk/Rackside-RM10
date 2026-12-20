@@ -21,6 +21,9 @@ impl Capture {
             enabled,
         }
     }
+    pub fn is_live(&self) -> bool {
+        self.live.is_some()
+    }
     pub fn frame(&mut self, channels: usize) -> Vec<f32> {
         let mut samples = vec![0.; channels * 480];
         if !self.enabled || channels != 2 {
@@ -50,12 +53,14 @@ mod backend {
     type Single = unsafe extern "C" fn(Handle) -> c_int;
     type Read = unsafe extern "C" fn(Handle, *mut c_void, c_ulong) -> c_long;
     type Recover = unsafe extern "C" fn(Handle, c_int, c_int) -> c_int;
+    type Wait = unsafe extern "C" fn(Handle, c_int) -> c_int;
     pub(super) struct Pcm {
         lib: Handle,
         device: Handle,
         close: Single,
         readi: Read,
         recover: Recover,
+        wait: Wait,
         wide: bool,
     }
     impl Drop for Pcm {
@@ -93,10 +98,11 @@ mod backend {
                 let readi = symbol!("snd_pcm_readi", Read);
                 let close = symbol!("snd_pcm_close", Single);
                 let recover = symbol!("snd_pcm_recover", Recover);
+                let wait = symbol!("snd_pcm_wait", Wait);
                 for wide in [false, true] {
                     let mut device = std::ptr::null_mut();
-                    // SND_PCM_STREAM_CAPTURE, NONBLOCK. Never select "default".
-                    if open(&mut device, c"hw:CARD=rockchiphdmiins,DEV=0".as_ptr(), 1, 1) < 0 {
+                    // SND_PCM_STREAM_CAPTURE, blocking mode (0). Never select "default".
+                    if open(&mut device, c"hw:CARD=rockchiphdmiins,DEV=0".as_ptr(), 1, 0) < 0 {
                         break;
                     }
                     // S16_LE or S32_LE, RW_INTERLEAVED. No resampling.
@@ -107,6 +113,7 @@ mod backend {
                             close,
                             readi,
                             recover,
+                            wait,
                             wide,
                         });
                     }
@@ -118,17 +125,45 @@ mod backend {
         }
         pub(super) fn read(&mut self, out: &mut [f32]) -> bool {
             let mut raw = [0i32; 960];
-            let n = unsafe { (self.readi)(self.device, raw.as_mut_ptr().cast(), 480) };
-            if n == -(libc::EAGAIN as c_long) {
-                return true;
+            let stride = if self.wide { 2 } else { 1 };
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(25);
+            let mut got = 0usize;
+            while got < 480 {
+                let now = std::time::Instant::now();
+                if now >= deadline {
+                    break;
+                }
+                let left_ms = deadline.duration_since(now).as_millis().clamp(1, 25) as c_int;
+                let ready = unsafe { (self.wait)(self.device, left_ms) };
+                if ready == 0 {
+                    break;
+                }
+                if ready < 0 {
+                    if ready == -libc::EAGAIN || ready == -libc::EINTR {
+                        continue;
+                    }
+                    if unsafe { (self.recover)(self.device, ready, 1) } < 0 {
+                        return false;
+                    }
+                    continue;
+                }
+                let need = (480 - got) as c_ulong;
+                let n = unsafe { (self.readi)(self.device, raw[got * stride..].as_mut_ptr().cast(), need) };
+                if n == -(libc::EAGAIN as c_long) || n == -(libc::EINTR as c_long) || n == 0 {
+                    continue;
+                }
+                if n < 0 {
+                    if unsafe { (self.recover)(self.device, n as c_int, 1) } < 0 {
+                        return false;
+                    }
+                    continue;
+                }
+                if n > need as c_long {
+                    return false;
+                }
+                got += n as usize;
             }
-            if n < 0 {
-                return unsafe { (self.recover)(self.device, n as c_int, 1) } >= 0;
-            }
-            if n > 480 {
-                return false;
-            }
-            super::convert(out, &raw, n as usize, self.wide);
+            super::convert(out, &raw, got, self.wide);
             true
         }
     }

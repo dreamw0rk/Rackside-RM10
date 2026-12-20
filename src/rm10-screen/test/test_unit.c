@@ -1945,6 +1945,96 @@ static void test_button_recovery_file(void)
 	rmdir(dir);
 }
 
+static void test_moonlight(void)
+{
+	struct ml_status s;
+	struct state st = { 0 };
+	char buf[96];
+
+	CHECK(ml_status_parse(
+		"{\"running\":true,\"active\":true,\"width\":2304,\"height\":1440,\"fps\":60,"
+		"\"kbps\":40000,\"rtt_ms\":3,\"gaps\":1,\"pair_seq\":7,"
+		"\"pair_id\":\"abc_12-Z\",\"pair_ip\":\"192.168.1.50\",\"pair_expires\":1234}\n", &s));
+	CHECK(s.running && s.active && s.width == 2304 && s.height == 1440 && s.fps == 60);
+	CHECK(s.kbps == 40000 && s.rtt_ms == 3 && s.gaps == 1);
+	CHECK(s.pair.pending && s.pair.seq == 7 && s.pair.expires_at == 1234);
+	CHECK_STR(s.pair.id, "abc_12-Z");
+	CHECK_STR(s.pair.ip, "192.168.1.50");
+
+	CHECK(ml_status_parse(
+		"{\"running\":true,\"active\":false,\"width\":0,\"height\":0,\"fps\":0,"
+		"\"kbps\":0,\"rtt_ms\":0,\"gaps\":0,\"pair_seq\":0,"
+		"\"pair_id\":\"\",\"pair_ip\":\"\",\"pair_expires\":0}\n", &s));
+	CHECK(s.running && !s.active && !s.pair.pending && s.pair.seq == 0);
+
+	/* Reject malformed payloads, invalid chars, and bad pair metadata. */
+	CHECK(!ml_status_parse(NULL, &s));
+	CHECK(!ml_status_parse("{}", &s));
+	CHECK(!ml_status_parse(
+		"{\"running\":true,\"active\":false,\"width\":0,\"height\":0,\"fps\":0,"
+		"\"kbps\":0,\"rtt_ms\":0,\"gaps\":0,\"pair_seq\":1,"
+		"\"pair_id\":\"\",\"pair_ip\":\"192.168.1.50\",\"pair_expires\":100}\n", &s));
+	CHECK(!ml_status_parse(
+		"{\"running\":true,\"active\":false,\"width\":0,\"height\":0,\"fps\":0,"
+		"\"kbps\":0,\"rtt_ms\":0,\"gaps\":0,\"pair_seq\":1,"
+		"\"pair_id\":\"bad id\",\"pair_ip\":\"192.168.1.50\",\"pair_expires\":100}\n", &s));
+	CHECK(!ml_status_parse(
+		"{\"running\":true,\"active\":false,\"width\":0,\"height\":0,\"fps\":0,"
+		"\"kbps\":0,\"rtt_ms\":0,\"gaps\":0,\"pair_seq\":1,"
+		"\"pair_id\":\"ok\",\"pair_ip\":\"not-an-ip\",\"pair_expires\":100}\n", &s));
+	CHECK(!ml_status_parse(
+		"{\"running\":true,\"active\":false,\"width\":0,\"height\":0,\"fps\":0,"
+		"\"kbps\":0,\"rtt_ms\":0,\"gaps\":0,\"pair_seq\":1,"
+		"\"pair_id\":\"ok\",\"pair_ip\":\"10.0.0.2\",\"pair_expires\":0}\n", &s));
+	CHECK(!ml_status_parse(
+		"{\"running\":true,\"active\":false,\"width\":0,\"height\":0,\"fps\":0,"
+		"\"kbps\":9999999,\"rtt_ms\":0,\"gaps\":0,\"pair_seq\":0,"
+		"\"pair_id\":\"\",\"pair_ip\":\"\",\"pair_expires\":0}\n", &s));
+
+	st.ml_mode = ML_OFF;
+	format_moonlight(buf, sizeof(buf), &st, LANG_EN);
+	CHECK_STR(buf, "");
+	st.ml_mode = ML_NORMAL;
+	format_moonlight(buf, sizeof(buf), &st, LANG_EN);
+	CHECK_STR(buf, "ML · NORMAL");
+	st.ml_mode = ML_DVBM;
+	format_moonlight(buf, sizeof(buf), &st, LANG_PT);
+	CHECK_STR(buf, "ML · DVBM");
+	st.ml_session = true;
+	st.ml_kbps = 40000;
+	format_moonlight(buf, sizeof(buf), &st, LANG_EN);
+	CHECK_STR(buf, "ML · DVBM · 40 Mb/s");
+	st.ml_mode = ML_RGB;
+	format_moonlight(buf, sizeof(buf), &st, LANG_EN);
+	CHECK_STR(buf, "ML · RGB 4:4:4 · 40 Mb/s");
+
+	{
+		struct ml_pair p = { .pending = true, .seq = 4, .id = "dev_1", .ip = "192.168.1.9", .expires_at = 200 };
+
+		CHECK(ml_pair_left(&p, 150) == ML_PAIR_TIMEOUT_S);
+		CHECK(ml_pair_left(&p, 189.2) == 11);
+		CHECK(ml_pair_left(&p, 200) == 0);
+		CHECK(ml_pair_view_of(&p, 190, false, false, 0) == MLP_PROMPT);
+		CHECK(ml_pair_view_of(&p, 190, true, false, 0) == MLP_NOTE);
+		CHECK(ml_pair_view_of(&p, 190, false, true, 0) == MLP_WAIT);
+		CHECK(ml_pair_view_of(&p, 190, false, false, 4) == MLP_NONE);
+		CHECK(ml_pair_view_of(&p, 200, false, false, 0) == MLP_NONE);
+	}
+
+	CHECK(ml_pin_format(buf, sizeof(buf), 4, "dev_1", "0129"));
+	CHECK_STR(buf, "4 dev_1 0129\n");
+	CHECK(!ml_pin_format(buf, sizeof(buf), 0, "dev_1", "0129"));
+	CHECK(!ml_pin_format(buf, sizeof(buf), 4, "bad id", "0129"));
+	CHECK(!ml_pin_format(buf, sizeof(buf), 4, "dev_1", "12a9"));
+	CHECK(!ml_pin_format(buf, 8, 4, "dev_1", "0129"));
+
+	CHECK(!ml_capture_busy(false, ML_OFF));
+	CHECK(!ml_capture_busy(false, ML_NORMAL));
+	CHECK(!ml_capture_busy(false, ML_DVBM));
+	CHECK(ml_capture_busy(true, ML_NORMAL));
+	CHECK(ml_capture_busy(false, ML_RGB));
+}
+
 int main(void)
 {
 	test_http_status();
@@ -1992,6 +2082,7 @@ int main(void)
 	test_pvshm_same_file();
 	test_pvshm_file();
 	test_pvshm();
+	test_moonlight();
 	if (failures) {
 		fprintf(stderr, "%d failed\n", failures);
 		return 1;

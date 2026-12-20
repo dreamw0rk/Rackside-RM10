@@ -23,7 +23,9 @@ def prepare_transport(root, patch):
         "udp_state: UdpSocketState,",
         """udp_state: UdpSocketState,
     #[cfg(target_os="linux")]
-    mode: super::mmsg::Mode,""",
+    mode: super::mmsg::Mode,
+    #[cfg(target_os="linux")]
+    pacer: super::mmsg::Pacer,""",
     )
     patch(
         udp,
@@ -31,8 +33,10 @@ def prepare_transport(root, patch):
         """#[cfg(target_os="linux")]
         let mode=super::mmsg::Mode::selected();
         #[cfg(target_os="linux")]
-        eprintln!("RM10 UDP {:?} segments={}",mode,udp_state.max_gso_segments());
-        Ok(Self { socket, udp_state, #[cfg(target_os="linux")] mode })""",
+        let pacer=super::mmsg::Pacer::new_for_socket(std::os::fd::AsRawFd::as_raw_fd(&socket));
+        #[cfg(target_os="linux")]
+        eprintln!("RM10 UDP {:?} segments={} pace={:?} txtime={}",mode,udp_state.max_gso_segments(),pacer.mode,pacer.use_txtime());
+        Ok(Self { socket, udp_state, #[cfg(target_os="linux")] mode, #[cfg(target_os="linux")] pacer })""",
     )
     patch(
         udp,
@@ -46,7 +50,8 @@ def prepare_transport(root, patch):
                 let group=if matches!(self.mode,Mode::Segments){
                     gso_segments_per_send(self.udp_state.max_gso_segments(), size)
                 } else {1};
-                return mmsg::send(&self.socket,peer,batch.as_bytes(),size,group).await;
+                let is_prefix=batch.rm10_trace.is_some_and(|t| t.3 == 1);
+                return mmsg::send(&self.socket,peer,batch.as_bytes(),size,group,is_prefix,&self.pacer).await;
             }
         }
         if self.udp_state.max_gso_segments() > 1 {""",

@@ -20,9 +20,10 @@ static inline size_t sei4(uint8_t *out,size_t cap,uint32_t gen,const uint8_t *au
 enum { AU_BUDGET4=170000 };
 static inline size_t budget4(uint8_t *out,size_t cap,size_t base,uint32_t gen,
                              const uint8_t *au,size_t n,const uint8_t *mask){
-    if(base>=AU_BUDGET4 || n>=AU_BUDGET4-base)return 0;
+    if(n && (base>=AU_BUDGET4 || n>=AU_BUDGET4-base))return 0;
     size_t extra=sei4(out,cap,gen,au,n,mask);
-    return extra<=AU_BUDGET4-base ? extra : 0;
+    if(!extra || extra>cap)return 0;
+    return (!n || extra<=AU_BUDGET4-base) ? extra : 0;
 }
 static inline int read4(const uint8_t *p,size_t len,uint32_t *gen,uint8_t *dst,size_t *n,uint8_t *mask){
     int partial=0;

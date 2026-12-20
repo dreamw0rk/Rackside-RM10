@@ -139,7 +139,7 @@ src.write_text(
                        O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
         struct stat info;
         active=lease>=0 && !fstat(lease,&info) && S_ISREG(info.st_mode)
-            && info.st_ino==st.st_ino && info.st_size==sizeof(kbps)
+            && info.st_ino==st.st_ino && (info.st_size==sizeof(kbps) || info.st_size==16)
             && read(lease,&kbps,sizeof(kbps))==sizeof(kbps) && kbps>=1000 && kbps<=60000;
         if (lease>=0) close(lease);
         if (active) {

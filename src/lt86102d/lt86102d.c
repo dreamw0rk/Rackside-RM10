@@ -362,7 +362,9 @@ static const char *res_name[] = { "480p", "720p", "1080p", "4K" };
 static bool clock_present(void)
 {
 	bank(0x70);
-	return rd(0x44) & 0x08;
+	rd_failed = false;
+	uint8_t v = rd(0x44);
+	return !rd_failed && (v & 0x08);
 }
 
 static enum res classify(void)
@@ -478,7 +480,10 @@ static bool handle_irq(void)
 {
 	bool tune = false;
 	bank(0x60);
+	rd_failed = false;
 	uint8_t st = rd(0x1a);
+	if (rd_failed)
+		return false;
 	if (st & 0x20) {
 		wr(0x2a, 0xff);
 		wr(0x2a, 0xdf);
@@ -1058,7 +1063,8 @@ static bool moonlight_viewer(void)
     char path[128];
     struct stat lease;
     snprintf(path, sizeof(path), "%s/hdmi.lease", dir);
-    if (lstat(path, &lease) || !S_ISREG(lease.st_mode) || lease.st_size != 4)
+    if (lstat(path, &lease) || !S_ISREG(lease.st_mode) ||
+        (lease.st_size != 4 && lease.st_size != 16))
         return false;
     snprintf(path, sizeof(path), "%s/au-%llu.sock", dir, (unsigned long long)lease.st_ino);
     return socket_in_use(path);
@@ -1276,7 +1282,10 @@ static bool update_outputs(const struct state *s)
 	wr(0x0a, 0xbf);
 	wr(0x0a, 0xff);
 	msleep(100);
+	rd_failed = false;
 	unsigned htotal = (unsigned)rd(0x35) << 8 | rd(0x36);
+	if (rd_failed)
+		return false;
 	bool allowed = loopout_allowed();
 	if (htotal > 500) {
 		wr(0x97, 0x5b);
@@ -1331,6 +1340,11 @@ static void recover_capture(struct state *s, bool picture)
 {
 	static uint64_t lost_since, wait_until;
 	static int tries;
+	if (!access("/run/rm10-rgb/owned", F_OK)) {
+		lost_since = 0;
+		tries = 0;
+		return;
+	}
 	int locked = picture ? capture_locked() : -1;
 	if (locked == 1)
 		tries = 0;
@@ -1355,8 +1369,11 @@ static int run(void)
 {
 #ifdef RM10_GPIO_CDEV
     int irq_fd = gpio_line(GPIO_IRQ % 32, 0);
-    struct gpio_v2_line_event junk[1];
+    struct gpio_v2_line_event junk[16];
     if (irq_fd < 0) return -1;
+    int fl = fcntl(irq_fd, F_GETFL, 0);
+    if (fl >= 0)
+        fcntl(irq_fd, F_SETFL, fl | O_NONBLOCK);
     const short gpio_poll = POLLIN;
 #else
     const short gpio_poll = POLLPRI;
@@ -1395,11 +1412,16 @@ static int run(void)
 			uint64_t now = now_ms();     /* read once: a second read could pass next and wrap */
 			int left = next > now ? (int)(next - now) : 0;
 			if (poll(&p, 1, s.tune_pending ? 20 : left) > 0) {
-#ifndef RM10_GPIO_CDEV
-                lseek(irq_fd, 0, SEEK_SET);
-#endif
+#ifdef RM10_GPIO_CDEV
+				while (read(irq_fd, junk, sizeof(junk)) > 0)
+					;
+				if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
+					logmsg(LOG_DEBUG, "irq pin read: %s", strerror(errno));
+#else
+				lseek(irq_fd, 0, SEEK_SET);
 				if (read(irq_fd, junk, sizeof(junk)) < 0)
 					logmsg(LOG_DEBUG, "irq pin read: %s", strerror(errno));
+#endif
 				if (handle_irq())
 					s.tune_pending = true;
 			}
@@ -1474,9 +1496,16 @@ int main(int argc, char **argv)
 			offer_qhd = true;
 			prefer_qhd = opt != 'q';
 			aspect_mode = opt;
-		} else if (opt == 'l')
-			hpd_low_ms = (unsigned)atoi(optarg);
-		else if (opt == 'p')
+		} else if (opt == 'l') {
+			char *end = NULL;
+			errno = 0;
+			long v = strtol(optarg, &end, 10);
+			if (errno || !optarg[0] || !end || *end || v < 0 || v > 60000) {
+				fprintf(stderr, "invalid -l value: %s (expected 0..60000)\n", optarg);
+				return 2;
+			}
+			hpd_low_ms = (unsigned)v;
+		} else if (opt == 'p')
 			privacy_file = optarg;
 		else if (opt == 'w')
 			watch_path = optarg;

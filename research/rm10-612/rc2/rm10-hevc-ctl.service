@@ -1,0 +1,14 @@
+[Unit]
+Description=RM10 opt-in in-band board control helper
+ConditionPathExists=/userdata/system/rm10-hevc/inband-control
+Requires=rm10-hevc-ctl.socket
+After=rm10-hevc-ctl.socket
+
+[Service]
+ExecStart=/usr/bin/python3 -I -B /usr/libexec/rm10/hevc/ctl.py
+Restart=on-failure
+RestartSec=2
+UMask=0077
+PrivateTmp=yes
+ProtectHome=yes
+NoNewPrivileges=yes

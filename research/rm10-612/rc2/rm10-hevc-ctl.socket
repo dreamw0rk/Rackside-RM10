@@ -1,0 +1,14 @@
+[Unit]
+Description=RM10 opt-in in-band board control socket
+ConditionPathExists=/userdata/system/rm10-hevc/inband-control
+
+[Socket]
+ListenStream=/run/rm10-hevc/ctl.sock
+SocketUser=root
+SocketGroup=kvmd
+SocketMode=0660
+DirectoryMode=0755
+Accept=no
+
+[Install]
+WantedBy=sockets.target

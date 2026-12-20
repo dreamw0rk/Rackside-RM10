@@ -2,10 +2,21 @@
 // releases held keys and buttons in the helper. No raw KVMD messages.
 use mooncrater::InputEvent;
 use std::{
-    io::Write,
-    os::unix::net::UnixStream,
+    io::{self, Write},
+    os::{fd::AsRawFd, unix::net::UnixStream},
     time::{Duration, Instant},
 };
+
+fn wait_writable(sock: &UnixStream, timeout_ms: i32) -> bool {
+    let mut p = libc::pollfd {
+        fd: sock.as_raw_fd(),
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: p points to a valid pollfd entry with length 1.
+    let rc = unsafe { libc::poll(&mut p, 1, timeout_ms) };
+    rc > 0 && (p.revents & libc::POLLOUT) != 0 && (p.revents & (libc::POLLERR | libc::POLLHUP)) == 0
+}
 
 const PATH: &str = "/run/rm10-moonlight/mouse/bridge.sock";
 // Standard PC keyboard evdev codes supported by KVMD, excluding power.
@@ -89,13 +100,46 @@ impl Bridge {
                 }
             }
         }
+        let mut sent_ok = false;
         if let Some(s) = self.stream.as_mut() {
-            // A short write cannot become the prefix of a later event.
-            if s.write_all(data).is_err() {
+            // Drop only whole unsent packets on transient backpressure; close
+            // on a partial write or real error so held keys survive brief stalls.
+            let mut written = 0usize;
+            let mut failed = false;
+            let mut dropped = false;
+            while written < data.len() {
+                match s.write(&data[written..]) {
+                    Ok(0) => {
+                        failed = true;
+                        break;
+                    }
+                    Ok(n) => written += n,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        if !wait_writable(s, 2) {
+                            if written == 0 {
+                                dropped = true;
+                            } else {
+                                failed = true;
+                            }
+                            break;
+                        }
+                    }
+                    Err(_) => {
+                        failed = true;
+                        break;
+                    }
+                }
+            }
+            if failed {
                 self.stream = None;
+            } else if !dropped {
+                sent_ok = true;
             }
         }
-        self.next_ping = now + Duration::from_millis(250);
+        if sent_ok {
+            self.next_ping = now + Duration::from_millis(250);
+        }
     }
 }
 #[cfg(test)]

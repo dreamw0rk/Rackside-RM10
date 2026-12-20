@@ -1,5 +1,7 @@
 [Unit]
 Description=Front screen app
+Wants=dev-fb0.device
+After=systemd-udev-settle.service dev-fb0.device
 
 [Service]
 User=rm10-screen

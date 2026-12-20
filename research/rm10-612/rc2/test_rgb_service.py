@@ -509,6 +509,22 @@ class TestRGB(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "missing"):
                 fn()
 
+    def test_wait_exclusive_retries_until_released(self):
+        lockfile = self.hw.RUN / "lock"
+        lockfile.write_bytes(b"")
+        wait_ex = self.m["wait_exclusive"]
+        calls = []
+        def fake_flock(fh, op):
+            calls.append(op)
+            if len(calls) < 3:
+                raise BlockingIOError("busy")
+        with patch.dict(wait_ex.__wrapped__.__globals__,
+                          fcntl=types.SimpleNamespace(flock=fake_flock, LOCK_EX=2, LOCK_NB=4),
+                          time=types.SimpleNamespace(monotonic=lambda: 0.0, sleep=Mock())):
+            with wait_ex(lockfile, "rb", timeout=1.0):
+                pass
+        self.assertEqual(len(calls), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

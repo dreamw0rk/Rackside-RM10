@@ -51,6 +51,21 @@ def exclusive(path, mode):
         yield
 
 
+@contextlib.contextmanager
+def wait_exclusive(path, mode, timeout=10.0):
+    with path.open(mode) as handle:
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+        yield
+
+
 def profile():
     active = (hw.RUN / "video").read_bytes()
     require(active == (session.CONFIG / "video").read_bytes(), "video projection differs")
@@ -389,7 +404,7 @@ def start():
         if not session.OWNER.exists() and hw.ready():
             break
         time.sleep(.25)
-    with exclusive(BASE/"dvbm/picture","rb"):
+    with wait_exclusive(BASE/"dvbm/picture","rb"):
         data,cap=validate_initial()
         hw.event("validated")
         PROJECTION.write_bytes(data)
@@ -408,7 +423,7 @@ def restore(final=False):
     # A refused second unit cannot tear down the other unit's lease.
     if OWNED.read_bytes()!=OWNER_MODE:
         return
-    with exclusive(BASE/"dvbm/picture","rb"):
+    with wait_exclusive(BASE/"dvbm/picture","rb"):
         # ExecStopPost runs in a different process, after all senders exited.
         hw.ctl("stop",hw.MOON)
         session.READY.unlink(missing_ok=True)
@@ -476,7 +491,8 @@ def main(cmd):
     STATE.mkdir(mode=0o700,exist_ok=True)
     require(STATE.lstat().st_uid==0 and STATE.lstat().st_mode & 0o7777==0o700 and not STATE.is_symlink(),"unsafe state")
     os.chdir(STATE)
-    with exclusive(hw.RUN.parent/"rm10-hevc-control.lock","a"):
+    lock = exclusive if cmd == "start" else wait_exclusive
+    with lock(hw.RUN.parent/"rm10-hevc-control.lock","a"):
         if cmd=="start":
             start()
         else:

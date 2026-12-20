@@ -160,7 +160,7 @@ Encoder *ve_create_parts(int w, int h, int codec, int kbps, int gop, int rows) {
     SET("rc:gop", gop);
     SET("codec:type", type);
 #if defined(VE_ADAPTIVE)
-    if (codec==265 && rows==23) {
+    if (codec==265 && rows>0) {
         SET("h265:cb_qp_offset", -(int)ve_text_boost);
         SET("h265:cr_qp_offset", -(int)ve_text_boost);
     }

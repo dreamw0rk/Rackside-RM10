@@ -7,6 +7,7 @@ from pathlib import Path
 import pwd
 import re
 import stat
+import struct
 import subprocess as sp
 import sys
 import time
@@ -28,6 +29,9 @@ PACK = Path("/sys/module/video_rkisp/parameters/rm10_packed")
 CHILD = dict(user="kvmd", group="kvmd", extra_groups=["video"], cwd=DV)
 
 
+LEASE_MAGIC = 0x524D3130
+
+
 def lease(now=None):
     """Accept only the fresh, private file and socket published by direct.rs."""
     try:
@@ -35,14 +39,24 @@ def lease(now=None):
         with os.fdopen(os.open(STATE / "hdmi.lease", os.O_RDONLY | os.O_NOFOLLOW |
                                os.O_NONBLOCK), "rb", buffering=0) as f:
             s = os.fstat(f.fileno())
-            age = (time.time_ns() if now is None else now) - s.st_mtime_ns
             if not (stat.S_ISREG(s.st_mode) and s.st_uid == user and s.st_nlink == 1
-                    and s.st_size == 4 and not s.st_mode & 0o077 and 0 <= age < 750000000):
+                    and s.st_size in (4, 16) and not s.st_mode & 0o077):
                 return None
-            data = f.read(5)
-            rate = int.from_bytes(data, "little")
+            data = f.read(17)
+            if len(data) != s.st_size:
+                return None
+            if s.st_size == 16:
+                rate, magic, stamp = struct.unpack("<IIQ", data)
+                mono = time.monotonic_ns() if now is None else now
+                if magic != LEASE_MAGIC or not (0 <= mono - stamp < 750000000):
+                    return None
+            else:
+                age = (time.time_ns() if now is None else now) - s.st_mtime_ns
+                if not (0 <= age < 750000000):
+                    return None
+                rate = int.from_bytes(data, "little")
             sock = (STATE / f"au-{s.st_ino}.sock").lstat()
-            if (len(data) == 4 and 1000 <= rate <= 60000 and stat.S_ISSOCK(sock.st_mode)
+            if (1000 <= rate <= 60000 and stat.S_ISSOCK(sock.st_mode)
                     and sock.st_uid == user and not sock.st_mode & 0o077):
                 return s.st_ino, rate
     except OSError:
@@ -253,17 +267,23 @@ def serve(key):
             try:
                 while worker.poll() is None:
                     if lease() != key:
-                        worker.wait(timeout=2)
+                        worker.terminate()
+                        try:
+                            worker.wait(timeout=4)
+                        except sp.TimeoutExpired:
+                            worker.kill()
+                            worker.wait(timeout=2)
                         break
                     if trace and output.tell() > 12 * 1024 * 1024:
                         raise RuntimeError("Diagnostic trace limit")
                     time.sleep(0.15)
                 if worker.returncode == 75:
                     return "late"
-                check(worker.returncode == 0 and lease() != key, "ISP stopped before disconnect")
+                check(lease() != key or worker.returncode == 0, "ISP stopped before disconnect")
             finally:
                 if worker.poll() is None:
                     worker.kill()
+                    worker.wait(timeout=2)
         print("DVBM released", flush=True)
 
 
@@ -296,7 +316,12 @@ def monitor():
     while READY.is_file():
         key = lease()
         if key:
-            if serve(key) == "late":
+            try:
+                result = serve(key)
+            except BlockingIOError:
+                time.sleep(0.2)
+                continue
+            if result == "late":
                 READY.unlink(missing_ok=True)
                 issue("late")
                 print("Late DVBM frame, falling back until idle", flush=True)
@@ -314,7 +339,15 @@ def reset():
     # Only undo a route we set. Never change the route while web capture owns it.
     if OWNER.exists():
         with (DV / "picture").open("rb") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            deadline = time.monotonic() + 5.0
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.05)
             if WIRE.read_text().strip() == "2":
                 WIRE.write_text("0")
             OWNER.unlink()

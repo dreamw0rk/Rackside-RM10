@@ -3,6 +3,8 @@
 # could read the one-time code off the panel, draw a fake screen or turn the backlight off. This file runs
 # after 50-udev-default.rules, so its GROUP and MODE win.
 SUBSYSTEM=="graphics", KERNEL=="fb[0-9]*", GROUP="rm10-screen", MODE="0660"
+# Expose dev-fb0.device for the front screen service's boot dependency.
+SUBSYSTEM=="graphics", KERNEL=="fb0", TAG+="systemd"
 SUBSYSTEM=="drm", KERNEL=="card[0-9]*", GROUP="rm10-screen", MODE="0660"
 # The app sets the backlight. It never blanks the panel itself: the touch controller is the same chip and
 # would stop answering.

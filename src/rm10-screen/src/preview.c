@@ -27,6 +27,8 @@
 #define PERIOD_MS 500           /* the snapshot fallback: about 2 frames a second */
 #define PREVIEW_FILE "/run/rm10-preview/picture"  /* the small frame the streamer writes (--preview-sink) */
 #define CLIENT_FILE "/run/rm10-screen/preview-client"  /* our time, which the streamer reads (--preview-client-file) */
+#define ML_LEASE_FILE "/run/rm10-moonlight/state/hdmi.lease"
+#define ML_RGB_MARKER "/run/systemd/system/rm10-isp.service.d/95-rgb.conf"
 #define STREAMER_USER "kvmd"   /* whose the picture file must be */
 #define SHM_PERIOD_MS 66        /* about 15 frames a second */
 #define JPEG_MAX (8u << 20)     /* a 4K frame is under 1 MB */
@@ -401,6 +403,11 @@ static void snapshot_step(void)
 	free(jpeg);
 }
 
+static bool ml_capture_active(void)
+{
+	return access(ML_LEASE_FILE, F_OK) == 0 || access(ML_RGB_MARKER, F_OK) == 0;
+}
+
 static void *worker(void *arg)
 {
 	struct ws ws = { .fd = -1 };
@@ -415,6 +422,12 @@ static void *worker(void *arg)
 			pthread_cond_wait(&wake, &lock);
 		pthread_mutex_unlock(&lock);
 
+		/* Never open /ws?stream=1 while Moonlight DVBM/RGB holds HDMI capture: ustreamer blocks on flock. */
+		if (ml_capture_active()) {
+			ws_close(&ws);
+			usleep(500 * 1000);
+			continue;
+		}
 		if (ws.fd < 0 && !ws_open(&ws)) {
 			usleep(1000 * 1000);
 			continue;
@@ -431,6 +444,10 @@ static void *worker(void *arg)
 			bool got_new = false;
 			unsigned act;
 
+			if (ml_capture_active()) {
+				ws_close(&ws);
+				break;
+			}
 			client_touch(&client, start);
 			if (!shm.map && shm_open_file(&shm)) {
 				opened = start;

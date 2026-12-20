@@ -54,13 +54,29 @@ patch(
 )
 patch("server.rs", "mdns: Some(mdns),", "mdns: None,")
 (root / "lan.rs").write_bytes(Path("transport/lan.rs").read_bytes())
+(root / "inband.rs").write_bytes(Path("transport/inband.rs").read_bytes())
 with (root / "mod.rs").open("a") as f:
-    f.write("\nmod lan;\nuse lan::owns as rm10_allowed;\n")
+    f.write("\nmod inband;\nmod lan;\nuse lan::owns as rm10_allowed;\n")
 
 web = "webserver/mod.rs"
 patch(web, "let address = connection.local_addr()", "let remote = address; let address = connection.local_addr()", 2)
 patch(web, "server.serve(", "server.serve(remote,", 2)
 patch(web, "async fn serve(\n\t\t&self,", "async fn serve(\n\t\t&self, remote: SocketAddr,")
+# PairingRequest.client_ip must identify the connecting peer on the panel.
+# Keep the local address for server info and the upstream (disabled) PIN URL.
+patch(web, "local_address,\n\t\t\t\t\t\t&self.server_certs,",
+      "local_address, remote,\n\t\t\t\t\t\t&self.server_certs,", 2)
+pairing = "webserver/pairing.rs"
+patch(pairing, "local_address: Option<SocketAddr>,",
+      "local_address: Option<SocketAddr>, remote: SocketAddr,", 2)
+patch(pairing, "local_address,\n\t\t\t\t\tserver_certs,",
+      "local_address, remote,\n\t\t\t\t\tserver_certs,")
+patch(pairing, "client_ip: local_address.map(|addr| addr.ip()),", "client_ip: Some(remote.ip()),")
+patch(pairing, "_ = pin_notifier.notified() => {},",
+      """_ = pin_notifier.notified() => {},
+        _ = tokio::time::sleep(std::time::Duration::from_secs(45)) => {
+            return bad_request("Pairing request expired.".to_string());
+        },""")
 patch(web, "self.launch(params, local_address).await", "self.launch(remote, params, local_address).await")
 patch(web, "async fn launch(\n\t\t&self,", "async fn launch(\n\t\t&self, remote: SocketAddr,")
 patch(web, ".initialize_session(SessionContext {", ".initialize_session(SessionContext { rm10_peer: remote,")
@@ -72,6 +88,25 @@ patch("session/manager.rs", "guard.keys_tx = Some(tx);",
 for action in ("self.resume(params, local_address).await", "self.cancel().await"):
     patch(web, action, 'if !super::rm10_allowed(remote) { return Ok(unauthorized("Not the active viewer.")); } ' + action)
 patch(web, "=> self.unpair(params).await,", "=> { if let Some(err) = self.verify_paired_client(&peer_cert_fingerprint) { return Ok(err); } self.unpair(params).await },", 2)
+patch(
+    web,
+    """\t\t\t\t(&Method::GET, "/cancel") => {""",
+    """\t\t\t\t(&Method::GET, "/rm10/rate") | (&Method::POST, "/rm10/rate") => {
+\t\t\t\t\tif let Some(resp) = self.verify_paired_client(&peer_cert_fingerprint) {
+\t\t\t\t\t\treturn Ok(resp);
+\t\t\t\t\t}
+\t\t\t\t\tsuper::inband::handle_rate(remote, params).await
+\t\t\t\t},
+\t\t\t\t(&Method::GET, "/rm10/board/status")
+\t\t\t\t| (&Method::POST, "/rm10/board/video")
+\t\t\t\t| (&Method::POST, "/rm10/board/rgb") => {
+\t\t\t\t\tif let Some(resp) = self.verify_paired_client(&peer_cert_fingerprint) {
+\t\t\t\t\t\treturn Ok(resp);
+\t\t\t\t\t}
+\t\t\t\t\tsuper::inband::handle_board(request.uri().path(), params).await
+\t\t\t\t},
+\t\t\t\t(&Method::GET, "/cancel") => {""",
+)
 control = "session/stream/control/mod.rs"
 patch(
     control,
@@ -143,6 +178,16 @@ patch(
 # encoder and input bridge receive the new client's actual stream parameters.
 patch(
     "session/manager.rs",
+    "\tfeedback_rx: crossbeam_channel::Receiver<FeedbackCommand>,\n\tactive_video_context: Arc<std::sync::Mutex<Option<VideoStreamContext>>>,\n}",
+    "\tfeedback_rx: crossbeam_channel::Receiver<FeedbackCommand>,\n\tactive_video_context: Arc<std::sync::Mutex<Option<VideoStreamContext>>>,\n\tresume_lock: Arc<Mutex<()>>,\n}",
+)
+patch(
+    "session/manager.rs",
+    "\t\t\tfeedback_rx,\n\t\t\tactive_video_context,\n\t\t})",
+    "\t\t\tfeedback_rx,\n\t\t\tactive_video_context,\n\t\t\tresume_lock: Arc::new(Mutex::new(())),\n\t\t})",
+)
+patch(
+    "session/manager.rs",
     """\t\tlet guard = self.inner.lock().await;
 
 \t\tif guard.session.is_none() {
@@ -157,7 +202,8 @@ patch(
 \t\t}
 
 \t\tOk(())""",
-    """        let mut context = self.get_session_context().await?.ok_or(())?;
+    """        let _resume_guard = self.resume_lock.lock().await;
+        let mut context = self.get_session_context().await?.ok_or(())?;
         context.keys = SessionKeys::Keys(keys);
         self.stop_session().await?;
         self.initialize_session(context).await?;

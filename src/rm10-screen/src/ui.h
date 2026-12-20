@@ -55,6 +55,7 @@ enum screen_id {
 	SCR_WEB_ACCESS,
 	SCR_BUTTON_RECOVERY,
 	SCR_FORGOT_PIN,
+	SCR_ML_PAIR,
 	SCR_COUNT
 };
 
@@ -287,6 +288,20 @@ bool btnrec_shown(void);
 void btnrec_sim(const struct button_recovery_view *v, bool hidden_by_back);
 /* Forgot PIN (forgot.c), the canvas board ForgotPin: the link on the PIN pad opens it, its Back is the PIN pad. */
 void forgot_build(void);
+
+/* Moonlight status and front-screen pairing PIN entry (mlpair.c). */
+struct ui_ml_ops {
+	bool (*submit_pin)(unsigned seq, const char *id, const char *pin);
+	void (*clear_pin)(void);
+};
+extern struct ui_ml_ops ui_ml_ops;
+void mlpair_build(void);
+void mlpair_update(const struct state *st);
+bool mlpair_active(void);
+bool mlpair_home(void);
+void mlpair_open(void);
+void main_ml_chip(bool on);
+void lock_ml_note(bool on);
 
 /* The setup screens (setup.c), built and updated with the others. */
 void setup_build(void);

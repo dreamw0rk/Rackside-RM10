@@ -1,7 +1,8 @@
 [Unit]
 Description=Prepare private RM10 Moonlight runtime
 ConditionPathExists=/userdata/system/rm10-hevc/enabled
-After=kvmd-state.service
+Wants=network-online.target
+After=kvmd-state.service network-online.target
 RequiresMountsFor=/userdata
 
 [Service]

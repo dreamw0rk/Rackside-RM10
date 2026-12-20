@@ -18,7 +18,7 @@ static struct lockout lo;  /* wrong PINs in this round, and waits since the last
 static bool save_failed;   /* the failures could not be written: no more tries until they can */
 static uint32_t wait_until;
 static enum text note;     /* T_COUNT: the mode's title */
-static bool web_note;      /* the line about a web request is up */
+static bool web_note, ml_note;  /* lines about a web request or Moonlight pairing */
 
 static struct {
 	lv_obj_t *icon_box, *title, *dots[PIN_LEN], *note, *forgot;
@@ -73,7 +73,7 @@ static void refresh(void)
 	lv_obj_set_hidden(lk.forgot, setting);      /* a new PIN is typed by someone who is in */
 	/* The column has no room for the lock, the link and a web request's line (in Portuguese it takes three lines):
 	 * the lock, which only decorates, gives way. In set mode it is the way back, and stays. */
-	lv_obj_set_hidden(lk.icon_box, web_note && !setting);
+	lv_obj_set_hidden(lk.icon_box, (web_note || ml_note) && !setting);
 	lv_obj_clean(lk.icon_box);
 	icon_create(lk.icon_box, setting ? ICON_BACK : ICON_LOCK, 28, setting ? C_INK : C_MUTED, 2);
 	lv_obj_set_clickable(lk.icon_box, setting);
@@ -232,14 +232,30 @@ void lock_new_pin(enum screen_id back_to)
 	refresh();
 }
 
+static void sync_lock_note(void)
+{
+	if (!lk.note)
+		return;
+	lv_label_set_text(lk.note, tx(web_note ? T_WEB_LOCKED_NOTE : T_ML_PAIR_LOCKED));
+	lv_obj_set_hidden(lk.note, !(web_note || ml_note));
+}
+
 void lock_web_note(bool on)
 {
 	bool changed = web_note != on;
 
 	web_note = on;
-	if (!lk.note)
-		return;
-	lv_obj_set_hidden(lk.note, !on);
+	sync_lock_note();
+	if (changed)
+		refresh();
+}
+
+void lock_ml_note(bool on)
+{
+	bool changed = ml_note != on;
+
+	ml_note = on;
+	sync_lock_note();
 	if (changed)
 		refresh();
 }
@@ -336,7 +352,9 @@ void lock_build(void)
 	lv_obj_set_width(lk.note, 118);
 	lv_obj_set_style_text_align(lk.note, LV_TEXT_ALIGN_CENTER, 0);
 	lv_label_set_long_mode(lk.note, LV_LABEL_LONG_MODE_WRAP);
-	lv_obj_set_hidden(lk.note, !web_note);   /* built again (a language change) with a request waiting */
+	lv_obj_set_hidden(lk.note, !(web_note || ml_note));   /* built again (a language change) with a request waiting */
+	if (ml_note && !web_note)
+		lv_label_set_text(lk.note, tx(T_ML_PAIR_LOCKED));
 
 	grid = ui_box(scr);
 	lv_obj_set_height(grid, LV_PCT(100));

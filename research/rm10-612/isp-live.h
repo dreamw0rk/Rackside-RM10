@@ -2,6 +2,7 @@
 // One ISP write, one imported DMA-BUF, one VEPU511 HEVC job per picture.
 #pragma once
 #include "isp-phase.h"
+#include "live-rate.h"
 #ifdef VE_ADAPTIVE
 #include "dual422/adaptive.h"
 #endif
@@ -44,6 +45,11 @@ static unsigned live_mode(unsigned requested,uint64_t previous_sof) {
 }
 
 static _Atomic int isp_watch;
+static volatile sig_atomic_t live_stop;
+static void live_signal(int sig) {
+    (void)sig;
+    live_stop=1;
+}
 static void *report_live(void *unused) {
     (void)unused;
     while (isp_watch) {
@@ -59,7 +65,21 @@ static void *report_live(void *unused) {
     }
     return NULL;
 }
-#include "live-rate.h"
+static void live_cleanup(struct live_rate *live,Encoder *enc,
+#ifdef VE_ADAPTIVE
+                         struct enhancement *extra,
+#endif
+                         int dma,int fd,uint8_t *out,int wire_fd) {
+    if(live && live->fd>=0) { close(live->fd); unlink(live->path); live->fd=-1; }
+    if(enc) ve_free(enc);
+#ifdef VE_ADAPTIVE
+    if(extra) side_finish(extra);
+#endif
+    if(dma>=0) close(dma);
+    if(fd>=0) stop_wrap(fd);
+    free(out);
+    if(wire_fd>=0) close(wire_fd);
+}
 // Keep the larger limit private to live capture. Other probes also use
 // number() for file descriptors, register selectors and buffer indices.
 static int isp_live(const char *length,const char *dest,int refresh) {
@@ -82,6 +102,10 @@ static int isp_live(const char *length,const char *dest,int refresh) {
     int local=!strcmp(dest,"verify");
     CHECK(node && fdstr && setting_id);
     CHECK((local || !strcmp(dest,"direct")) && signal(SIGPIPE,SIG_IGN)!=SIG_ERR);
+    live_stop=0;
+    struct sigaction sa={.sa_handler=live_signal};
+    sigemptyset(&sa.sa_mask);
+    CHECK(!sigaction(SIGTERM,&sa,NULL) && !sigaction(SIGINT,&sa,NULL));
     gate=number(fdstr);
     unsigned variant=number(setting_id);
     CHECK(gate>2 && (variant==69 || variant==70) && !ioctl(gate,RM10_VARIANT,&variant));
@@ -94,7 +118,7 @@ static int isp_live(const char *length,const char *dest,int refresh) {
     }
     struct enhancement *extra=session ? side_start(tune) : NULL;
 #endif
-    Encoder *enc=ve_create_parts(W,H,265,kbps,60,23);
+    Encoder *enc=ve_create_parts(W,H,265,kbps,60,(((H+31)/32)+1)/2);
     uint8_t *out=malloc(FULL);
     CHECK(enc && out);
     if(refresh) { refresh_roi(enc,704); puts("refresh 704 18"); }
@@ -120,6 +144,7 @@ static int isp_live(const char *length,const char *dest,int refresh) {
     uint64_t total=0, gaps=0, early=0;
     int ended=0;
     for(uint64_t i=0;session || i<(uint64_t)frames;i++) {
+        if(live_stop) ended=1;
         int force=live.refresh;
         live.refresh=0;
         if(!local && !ended) {
@@ -186,9 +211,18 @@ static int isp_live(const char *length,const char *dest,int refresh) {
                     x.final,x.irq_ctrl,x.mid_isp,x.mid_src);
             // ST_ENC[20] alone after a skipped picture. Discard the job.
             // Only a complete new qualification after disconnect may rearm.
-            if(session && prev && x.seq-prev>1 && r.starts==1 && !r.held &&
-               !r.unblock && (r.irq&1) && r.errors==(1u<<20)) exit(75);
-            exit(1);
+            int rc=(session && prev && x.seq-prev>1 && r.starts==1 && !r.held &&
+                !r.unblock && (r.irq&1) && r.errors==(1u<<20)) ? 75 : 1;
+            if(local) {
+                isp_watch=0;
+                pthread_join(watcher,NULL);
+            }
+            live_cleanup(&live,enc,
+#ifdef VE_ADAPTIVE
+                         extra,
+#endif
+                         dma,fd,out,wire);
+            exit(rc);
         }
         CHECK(x.sof<=r.start && r.start<x.fe && r.finish>r.start && r.finish<=(uint64_t)end);
         CHECK(!parts.prefix.n || (uint64_t)parts.prefix.sof==x.sof);
@@ -215,22 +249,18 @@ static int isp_live(const char *length,const char *dest,int refresh) {
 #endif
             publish(x.seq,x.sof,end,out,n,key,NULL,parts.prefix.n);
             if(wire<0) ended=1;
-            else if(live.fd>=0 && !(total%8)) rate_boundary(&live,enc);
+            else if(live.fd>=0) rate_boundary(&live,enc);
         }
     }
     if(local) {
         isp_watch=0;
         CHECK(!pthread_join(watcher,NULL));
     }
-    if(live.fd>=0) { close(live.fd); unlink(live.path); }
-    ve_free(enc);
+    live_cleanup(&live,enc,
 #ifdef VE_ADAPTIVE
-    side_finish(extra);
+                 extra,
 #endif
-    close(dma);
-    stop_wrap(fd);
-    free(out);
-    if(wire>=0)close(wire);
+                 dma,fd,out,wire);
     if(session)
         fprintf(stderr,"ISP HEVC kbps=%d frames=%" PRIu64 " split=%" PRIu64 " skipped=%" PRIu64 "\n",
                 kbps,total,early,gaps);

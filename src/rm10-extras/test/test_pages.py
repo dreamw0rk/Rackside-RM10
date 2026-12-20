@@ -437,6 +437,25 @@ class PagesTest(unittest.TestCase):
                 body.return_value = {"action": action}
                 asyncio.run(routes["POST"](None))
                 out.assert_called_with("sudo", "-n", system.SYS, "moonlight", action)
+            body.return_value = {
+                "action": "video",
+                "video": {"resolution": "2304x1440", "adaptive": 1, "cap": 0,
+                          "boost": 9, "aux": 20, "idle": 150, "repeat": 5000, "wait": 0},
+            }
+            asyncio.run(routes["POST"](None))
+            out.assert_called_with("sudo", "-n", system.SYS, "moonlight",
+                                   "video.2304x1440.1.0.9.20.150.5000.0", timeout=150)
+
+    def test_out_handles_sudo_kill_permission_error(self) -> None:
+        proc = mock.Mock(returncode=None)
+        proc.communicate = mock.AsyncMock(side_effect=asyncio.TimeoutError())
+        proc.kill = mock.Mock(side_effect=PermissionError("setuid"))
+        proc.wait = mock.AsyncMock(return_value=-9)
+        with mock.patch.object(system.asyncio, "create_subprocess_exec",
+                               new_callable=mock.AsyncMock, return_value=proc):
+            with self.assertRaises(system.HelperError):
+                asyncio.run(system._out("sudo", "-n", "cmd", timeout=0.1))
+        proc.kill.assert_called_once()
 
     def test_system_routes(self) -> None:
         app = _App()

@@ -352,7 +352,7 @@ def check_target(mbps):
             "-i",
             args.identity,
             "root@" + host,
-            "od -An -tu4 /run/rm10-moonlight/state/hdmi.lease",
+            "od -An -N4 -tu4 /run/rm10-moonlight/state/hdmi.lease",
         ],
         timeout=8,
     )

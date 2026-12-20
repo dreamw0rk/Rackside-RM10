@@ -2,6 +2,7 @@
 mod direct;
 mod hdmi_audio;
 mod input;
+mod screen;
 use crossbeam_channel::{Receiver, Sender};
 use mooncrater::protocol::{
     config::Config,
@@ -42,8 +43,8 @@ struct Media {
     child: Option<Child>,
     mode: Arc<AtomicU8>,
     stop: Arc<AtomicBool>,
-    video: JoinHandle<()>,
-    audio: JoinHandle<()>,
+    video: Option<JoinHandle<()>>,
+    audio: Option<JoinHandle<()>>,
 }
 impl Drop for Media {
     fn drop(&mut self) {
@@ -52,12 +53,25 @@ impl Drop for Media {
             let _ = child.kill();
             let _ = child.wait();
         }
-        for t in [&self.video, &self.audio] {
-            while !t.is_finished() {
-                thread::sleep(Duration::from_millis(1))
-            }
+        if let Some(t) = self.video.take() {
+            let _ = t.join();
+        }
+        if let Some(t) = self.audio.take() {
+            let _ = t.join();
         }
     }
+}
+fn read_au(pipe: &mut impl Read, len: usize) -> io::Result<Vec<u8>> {
+    let mut data = mooncrater::rm10::AU.take(len);
+    let got = Read::by_ref(pipe).take(len as u64).read_to_end(&mut data)?;
+    if got != len {
+        mooncrater::rm10::AU.put(data);
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "short AU read",
+        ));
+    }
+    Ok(data)
 }
 fn forward(
     mut pipe: impl Read,
@@ -98,8 +112,7 @@ fn forward(
         } else {
             (None, None)
         };
-        let mut data = mooncrater::rm10::AU.get(len);
-        pipe.read_exact(&mut data)?;
+        let data = read_au(&mut pipe, len)?;
         let arrived = now_us();
         let age = arrived.saturating_sub(us);
         index += 1;
@@ -128,6 +141,8 @@ fn forward(
                 wait_key = true;
                 requested = true
             }
+        } else {
+            mooncrater::rm10::AU.put(data);
         }
         if let Some(file) = &mut timing {
             if index <= 75000 {
@@ -149,8 +164,7 @@ fn forward(
                 requested = false;
                 continue;
             }
-            let mut bytes = mooncrater::rm10::AU.get(n);
-            pipe.read_exact(&mut bytes)?;
+            let bytes = read_au(&mut pipe, n)?;
             if complete.try_send(bytes).is_err() && !wait_key {
                 wait_key = true;
                 requested = true;
@@ -237,19 +251,23 @@ fn spawn_media(
                 samples: capture.frame(channels),
                 capture_ts: Instant::now(),
             });
-            tick += Duration::from_millis(10);
-            if tick < Instant::now() {
-                tick = Instant::now()
+            if capture.is_live() {
+                tick = Instant::now();
+            } else {
+                tick += Duration::from_millis(10);
+                if tick < Instant::now() {
+                    tick = Instant::now()
+                }
+                thread::sleep(tick.saturating_duration_since(Instant::now()));
             }
-            thread::sleep(tick.saturating_duration_since(Instant::now()));
         }
     });
     Ok(Media {
         mode,
         child,
         stop,
-        video,
-        audio,
+        video: Some(video),
+        audio: Some(audio),
     })
 }
 fn main() {
@@ -272,7 +290,8 @@ fn main() {
         supported_codecs: Some(CODEC_HEVC),
         hdr_supported: false,
         pairing_callback: Some(Arc::new(move |req| {
-            let _ = ptx.try_send(req.unique_id);
+            let ip = req.client_ip.map(|ip| ip.to_string()).unwrap_or_default();
+            let _ = ptx.try_send((req.unique_id, ip));
         })),
     };
     let srv = ProtocolServer::start(cfg, opts).expect("GameStream startup failed");
@@ -285,7 +304,47 @@ fn main() {
     // or subscribe to frame stats in a live HDMI session.
     let mut stats = (!live).then(|| srv.session_manager().bench_stats_receiver());
     let mut log = None::<fs::File>;
-    let mut pair = None;
+    let mut pair: Option<(u32, String, String, Instant, u64)> = None;
+    let mut pair_seq: u32 = 0;
+    let mut last_consumed_seq: u32 = 0;
+    let mut active_dims: (u32, u32, u32) = (0, 0, 0);
+    let mut last_status_write = Instant::now() - Duration::from_secs(2);
+    let status_path = std::path::Path::new(screen::STATUS_FILE);
+    let publish_status = |active_dims: (u32, u32, u32),
+                          has_media: bool,
+                          pair: &Option<(u32, String, String, Instant, u64)>| {
+        let (pseq, pid, pip, pexp) = match pair {
+            Some((seq, id, ip, _, exp)) => (*seq, id.clone(), ip.clone(), *exp),
+            None => (0, String::new(), String::new(), 0),
+        };
+        let snap = screen::StatusSnapshot {
+            active: has_media,
+            width: if has_media { active_dims.0 } else { 0 },
+            height: if has_media { active_dims.1 } else { 0 },
+            fps: if has_media { active_dims.2 } else { 0 },
+            kbps: if has_media {
+                mooncrater::rm10::TARGET_KBPS.load(Ordering::Acquire)
+            } else {
+                0
+            },
+            rtt_ms: if has_media {
+                mooncrater::rm10::LINK_RTT_MS.load(Ordering::Acquire)
+            } else {
+                0
+            },
+            gaps: if has_media {
+                mooncrater::rm10::LINK_GAPS.load(Ordering::Acquire)
+            } else {
+                0
+            },
+            pair_seq: pseq,
+            pair_id: pid,
+            pair_ip: pip,
+            pair_expires: pexp,
+        };
+        screen::write_status(status_path, &snap);
+    };
+    publish_status(active_dims, false, &pair);
     eprintln!("RM10 listening, HEVC Main 1080p60/1200p60/1440p60, keyboard + mouse in HDMI mode");
     loop {
         if let (Some(stats), Some(file)) = (&mut stats, &mut log) {
@@ -303,25 +362,55 @@ fn main() {
                 );
             }
         }
-        if let Ok(id) = prx.try_recv() {
-            pair = Some((id, Instant::now()));
+        if let Ok((id, ip)) = prx.try_recv() {
+            pair_seq = pair_seq.wrapping_add(1).max(1);
+            let expires = screen::boot_seconds().saturating_add(screen::PAIR_TIMEOUT_S);
+            pair = Some((pair_seq, id, ip, Instant::now(), expires));
+            publish_status(active_dims, media.is_some(), &pair);
+            last_status_write = Instant::now();
             eprintln!("Waiting for local pairing approval");
         }
-        if let Some((id, since)) = &pair {
-            if since.elapsed().as_secs() > 45 {
-                pair = None
+        if let Some((seq, id, _, since, _)) = &pair {
+            if since.elapsed().as_secs() > screen::PAIR_TIMEOUT_S {
+                pair = None;
+                publish_status(active_dims, media.is_some(), &pair);
+                last_status_write = Instant::now();
             } else if let Ok(pin) = fs::read_to_string("pin") {
                 let _ = fs::remove_file("pin");
                 let pin = pin.trim();
                 if pin.len() == 4 && pin.bytes().all(|b| b.is_ascii_digit()) {
                     let _ = srv.register_pin(id, pin);
                 }
+                last_consumed_seq = *seq;
                 pair = None;
+                publish_status(active_dims, media.is_some(), &pair);
+                last_status_write = Instant::now();
+            } else if *seq != last_consumed_seq
+                && let Some(pin) = screen::read_screen_pin(std::path::Path::new(screen::PIN_FILE), *seq, id)
+            {
+                let _ = srv.register_pin(id, &pin);
+                last_consumed_seq = *seq;
+                pair = None;
+                publish_status(active_dims, media.is_some(), &pair);
+                last_status_write = Instant::now();
             }
         }
-        if media.as_ref().is_some_and(|m| m.video.is_finished()) {
+        if media
+            .as_ref()
+            .is_some_and(|m| m.video.as_ref().is_some_and(|t| t.is_finished()))
+        {
             drop(bridge.take());
             drop(media.take());
+            active_dims = (0, 0, 0);
+            mooncrater::rm10::TARGET_KBPS.store(0, Ordering::Release);
+            mooncrater::rm10::LINK_RTT_MS.store(0, Ordering::Release);
+            mooncrater::rm10::LINK_GAPS.store(0, Ordering::Release);
+            publish_status(active_dims, false, &pair);
+            last_status_write = Instant::now();
+        }
+        if media.is_some() && last_status_write.elapsed() >= Duration::from_secs(1) {
+            publish_status(active_dims, true, &pair);
+            last_status_write = Instant::now();
         }
         if let (Some(hid), Some(m)) = (bridge.as_mut(), media.as_ref()) {
             hid.poll(SIZES[m.mode.load(Ordering::Relaxed) as usize]);
@@ -353,6 +442,18 @@ fn main() {
                     && v.encrypt_video
                 {
                     let kbps = target_kbps(v.bitrate);
+                    mooncrater::rm10::TARGET_KBPS.store(kbps as u32, Ordering::Release);
+                    mooncrater::rm10::FRAME_NS.store(
+                        if v.width == 3440 {
+                            25_000_000
+                        } else {
+                            16_666_667
+                        },
+                        Ordering::Release,
+                    );
+                    mooncrater::rm10::PACKET_SIZE.store(v.packet_size as u32, Ordering::Release);
+                    mooncrater::rm10::LINK_RTT_MS.store(0, Ordering::Release);
+                    mooncrater::rm10::LINK_GAPS.store(0, Ordering::Release);
                     eprintln!("HEVC target {kbps} kbps");
                     if let Some(rx) = &mut stats {
                         while rx.try_recv().is_ok() {}
@@ -373,6 +474,9 @@ fn main() {
                     ) {
                         Ok(m) => {
                             media = Some(m);
+                            active_dims = (v.width, v.height, v.fps);
+                            publish_status(active_dims, true, &pair);
+                            last_status_write = Instant::now();
                             if live {
                                 bridge = Some(input::Bridge::new((v.width, v.height)));
                             }
@@ -386,6 +490,12 @@ fn main() {
             Ok(SessionEvent::Stopped) => {
                 drop(bridge.take());
                 drop(media.take());
+                active_dims = (0, 0, 0);
+                mooncrater::rm10::TARGET_KBPS.store(0, Ordering::Release);
+                mooncrater::rm10::LINK_RTT_MS.store(0, Ordering::Release);
+                mooncrater::rm10::LINK_GAPS.store(0, Ordering::Release);
+                publish_status(active_dims, false, &pair);
+                last_status_write = Instant::now();
                 for _ in input.try_iter().take(1024) {}
                 log = None;
                 eprintln!("Session ended");

@@ -1333,3 +1333,184 @@ void web_reset_ack(struct web_reset *w)
 	if (w->state >= WR_DONE)
 		w->state = WR_IDLE;
 }
+
+static bool ml_id_ok(const char *s)
+{
+	size_t n = 0;
+
+	if (!s || !s[0])
+		return false;
+	for (; s[n]; n++) {
+		unsigned char c = (unsigned char)s[n];
+
+		if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '-' ||
+		      c == '_'))
+			return false;
+	}
+	return n <= 32;
+}
+
+static bool ml_ip_ok(const char *s)
+{
+	size_t n = 0;
+
+	if (!s)
+		return false;
+	for (; s[n]; n++) {
+		unsigned char c = (unsigned char)s[n];
+
+		if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f') || c == '.' ||
+		      c == ':'))
+			return false;
+	}
+	return n <= 45;
+}
+
+static bool ml_read_bool(const char **p, bool *out)
+{
+	if (skip_text(p, "true")) {
+		*out = true;
+		return true;
+	}
+	if (skip_text(p, "false")) {
+		*out = false;
+		return true;
+	}
+	return false;
+}
+
+static bool ml_read_uint(const char **p, unsigned long long max_val, unsigned long long *out)
+{
+	const char *q = *p;
+	unsigned long long n = 0;
+
+	if (*q < '0' || *q > '9')
+		return false;
+	while (*q >= '0' && *q <= '9') {
+		unsigned d = (unsigned)(*q++ - '0');
+
+		if (n > (max_val - d) / 10)
+			return false;
+		n = n * 10 + d;
+	}
+	*p = q;
+	*out = n;
+	return true;
+}
+
+bool ml_status_parse(const char *text, struct ml_status *out)
+{
+	struct ml_status s;
+	unsigned long long width, height, fps, kbps, rtt_ms, gaps, pair_seq, pair_expires;
+	const char *p = text;
+
+	memset(&s, 0, sizeof(s));
+	memset(out, 0, sizeof(*out));
+	if (!text)
+		return false;
+	if (!skip_text(&p, "{\"running\":") || !ml_read_bool(&p, &s.running) ||
+	    !skip_text(&p, ",\"active\":") || !ml_read_bool(&p, &s.active) ||
+	    !skip_text(&p, ",\"width\":") || !ml_read_uint(&p, 16384, &width) ||
+	    !skip_text(&p, ",\"height\":") || !ml_read_uint(&p, 16384, &height) ||
+	    !skip_text(&p, ",\"fps\":") || !ml_read_uint(&p, 240, &fps) ||
+	    !skip_text(&p, ",\"kbps\":") || !ml_read_uint(&p, 500000, &kbps) ||
+	    !skip_text(&p, ",\"rtt_ms\":") || !ml_read_uint(&p, 60000, &rtt_ms) ||
+	    !skip_text(&p, ",\"gaps\":") || !ml_read_uint(&p, 1000000, &gaps) ||
+	    !skip_text(&p, ",\"pair_seq\":") || !ml_read_uint(&p, 0xffffffffULL, &pair_seq) ||
+	    !skip_text(&p, ",\"pair_id\":") || !json_string(&p, s.pair.id, sizeof(s.pair.id)) ||
+	    !skip_text(&p, ",\"pair_ip\":") || !json_string(&p, s.pair.ip, sizeof(s.pair.ip)) ||
+	    !skip_text(&p, ",\"pair_expires\":") || !ml_read_uint(&p, 9999999999ULL, &pair_expires) ||
+	    !skip_text(&p, "}") || (*p == '\n' && p[1]) || (*p && *p != '\n'))
+		return false;
+	if (!ml_ip_ok(s.pair.ip))
+		return false;
+	if (pair_seq > 0) {
+		if (!ml_id_ok(s.pair.id) || pair_expires == 0)
+			return false;
+		s.pair.pending = true;
+		s.pair.seq = (unsigned)pair_seq;
+		s.pair.expires_at = (double)pair_expires;
+	} else {
+		s.pair.id[0] = '\0';
+		s.pair.ip[0] = '\0';
+	}
+	s.width = (int)width;
+	s.height = (int)height;
+	s.fps = (int)fps;
+	s.kbps = (int)kbps;
+	s.rtt_ms = (int)rtt_ms;
+	s.gaps = (int)gaps;
+	*out = s;
+	return true;
+}
+
+void format_moonlight(char *buf, size_t len, const struct state *st, enum lang lang)
+{
+	const char *mode;
+
+	(void)lang;
+	if (!len)
+		return;
+	switch (st->ml_mode) {
+	case ML_RGB:
+		mode = "RGB 4:4:4";
+		break;
+	case ML_DVBM:
+		mode = "DVBM";
+		break;
+	case ML_NORMAL:
+		mode = "NORMAL";
+		break;
+	case ML_OFF:
+	default:
+		buf[0] = '\0';
+		return;
+	}
+	if (st->ml_session && st->ml_kbps > 0) {
+		int mbps = (st->ml_kbps + 500) / 1000;
+
+		if (mbps < 1)
+			mbps = 1;
+		snprintf(buf, len, "ML · %s · %d Mb/s", mode, mbps);
+	} else {
+		snprintf(buf, len, "ML · %s", mode);
+	}
+}
+
+int ml_pair_left(const struct ml_pair *p, double now)
+{
+	double left;
+
+	if (!p || !p->pending)
+		return 0;
+	left = p->expires_at - now;
+	if (!(left > 0))
+		return 0;
+	return left > ML_PAIR_TIMEOUT_S ? ML_PAIR_TIMEOUT_S : (int)(left + 0.999999);
+}
+
+enum ml_pair_view ml_pair_view_of(const struct ml_pair *p, double now, bool locked, bool entering, unsigned dismissed_seq)
+{
+	if (!p || !p->pending || !p->seq || !ml_id_ok(p->id) || !ml_pair_left(p, now))
+		return MLP_NONE;
+	if (locked)
+		return MLP_NOTE;
+	if (dismissed_seq && p->seq == dismissed_seq)
+		return MLP_NONE;
+	return entering ? MLP_WAIT : MLP_PROMPT;
+}
+
+bool ml_pin_format(char *buf, size_t len, unsigned seq, const char *id, const char *pin)
+{
+	int n;
+
+	if (!buf || !len || !seq || !ml_id_ok(id) || !pin_valid(pin))
+		return false;
+	n = snprintf(buf, len, "%u %s %s\n", seq, id, pin);
+	return n > 0 && (size_t)n < len;
+}
+
+bool ml_capture_busy(bool ml_session, enum ml_mode mode)
+{
+	return ml_session || mode == ML_RGB;
+}

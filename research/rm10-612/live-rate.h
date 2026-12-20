@@ -24,7 +24,7 @@ static const char *const rate_keys[5]={
 static void rate_open(struct live_rate *s, int kbps, Encoder *v) {
     struct stat st;
     struct sockaddr_un addr={.sun_family=AF_UNIX};
-    if(kbps<10000 || kbps>60000 || lstat("/run/rm10-moonlight/state/hdmi.lease",&st) ||
+    if(kbps<1000 || kbps>60000 || lstat("/run/rm10-moonlight/state/hdmi.lease",&st) ||
        !S_ISREG(st.st_mode) || st.st_uid!=geteuid() || (st.st_mode&077) ||
        getrandom(&s->generation,8,GRND_NONBLOCK)!=8 || !s->generation) return;
     if(v->api->control(v->ctx,MPP_ENC_GET_CFG,v->cfg)) return;
@@ -64,17 +64,37 @@ static int rate_set(const struct live_rate *s,Encoder *v,uint32_t kbps,uint32_t 
 }
 #define RATE_V2 0x505a2100u
 static void rate_boundary(struct live_rate *s,Encoder *v) {
-    struct sockaddr_un addr={0};
-    socklen_t len=sizeof addr;
-    struct { uint64_t generation; uint32_t kbps, mode; } req;
-    ssize_t n=recvfrom(s->fd,&req,sizeof req,MSG_DONTWAIT|MSG_TRUNC,(struct sockaddr *)&addr,&len);
-    if(n!=sizeof req || len!=offsetof(struct sockaddr_un,sun_path)+6 || addr.sun_path[0]) return;
-    if(req.mode && (req.mode<RATE_V2 || req.mode>RATE_V2+2)) return;
+    struct { uint64_t generation; uint32_t kbps, mode; } req, chosen={0};
+    struct sockaddr_un addr={0}, chosen_addr={0};
+    socklen_t chosen_len=0;
+    int have=0;
+    for(unsigned i=0;i<8;i++) {
+        socklen_t len=sizeof addr;
+        ssize_t n=recvfrom(s->fd,&req,sizeof req,MSG_DONTWAIT|MSG_TRUNC,(struct sockaddr *)&addr,&len);
+        if(n<0) {
+            if(errno==EINTR) continue;
+            break;
+        }
+        if(n!=sizeof req || len!=offsetof(struct sockaddr_un,sun_path)+6 || addr.sun_path[0]) continue;
+        if(req.mode && (req.mode<RATE_V2 || req.mode>RATE_V2+2)) continue;
+        uint32_t level=req.mode&3u;
+        if(!req.generation && !req.kbps) {
+            if(level) continue;
+        } else {
+            uint32_t min_kbps=(level || s->cap<10000u) ? 1000u : 10000u;
+            if(req.generation!=s->generation || req.kbps<min_kbps || req.kbps>s->cap) continue;
+        }
+        chosen=req;
+        chosen_addr=addr;
+        chosen_len=len;
+        have=1;
+    }
+    if(!have) return;
+    req=chosen;
+    addr=chosen_addr;
+    socklen_t len=chosen_len;
     uint32_t level=req.mode&3u;
-    if(!req.generation && !req.kbps) {
-        if(level) return;
-    } else {
-        if(req.generation!=s->generation || req.kbps<(level?1000u:10000u) || req.kbps>s->cap) return;
+    if(req.generation || req.kbps) {
         int tune=level!=s->level;
         if(req.kbps!=s->current || tune) {
             if(rate_set(s,v,req.kbps,level,tune)) {

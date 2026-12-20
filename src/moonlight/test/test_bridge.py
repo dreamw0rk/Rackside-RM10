@@ -51,7 +51,7 @@ class Tests(unittest.TestCase):
         module = types.SimpleNamespace(Memsink=lambda *a, **k: sink)
         with (
             patch.dict(sys.modules, ustreamer=module),
-            patch.object(source.Path, "touch"),
+            patch.object(source, "refresh_lease"),
             patch.object(source.time, "monotonic", return_value=100),
             patch.object(source.os, "read", return_value=b""),
         ):
@@ -107,13 +107,21 @@ class Tests(unittest.TestCase):
             previous = None
             for kbps in (20000, 40000, 60000, 20000):
                 source.publish_lease(lease, kbps)
-                self.assertEqual(lease.read_bytes(), struct.pack("<I", kbps))
+                raw = lease.read_bytes()
+                self.assertEqual(len(raw), 16)
+                rate, magic, stamp = struct.unpack("<IIQ", raw)
+                self.assertEqual((rate, magic), (kbps, source.LEASE_MAGIC))
+                self.assertGreater(stamp, 0)
                 self.assertNotEqual(previous, lease.stat().st_ino)
                 previous = lease.stat().st_ino
+            source.refresh_lease(lease)
+            rate, magic, refreshed = struct.unpack("<IIQ", lease.read_bytes())
+            self.assertEqual((rate, magic), (20000, source.LEASE_MAGIC))
+            self.assertGreaterEqual(refreshed, stamp)
             for kbps in (0, -1, 999, 60001):
                 with self.assertRaises(ValueError):
                     source.publish_lease(lease, kbps)
-            self.assertEqual(lease.read_bytes(), struct.pack("<I", 20000))
+            self.assertEqual(struct.unpack("<II", lease.read_bytes()[:8]), (20000, source.LEASE_MAGIC))
 
     def test_qhd_rollback(self):
         # Run the exact SSH entry point against temporary files and mock services.

@@ -1,0 +1,302 @@
+diff --git a/drivers/gpu/drm/rockchip/dw-mipi-dsi-rockchip.c b/drivers/gpu/drm/rockchip/dw-mipi-dsi-rockchip.c
+index 71174f0..d7e02af 100644
+--- a/drivers/gpu/drm/rockchip/dw-mipi-dsi-rockchip.c
++++ b/drivers/gpu/drm/rockchip/dw-mipi-dsi-rockchip.c
+@@ -1599,8 +1599,13 @@ static int dw_mipi_dsi_rockchip_probe(struct platform_device *pdev)
+ 		dsi->disable_hold_mode = true;
+ 
+ 	dsi->te_gpio = devm_gpiod_get_optional(dev, "te", GPIOD_IN);
+-	if (IS_ERR(dsi->te_gpio))
++	if (IS_ERR(dsi->te_gpio)) {
++		ret = PTR_ERR(dsi->te_gpio);
++		if (ret == -EPROBE_DEFER)
++			return ret;
++		DRM_DEV_ERROR(dev, "failed to get TE GPIO: %d\n", ret);
+ 		dsi->te_gpio = NULL;
++	}
+ 
+ 	if (dsi->te_gpio) {
+ 		ret = devm_request_irq(dev, gpiod_to_irq(dsi->te_gpio),
+diff --git a/drivers/gpu/drm/rockchip/rockchip_drm_vop.c b/drivers/gpu/drm/rockchip/rockchip_drm_vop.c
+index fb221ad..0a1d6f9 100644
+--- a/drivers/gpu/drm/rockchip/rockchip_drm_vop.c
++++ b/drivers/gpu/drm/rockchip/rockchip_drm_vop.c
+@@ -1921,16 +1921,17 @@ static void __maybe_unused vop_wb_disable(struct vop *vop)
+ static void vop_crtc_load_lut(struct drm_crtc *crtc)
+ {
+ 	struct vop *vop = to_vop(crtc);
++	unsigned long flags;
+ 	int i, dle, lut_idx = 0;
+ 
+ 	if (!vop->is_enabled || !vop->lut || !vop->lut_regs)
+ 		return;
+ 
+ 	if (!VOP_CTRL_SUPPORT(vop, update_gamma_lut)) {
+-		spin_lock(&vop->reg_lock);
++		spin_lock_irqsave(&vop->reg_lock, flags);
+ 		VOP_CTRL_SET(vop, dsp_lut_en, 0);
+ 		vop_cfg_done(vop);
+-		spin_unlock(&vop->reg_lock);
++		spin_unlock_irqrestore(&vop->reg_lock, flags);
+ 
+ #define CTRL_GET(name) VOP_CTRL_GET(vop, name)
+ 		readx_poll_timeout(CTRL_GET, dsp_lut_en,
+@@ -1942,14 +1943,14 @@ static void vop_crtc_load_lut(struct drm_crtc *crtc)
+ 	for (i = 0; i < vop->lut_len; i++)
+ 		vop_write_lut(vop, i << 2, vop->lut[i]);
+ 
+-	spin_lock(&vop->reg_lock);
++	spin_lock_irqsave(&vop->reg_lock, flags);
+ 
+ 	VOP_CTRL_SET(vop, dsp_lut_en, 1);
+ 	VOP_CTRL_SET(vop, update_gamma_lut, 1);
+ 	vop_cfg_done(vop);
+ 	vop->lut_active = true;
+ 
+-	spin_unlock(&vop->reg_lock);
++	spin_unlock_irqrestore(&vop->reg_lock, flags);
+ 
+ 	if (VOP_CTRL_SUPPORT(vop, update_gamma_lut)) {
+ 		readx_poll_timeout(CTRL_GET, lut_buffer_index,
+@@ -2188,7 +2189,7 @@ static void vop_crtc_atomic_disable(struct drm_crtc *crtc,
+ 	struct rockchip_crtc_state *s = to_rockchip_crtc_state(crtc->state);
+ 	int sys_status = drm_crtc_index(crtc) ?
+ 				SYS_STATUS_LCDC1 : SYS_STATUS_LCDC0;
+-	unsigned long status;
++	unsigned long status, flags;
+ 
+ 	WARN_ON(vop->event);
+ 
+@@ -2221,11 +2222,11 @@ static void vop_crtc_atomic_disable(struct drm_crtc *crtc,
+ 	reinit_completion(&vop->dsp_hold_completion);
+ 	vop_dsp_hold_valid_irq_enable(vop);
+ 
+-	spin_lock(&vop->reg_lock);
++	spin_lock_irqsave(&vop->reg_lock, flags);
+ 
+ 	VOP_CTRL_SET(vop, standby, 1);
+ 
+-	spin_unlock(&vop->reg_lock);
++	spin_unlock_irqrestore(&vop->reg_lock, flags);
+ 
+ 	if (!wait_for_completion_timeout(&vop->dsp_hold_completion,
+ 					 msecs_to_jiffies(200)))
+@@ -2233,7 +2234,9 @@ static void vop_crtc_atomic_disable(struct drm_crtc *crtc,
+ 
+ 	vop_dsp_hold_valid_irq_disable(vop);
+ 
++	spin_lock_irqsave(&vop->reg_lock, flags);
+ 	vop->is_enabled = false;
++	spin_unlock_irqrestore(&vop->reg_lock, flags);
+ 	if (vop->is_iommu_enabled) {
+ 		/*
+ 		 * vop standby complete, so iommu detach is safe.
+@@ -2474,6 +2477,7 @@ static void vop_plane_atomic_disable(struct drm_plane *plane,
+ 									   plane);
+ 	struct vop_win *win = to_vop_win(plane);
+ 	struct vop *vop = to_vop(old_state->crtc);
++	unsigned long flags;
+ 
+ 	if (!old_state->crtc)
+ 		return;
+@@ -2481,7 +2485,7 @@ static void vop_plane_atomic_disable(struct drm_plane *plane,
+ 	rockchip_drm_dbg_thread_info(vop->dev, VOP_DEBUG_PLANE, "disable win%d-area%d",
+ 				     win->win_id, win->area_id);
+ 
+-	spin_lock(&vop->reg_lock);
++	spin_lock_irqsave(&vop->reg_lock, flags);
+ 
+ 	vop_win_disable(vop, win);
+ 
+@@ -2493,7 +2497,7 @@ static void vop_plane_atomic_disable(struct drm_plane *plane,
+ 	if (vop->version == VOP_VERSION_PX30_LITE && win->win_id == 2)
+ 		VOP_WIN_SET(vop, win, yrgb_mst, 0);
+ 
+-	spin_unlock(&vop->reg_lock);
++	spin_unlock_irqrestore(&vop->reg_lock, flags);
+ }
+ 
+ static void vop_plane_setup_color_key(struct drm_plane *plane)
+@@ -2655,7 +2659,10 @@ static void vop_plane_atomic_update(struct drm_plane *plane,
+ 	dsp_st = dsp_sty << 16 | (dsp_stx & 0xffff);
+ 
+ 	s = to_rockchip_crtc_state(crtc->state);
+-	spin_lock(&vop->reg_lock);
++	{
++		unsigned long reg_flags;
++
++		spin_lock_irqsave(&vop->reg_lock, reg_flags);
+ 
+ 	VOP_WIN_SET(vop, win, format, vop_plane_state->format);
+ 
+@@ -2741,7 +2748,8 @@ static void vop_plane_atomic_update(struct drm_plane *plane,
+ 	}
+ 	VOP_WIN_SET(vop, win, enable, 1);
+ 	VOP_WIN_SET(vop, win, gate, 1);
+-	spin_unlock(&vop->reg_lock);
++		spin_unlock_irqrestore(&vop->reg_lock, reg_flags);
++	}
+ 
+ 	vop->enabled_win_mask |= BIT(win->win_id);
+ 
+@@ -2806,10 +2814,12 @@ static void vop_plane_atomic_async_update(struct drm_plane *plane,
+ 	swap(plane->state->fb, new_state->fb);
+ 
+ 	if (vop->is_enabled) {
++		unsigned long flags;
++
+ 		vop_plane_atomic_update(plane, state);
+-		spin_lock(&vop->reg_lock);
++		spin_lock_irqsave(&vop->reg_lock, flags);
+ 		vop_cfg_done(vop);
+-		spin_unlock(&vop->reg_lock);
++		spin_unlock_irqrestore(&vop->reg_lock, flags);
+ 
+ 		/*
+ 		 * A scanout can still be occurring, so we can't drop the
+@@ -3810,12 +3820,19 @@ out:
+ static void vop_crtc_te_handler(struct drm_crtc *crtc)
+ {
+ 	struct vop *vop;
++	unsigned long flags;
+ 
+ 	if (!crtc)
+ 		return;
+ 
+ 	vop = to_vop(crtc);
+ 
++	spin_lock_irqsave(&vop->reg_lock, flags);
++	if (!vop->is_enabled) {
++		spin_unlock_irqrestore(&vop->reg_lock, flags);
++		return;
++	}
++
+ 	if (vop->mcu_timing.mcu_pix_total) {
+ 		VOP_CTRL_SET(vop, mcu_frame_st, 1);
+ 	} else {
+@@ -3834,6 +3851,7 @@ static void vop_crtc_te_handler(struct drm_crtc *crtc)
+ 		VOP_CTRL_SET(vop, edpi_wms_fs, 1);
+ 		VOP_CTRL_SET(vop, edpi_wms_fs, 0);
+ 	}
++	spin_unlock_irqrestore(&vop->reg_lock, flags);
+ }
+ 
+ #if defined(CONFIG_ROCKCHIP_DRM_DEBUG)
+@@ -4940,8 +4958,9 @@ static void vop_cfg_update(struct drm_crtc *crtc,
+ 			to_rockchip_crtc_state(crtc->state);
+ 	struct vop *vop = to_vop(crtc);
+ 	const struct vop_data *vop_data = vop->data;
++	unsigned long flags;
+ 
+-	spin_lock(&vop->reg_lock);
++	spin_lock_irqsave(&vop->reg_lock, flags);
+ 
+ 	vop_update_csc(crtc);
+ 
+@@ -4970,7 +4989,7 @@ static void vop_cfg_update(struct drm_crtc *crtc,
+ 	if (vop_data->feature & VOP_FEATURE_OVERSCAN)
+ 		vop_post_config(crtc);
+ 
+-	spin_unlock(&vop->reg_lock);
++	spin_unlock_irqrestore(&vop->reg_lock, flags);
+ }
+ 
+ static bool vop_fs_irq_is_pending(struct vop *vop)
+diff --git a/drivers/input/touchscreen/spd2010.c b/drivers/input/touchscreen/spd2010.c
+index fc9cbd2..dabf833 100644
+--- a/drivers/input/touchscreen/spd2010.c
++++ b/drivers/input/touchscreen/spd2010.c
+@@ -64,7 +64,9 @@ struct spd2010 {
+ 	struct touchscreen_properties prop;
+ 	int irq;
+ 	struct delayed_work start_work;
++	struct delayed_work recover_work;
+ 	unsigned int tries;
++	unsigned int recover_tries;
+ 	bool ready;
+ 	bool checked;	/* Status reads carry a checksum once the controller runs */
+ };
+@@ -212,8 +214,33 @@ static void spd2010_restart(struct spd2010 *ts)
+ 	input_sync(ts->input);
+ 	spd2010_hw_reset(ts);
+ 	ret = spd2010_startup(ts);
+-	if (ret)
++	if (ret) {
+ 		dev_err(&ts->client->dev, "restart failed: %d\n", ret);
++		schedule_delayed_work(&ts->recover_work, HZ);
++	} else {
++		ts->recover_tries = 0;
++	}
++}
++
++static void spd2010_recover_work(struct work_struct *work)
++{
++	struct spd2010 *ts = container_of(to_delayed_work(work), struct spd2010, recover_work);
++	int ret;
++
++	if (!ts->ready)
++		return;
++	disable_irq(ts->irq);
++	spd2010_hw_reset(ts);
++	ret = spd2010_startup(ts);
++	enable_irq(ts->irq);
++	if (!ret) {
++		ts->recover_tries = 0;
++		return;
++	}
++	ts->recover_tries++;
++	dev_warn_ratelimited(&ts->client->dev, "recovery attempt %u failed: %d\n",
++			     ts->recover_tries, ret);
++	schedule_delayed_work(&ts->recover_work, ts->recover_tries < 10 ? HZ : 5 * HZ);
+ }
+ 
+ static bool spd2010_status_ok(const u8 *b)
+@@ -409,7 +436,8 @@ static void spd2010_start_work(struct work_struct *work)
+ 		ret = spd2010_bring_up(ts);
+ 	if (!ret)
+ 		return;
+-	if (ret != -ENXIO && ret != -EIO && ret != -ETIMEDOUT) {
++	if (ret != -ENXIO && ret != -EIO && ret != -ETIMEDOUT &&
++	    ret != -EINVAL && ret != -EAGAIN) {
+ 		dev_err(&ts->client->dev, "start failed: %d\n", ret);
+ 		return;
+ 	}
+@@ -441,6 +469,7 @@ static int spd2010_probe(struct i2c_client *client)
+ 		return dev_err_probe(dev, ts->irq, "no interrupt\n");
+ 
+ 	INIT_DELAYED_WORK(&ts->start_work, spd2010_start_work);
++	INIT_DELAYED_WORK(&ts->recover_work, spd2010_recover_work);
+ 	schedule_delayed_work(&ts->start_work, 0);
+ 	return 0;
+ }
+@@ -451,6 +480,8 @@ static void spd2010_remove(struct i2c_client *client)
+ 
+ 	cancel_delayed_work_sync(&ts->start_work);
+ 	if (ts->ready) {
++		disable_irq(ts->irq);
++		cancel_delayed_work_sync(&ts->recover_work);
+ 		free_irq(ts->irq, ts);
+ 		input_unregister_device(ts->input);
+ 	}
+@@ -461,8 +492,10 @@ static int spd2010_suspend(struct device *dev)
+ 	struct spd2010 *ts = dev_get_drvdata(dev);
+ 
+ 	cancel_delayed_work_sync(&ts->start_work);
+-	if (ts->ready)
++	if (ts->ready) {
+ 		disable_irq(ts->irq);
++		cancel_delayed_work_sync(&ts->recover_work);
++	}
+ 	return 0;
+ }
+ 
+@@ -475,7 +508,8 @@ static int spd2010_resume(struct device *dev)
+ 		return 0;
+ 	}
+ 	spd2010_hw_reset(ts);
+-	spd2010_startup(ts);
++	if (spd2010_startup(ts))
++		schedule_delayed_work(&ts->recover_work, HZ);
+ 	enable_irq(ts->irq);
+ 	return 0;
+ }

@@ -1,4 +1,4 @@
-# RM10 6.12 HEVC RC2.4
+# RM10 6.12 HEVC RC2.10.1 LAN
 
 This is an unsigned local Rackside OS 0.27.0 derivative. Keep the working
 6.1.172 slot, the original boot and recovery images, and an independently
@@ -19,12 +19,61 @@ data transfer on the RM10 and extended RC2.1 endurance remain untested.
   new integration paths. The earlier timing results used a separate boot.
   No performance result from that test establishes the latency of RC2.
 
+## Front panel
+
+On the RV1126B with a 24 MHz reference, the single-lane 456 Mbps
+SPD2010 panel uses the fixed divide-by-two PLL path from the 6.1 BSP.
+The 6.12 driver tried to program an extra divider at analog index 0x2a.
+The five-bit address field mapped it to 0x0a. With a feedback divider
+of 76, a line of 180 RGB888 pixels took about 5 µs on the wire. With
+38 it takes about 10 µs, including packet overhead. The line period
+stays near 32.6 µs in both cases.
+
+`rm10-dsi-phy.patch` selects the fixed divider for this mode and
+skips the aliased write. The build runs `test-dsi-phy.sh` against the
+patched driver with simulated registers before compiling the kernel.
+On a test RM10, the median line burst changed from 4.958 µs on RC2.10
+to 9.917 µs on RC2.10.1. The clock and menus were readable and touch
+input worked after reboot. Check the picture on the physical panel
+after boot and after touch wake. A valid framebuffer, TE pulses and the
+reported link bandwidth can all look normal with the wrong divider.
+
+## Board control
+
+The panel displays Moonlight status from `/run/rm10-moonlight/state/screen.json`.
+When pairing, start the request in Prizma, check the peer address on the
+unlocked RM10 panel and enter the four digits within 45 seconds. Approval
+uses the local panel or the existing SSH command. An established pairing
+does not need a new PIN after an update.
+
+The optional board API is disabled by default. Enabling it permits paired
+clients on the allowed network to read status, apply the shared HDMI profile
+and request RGB. Use only if all paired clients are trusted for these actions.
+To enable it on the board, create a root-owned, empty
+`/userdata/system/rm10-hevc/inband-control` file with mode 0600 and run
+`systemctl start rm10-hevc-ctl.socket`. To disable it, remove that file
+and stop both `rm10-hevc-ctl.socket` and `rm10-hevc-ctl.service`. The
+paired HTTPS client gets 404 when disabled. A live viewer blocks changes.
+An EDID change can briefly interrupt HDMI on all clients.
+
+The socket for the HID helper has a separate purpose. The existing
+`kvmd-localhid` account owns the private `mouse` directory and creates
+`bridge.sock` there. The Moonlight service can connect as group `kvmd`.
+The helper checks the client's UID and service cgroup before handling input.
+
 ## Build and verify offline
 
 Use the ARM64 Linux environment and pinned kernel from [README](README.md).
 Use new, empty staging directories. Build the native Hybrid and Moonlight
-artifacts in the source tree first. Use the three ARM64 probes described in
-[ISP.md](ISP.md) under the names `picture`, `synth` and `isp-source`.
+artifacts in the source tree first. Use `build-isp-modes.sh` for the
+four [ISP](ISP.md) worker sets. Build `rm10-screen` with the [Buildroot
+recipe](../../os/package/rm10-screen/rm10-screen.mk) and pinned LVGL 9.6.0.
+When building in ARM64 Debian with libjpeg62 headers and libraries, pass
+`JPEG_LIBS=-l:libjpeg.a` to make. The signed base ships libjpeg.so.8.
+Set `screen` to the resulting ARM64 binary. Set `rgb` to an empty absolute
+directory. The RGB kernel module must be built against the same completed
+kernel tree as the A/B FIT. Keep `kernel.notes` with the FIT so the packer
+can bind the service to that build and its module.
 The host that assembles the image needs squashfs-tools 4.7.5 and an
 OpenSSL build with ML-DSA verification. The base signature covers the
 upstream manifest only. The generated checksum detects local file changes.
@@ -33,18 +82,21 @@ upstream manifest only. The generated checksum detects local file changes.
 lab="$repo/research/rm10-612"
 export RM10_LAB_MAC=1 RM10_LAB_SLICE_IRQ=1 RM10_LAB_CSI_LINE=1
 export RM10_LAB_LT6911_GUARDS=1 RM10_LAB_ONLINE=1 RM10_LAB_DVBM=1
-export RM10_LAB_ISP=1 RM10_LAB_IDS=1
+export RM10_LAB_ISP=1 RM10_LAB_IDS=1 RM10_LAB_MODES=1
 bash "$lab/build.sh" kernel.tgz
 mkdir stage slot-fit
 bash "$lab/slot-modules.sh" linux "$aic_archive" stage
 bash "$lab/slot-fit.sh" linux slot-fit
-RM10_PROBE=online-probe sh "$lab/build-line-probe.sh" "$probes/synth"
-RM10_HEVC_ADAPTIVE=1 RM10_PROBE=picture-probe \
-  sh "$lab/build-line-probe.sh" "$probes/picture"
+sh "$lab/build-isp-modes.sh" "$probes"
+cp "$lab/rgb888/Makefile" "$lab/rgb888/rm10_rgb.c" "$rgb/"
+kernel="$PWD/linux"
+(cd "$rgb" && bash "$lab/rgb888/build.sh" "$kernel" && \
+  strip --strip-debug rm10_rgb.ko && bash "$lab/dual444/build.sh")
+image=rm10-6.12-hevc-rc2.10.1-lan.squashfs
 python3 -B "$lab/slot-image.py" "$base" "$manifest" "$signature" \
-  slot-fit stage/system "$probes" rm10-6.12-hevc-rc2.4.squashfs
-sha256sum -c rm10-6.12-hevc-rc2.4.squashfs.sha256
-python3 -B "$lab/check-slots.py" "$base" rm10-6.12-hevc-rc2.4.squashfs
+  slot-fit stage/system "$probes" "$image" --screen "$screen" --rgb-dir "$rgb"
+sha256sum -c "$image.sha256"
+python3 -B "$lab/check-slots.py" "$base" "$image"
 ```
 
 The last test runs unprivileged on Linux. It uses the actual slot code

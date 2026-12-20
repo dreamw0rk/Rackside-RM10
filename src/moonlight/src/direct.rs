@@ -6,11 +6,23 @@ use std::fs::{File, OpenOptions};
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
 use std::os::unix::{
-    fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     net::{UnixListener, UnixStream},
 };
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+
+const LEASE_MAGIC: u32 = 0x524d3130;
+
+fn now_ns() -> u64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: ts is a valid writable timespec.
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    assert_eq!(rc, 0, "clock_gettime(CLOCK_MONOTONIC) failed");
+    (ts.tv_sec as u64) * 1_000_000_000 + (ts.tv_nsec as u64)
+}
 
 struct Lease {
     file: File,
@@ -33,14 +45,20 @@ impl Lease {
             .mode(0o600)
             .open(&temp)?;
         let result = (|| {
-            file.write_all(&(kbps as u32).to_le_bytes())?;
+            let mut buf = [0u8; 16];
+            buf[0..4].copy_from_slice(&(kbps as u32).to_le_bytes());
+            buf[4..8].copy_from_slice(&LEASE_MAGIC.to_le_bytes());
+            buf[8..16].copy_from_slice(&now_ns().to_le_bytes());
+            file.write_all(&buf)?;
             let inode = file.metadata()?.ino();
             let path = root.join(format!("au-{inode}.sock"));
             let socket = UnixListener::bind(&path)?;
             let result = (|| {
                 fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
                 socket.set_nonblocking(true)?;
-                fs::rename(&temp, &lease)
+                fs::rename(&temp, &lease)?;
+                mooncrater::rm10::LEASE_INO.store(inode, Ordering::Release);
+                Ok(())
             })();
             if let Err(e) = result {
                 let _ = fs::remove_file(&path);
@@ -62,7 +80,7 @@ impl Lease {
     }
     fn refresh(&mut self) -> io::Result<()> {
         if Instant::now() >= self.next {
-            self.file.set_modified(SystemTime::now())?;
+            self.file.write_all_at(&now_ns().to_le_bytes(), 8)?;
             self.next = Instant::now() + Duration::from_millis(100);
         }
         Ok(())
@@ -89,6 +107,12 @@ impl Lease {
 }
 impl Drop for Lease {
     fn drop(&mut self) {
+        let _ = mooncrater::rm10::LEASE_INO.compare_exchange(
+            self.inode,
+            0,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
         if fs::symlink_metadata(&self.lease).is_ok_and(|m| m.ino() == self.inode) {
             let _ = fs::remove_file(&self.lease);
         }
@@ -249,16 +273,27 @@ mod tests {
         let mut a = Lease::acquire(&dir, 20000).unwrap();
         let original = a.path.clone();
         assert_eq!(fs::metadata(&original).unwrap().mode() & 0o777, 0o600);
-        assert_eq!(fs::read(&a.lease).unwrap(), 20000u32.to_le_bytes());
+        let raw = fs::read(&a.lease).unwrap();
+        assert_eq!(raw.len(), 16);
+        assert_eq!(&raw[0..4], &20000u32.to_le_bytes());
+        assert_eq!(&raw[4..8], &LEASE_MAGIC.to_le_bytes());
+        let first_ts = u64::from_le_bytes(raw[8..16].try_into().unwrap());
         let _stream = UnixStream::connect(&original).unwrap();
         #[cfg(target_os = "linux")]
         a.accept(&AtomicBool::new(false)).unwrap();
+        thread::sleep(Duration::from_millis(110));
         a.refresh().unwrap();
+        let refreshed = fs::read(&a.lease).unwrap();
+        let next_ts = u64::from_le_bytes(refreshed[8..16].try_into().unwrap());
+        assert!(next_ts >= first_ts);
         let b = Lease::acquire(&dir, 60000).unwrap();
         assert_ne!(a.inode, b.inode);
         drop(a);
         assert!(!original.exists());
-        assert_eq!(fs::read(&b.lease).unwrap(), 60000u32.to_le_bytes());
+        let b_raw = fs::read(&b.lease).unwrap();
+        assert_eq!(b_raw.len(), 16);
+        assert_eq!(&b_raw[0..4], &60000u32.to_le_bytes());
+        assert_eq!(&b_raw[4..8], &LEASE_MAGIC.to_le_bytes());
         assert!(b.path.exists());
         drop(b);
         fs::remove_dir(dir).unwrap();

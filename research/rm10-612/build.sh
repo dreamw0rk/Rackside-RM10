@@ -16,6 +16,18 @@ tar xzf "$tarball" -C linux --strip-components=1 "kernel-$id"
     for p in ../overlay/patches/kernel/[0-9]*.patch "$lab/drivers.patch" "$lab/cif.patch"; do
         git apply --whitespace=nowarn --no-index "$p"
     done
+    echo "b2a6537a588ef8e6db9260f1c0c56498fb8c48912f1bd039885c724fa7cbedb6  drivers/gpu/drm/rockchip/dw-mipi-dsi-rockchip.c" | sha256sum -c -
+    echo "f8b86c0bbe69a6787eda7bba781f3b106fdef7655bfe7e96dc351a50fc3a4180  drivers/gpu/drm/rockchip/rockchip_drm_vop.c" | sha256sum -c -
+    echo "1f585dcfaedeacd90521a080c4045317f5474cb3057c3467260f0f233cbc96cd  drivers/input/touchscreen/spd2010.c" | sha256sum -c -
+    git apply --whitespace=error --no-index "$lab/display-fixes.patch"
+    echo "8ffbc7f990fd2ac638bb5cce433afc762b1ae2048745fc68e41f514b55680b3c  drivers/gpu/drm/rockchip/dw-mipi-dsi-rockchip.c" | sha256sum -c -
+    echo "c3c5a18376e5bec3175fb061aa4860e56122215064be1432197ca9990e396165  drivers/gpu/drm/rockchip/rockchip_drm_vop.c" | sha256sum -c -
+    echo "2d8b9025ceb7bf019a82867d60b3332ccc7d14c53ce00254e5d0e3dec8ef5b75  drivers/input/touchscreen/spd2010.c" | sha256sum -c -
+    dsi_phy=drivers/phy/rockchip/phy-rockchip-inno-dsidphy.c
+    echo "8c93a9c7fd6033f030f5e7b3cf8feef5d9727384f3a754863366d55972d09bc9  $dsi_phy" | sha256sum -c -
+    git apply --whitespace=error --no-index "$lab/rm10-dsi-phy.patch"
+    echo "1963f1b2e8c2e2abb8de91040e950ba47411912510888b86cb4c76558276b66a  $dsi_phy" | sha256sum -c -
+    bash "$lab/test-dsi-phy.sh" "$PWD"
     if [[ ${RM10_LAB_LT6911_GUARDS:-0} == 1 ]]; then
         bridge=drivers/media/i2c/lt6911c.c
         echo "c9f416f7fc68891ce33d235a77669a330a19841ca1a8a205337edd17bda0fe73  $bridge" | sha256sum -c -
@@ -127,6 +139,11 @@ tar xzf "$tarball" -C linux --strip-components=1 "kernel-$id"
         git apply --unidiff-zero --whitespace=error --no-index "$lab/isp-timeout.patch"
         echo "81de6e8e1eeb9c10ba5c34e96f83f2443c380ecc3144544ed274b537490a19c4  drivers/video/rockchip/dvbm/rm10-gate.inc" | sha256sum -c -
         echo "01db66077591f0a4f2531bf50c60ef34ffa6e15da0653e6abeb11749a0edcf55  drivers/video/rockchip/mpp/mpp_rkvenc2.c" | sha256sum -c -
+        echo "06bd195a23f98ab56b4890cf112b2443d469ed691beeb039317795e0b4e1f32d  include/soc/rockchip/rm10-gate.h" | sha256sum -c -
+        git apply --whitespace=error --no-index "$lab/isp-fixes.patch"
+        echo "bbb0996b5e13c57b0c0fe64a7d9410916dd4f9ea918d5a2aa77360a725a71ffa  include/soc/rockchip/rm10-gate.h" | sha256sum -c -
+        echo "0730c0a5eaa7fc0c83408ee7711643730126c8883352fe116120910dc00fc539  drivers/video/rockchip/mpp/mpp_rkvenc2.c" | sha256sum -c -
+        echo "df7cbb3caba5a09143f4f1fceaf227b039710de0e8051e365057b86e1c2a4461  drivers/video/rockchip/dvbm/rm10-gate.inc" | sha256sum -c -
         bash "$lab/test-isp-gate.sh" "$PWD"
     fi
     export ARCH=arm64 LOCALVERSION=-rm10-slice1
@@ -137,6 +154,9 @@ tar xzf "$tarball" -C linux --strip-components=1 "kernel-$id"
     fi
     scripts/kconfig/merge_config.sh -m .config ../overlay/patches/kernel/rm10.config ../extra.config
     make olddefconfig
+    ! grep -qx CONFIG_FRAMEBUFFER_CONSOLE=y .config
+    grep -qx CONFIG_NET_SCH_FQ=y .config
+    grep -qx CONFIG_NET_SCH_ETF=y .config
     if [[ ${RM10_LAB_DVBM:-0} == 1 ]]; then
         grep -qx CONFIG_ROCKCHIP_DVBM=y .config
     fi

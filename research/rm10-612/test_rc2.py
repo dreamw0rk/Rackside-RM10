@@ -290,3 +290,137 @@ class TestRC2(unittest.TestCase):
             info.update(running=False, enabled=False)
             control.apply_web("enable")
             change.assert_called_with(["enable"])
+
+    def test_monotonic_lease_v2_and_bad_magic(self):
+        import struct
+        import time
+        lease = self.d / "hdmi.lease"
+        mono = time.monotonic_ns()
+        lease.write_bytes(struct.pack("<IIQ", 30000, session.LEASE_MAGIC, mono))
+        lease.chmod(0o600)
+        os.utime(lease, (1, 1))  # wall-clock backdate must not expire v2 lease
+        st = lease.stat()
+        with socket.socket(socket.AF_UNIX) as sock:
+            path = self.d / f"au-{st.st_ino}.sock"
+            sock.bind(str(path))
+            path.chmod(0o600)
+            self.assertEqual(session.lease(mono), (st.st_ino, 30000))
+            self.assertIsNone(session.lease(mono + 750000000))
+            self.assertIsNone(session.lease(mono - 1))
+            lease.write_bytes(struct.pack("<IIQ", 30000, session.LEASE_MAGIC ^ 1, mono))
+            self.assertIsNone(session.lease(mono))
+
+    def test_reset_waits_for_picture_lock_and_monitor_survives_busy(self):
+        session.OWNER.touch()
+        self.wire.write_text("2")
+        attempts = []
+        def fake_flock(fh, op):
+            attempts.append(op)
+            if len(attempts) < 3:
+                raise BlockingIOError("busy")
+        with patch.object(session.fcntl, "flock", side_effect=fake_flock), \
+                patch.object(session.time, "sleep"):
+            session.reset()
+        self.assertEqual(len(attempts), 3)
+        self.assertEqual(self.wire.read_text(), "0")
+        self.ready.touch()
+        calls = []
+        def fake_serve(key):
+            calls.append(key)
+            if len(calls) == 1:
+                raise BlockingIOError("busy")
+            self.ready.unlink()
+            return None
+        with patch.object(session, "lease", return_value=(1, 20000)), \
+                patch.object(session, "serve", side_effect=fake_serve), \
+                patch.object(session.time, "sleep"):
+            session.monitor()
+        self.assertEqual(len(calls), 2)
+
+    def test_serve_terminates_worker_on_disconnect(self):
+        class FakeWorker:
+            returncode = None
+            def __init__(self):
+                self.events = []
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                pass
+            def poll(self):
+                return self.returncode
+            def terminate(self):
+                self.events.append("terminate")
+            def wait(self, timeout=None):
+                self.events.append(("wait", timeout))
+                self.returncode = -15
+                return -15
+            def kill(self):
+                self.events.append("kill")
+                self.returncode = -9
+        worker = FakeWorker()
+        real_open = Path.open
+        def fake_open(p, *a, **k):
+            return real_open(self.d / "picture", *a, **k) if str(p) == "/dev/rm10-dvbm" else real_open(p, *a, **k)
+        with patch.object(session, "preflight", return_value="/dev/video11"), \
+                patch.object(session, "lease", side_effect=[(1, 20000), (2, 20000), (2, 20000)]), \
+                patch.object(session.sp, "Popen", return_value=worker), \
+                patch.object(session, "WAIT", self.d / "picture"), \
+                patch.object(session, "LOW", self.d / "picture"), \
+                patch.object(session, "SINK", self.d / "picture"), \
+                patch.object(session.Path, "open", autospec=True, side_effect=fake_open):
+            session.serve((1, 20000))
+        self.assertEqual(worker.events, ["terminate", ("wait", 4)])
+
+    def test_control_timing_checks_all_modes(self):
+        for size in ("1920x1080", "2304x1440", "2560x1440"):
+            w, h = size.split("x")
+            good = f"Active width: {w}\nActive height: {h}\nprogressive (60.00 frames per second)"
+            with patch.object(control.sp, "check_output", return_value=good):
+                self.assertEqual(control.timing(), size)
+            with patch.object(control.sp, "check_output", return_value=good.replace("progressive", "interlaced")):
+                self.assertEqual(control.timing(), "")
+            with patch.object(control.sp, "check_output", return_value=good.replace("60.00", "30.00")):
+                self.assertEqual(control.timing(), "")
+
+    def test_inband_ctl_allowlist_peer_and_exit_codes(self):
+        from rc2 import ctl
+        self.assertEqual(ctl.validate_command("status\n"), "status")
+        self.assertEqual(ctl.validate_command("start444"), "start444")
+        self.assertEqual(ctl.validate_command("start444wide"), "start444wide")
+        self.assertEqual(
+            ctl.validate_command("video.2304x1440.1.0.9.20.150.5000.0"),
+            "video.2304x1440.1.0.9.20.150.5000.0",
+        )
+        for bad in (
+            "pin",
+            "enable",
+            "video.3840x2160.0.0.9.20.150.5000.0",
+            "video.2304x1440.1.0.9.20.150.5000.10001",
+            "video.2304x1440.1.0.9.20.150.5000",
+            "status; id",
+        ):
+            self.assertIsNone(ctl.validate_command(bad))
+
+        with patch.object(ctl.sp, "run", return_value=SimpleNamespace(returncode=0, stdout='{"ok":true}\n', stderr="")):
+            self.assertEqual(ctl.run_command("status"), (200, '{"ok":true}'))
+        with patch.object(ctl.sp, "run", return_value=SimpleNamespace(returncode=2, stdout="", stderr="Close web KVM and wait for HDMI capture to stop.\n")):
+            self.assertEqual(
+                ctl.run_command("video.2304x1440.1.0.9.20.150.5000.0"),
+                (409, "Close web KVM and wait for HDMI capture to stop."),
+            )
+        with patch.object(ctl.sp, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")) as sp_run:
+            self.assertEqual(ctl.run_command("start444"), (200, '{"started":true}'))
+            self.assertEqual(sp_run.call_args.args[0], ["/usr/bin/systemctl", "start", "rm10-rgb.service"])
+            self.assertEqual(ctl.run_command("start444wide"), (200, '{"started":true}'))
+            self.assertEqual(sp_run.call_args.args[0], ["/usr/bin/systemctl", "start", "rm10-rgb-wide.service"])
+
+        for uid, expected in [(1000, b"403 forbidden\n"), (2000, b"200 {\"ok\":true}\n")]:
+            a, b = socket.socketpair()
+            try:
+                b.sendall(b"status\n")
+                with patch.object(ctl, "peer_uid", return_value=uid), \
+                        patch.object(ctl, "run_command", return_value=(200, '{"ok":true}')):
+                    ctl.handle_connection(a, 2000)
+                self.assertEqual(b.recv(256), expected)
+            finally:
+                b.close()

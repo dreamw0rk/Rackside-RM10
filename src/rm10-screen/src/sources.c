@@ -1,3 +1,6 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "sources.h"
 
 #include <arpa/inet.h>
@@ -27,6 +30,10 @@
 #define STREAMER_SOCK "/run/kvmd/ustreamer.sock"
 #define COLORIMETRY_FILE "/sys/bus/i2c/devices/1-002b/colorimetry"  /* the capture driver's word; no I2C to read */
 #define PRIVACY_FILE "/userdata/system/kvmd/privacy"
+#define ML_STATUS_FILE "/run/rm10-moonlight/state/screen.json"
+#define ML_LEASE_FILE "/run/rm10-moonlight/state/hdmi.lease"
+#define ML_EARLY_FILE "/run/rm10-moonlight/early"
+#define ML_RGB_MARKER "/run/systemd/system/rm10-isp.service.d/95-rgb.conf"
 
 static void read_line(const char *path, char *buf, size_t len)
 {
@@ -231,6 +238,41 @@ static void read_temp(struct state *st)
 	st->temp_c = (atoi(buf) + 500) / 1000;
 }
 
+static void read_moonlight(struct state *st)
+{
+	char text[1024];
+	struct ml_status s;
+	ssize_t n;
+	int fd;
+	bool has_lease, is_rgb, is_dvbm, parsed = false;
+
+	memset(&s, 0, sizeof(s));
+	fd = open(ML_STATUS_FILE, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+	if (fd >= 0) {
+		n = read(fd, text, sizeof(text) - 1);
+		close(fd);
+		if (n > 0 && n < (ssize_t)sizeof(text) - 1) {
+			text[n] = '\0';
+			parsed = ml_status_parse(text, &s);
+		}
+	}
+	has_lease = access(ML_LEASE_FILE, F_OK) == 0;
+	is_rgb = access(ML_RGB_MARKER, F_OK) == 0;
+	is_dvbm = access(ML_EARLY_FILE, F_OK) == 0;
+	if (is_rgb)
+		st->ml_mode = ML_RGB;
+	else if (is_dvbm)
+		st->ml_mode = ML_DVBM;
+	else if (parsed && s.running)
+		st->ml_mode = ML_NORMAL;
+	else
+		st->ml_mode = ML_OFF;
+	st->ml_session = (parsed && s.active) || has_lease || is_rgb;
+	st->ml_kbps = (parsed && s.active) ? s.kbps : 0;
+	st->ml_rtt_ms = (parsed && s.active) ? s.rtt_ms : 0;
+	st->ml_pair = parsed ? s.pair : (struct ml_pair){ 0 };
+}
+
 void sources_poll_fast(struct state *st)
 {
 	char buf[64];
@@ -248,6 +290,7 @@ void sources_poll_fast(struct state *st)
 	read_temp(st);
 	read_line(COLORIMETRY_FILE, buf, sizeof(buf));  /* No file (an older kernel): unknown, no badge */
 	st->hdmi_color = color_parse(buf);
+	read_moonlight(st);
 }
 
 /* The HDMI capture chip's subdevice, found by name (its number depends on probe order). */
@@ -277,7 +320,13 @@ static int open_capture(void)
 		if (!path[0])
 			return -1;
 	}
-	return open(path, O_RDWR | O_CLOEXEC);
+	{
+		int fd = open(path, O_RDWR | O_CLOEXEC);
+
+		if (fd < 0 && (errno == ENOENT || errno == ENODEV))
+			path[0] = '\0';
+		return fd;
+	}
 }
 
 /* The chip reports the input's timings even while nobody is watching. */
@@ -316,7 +365,7 @@ static bool streamer_running(void)
 			line[n - sizeof(STREAMER_SOCK)] == ' ';
 	}
 	fclose(f);
-	return found;
+	return found || access(ML_LEASE_FILE, F_OK) == 0 || access(ML_RGB_MARKER, F_OK) == 0;
 }
 
 /* The HDMI output follows the privacy mode the web page sets. */
@@ -413,7 +462,7 @@ static void take_kvmd(struct state *st)
 	}
 	pthread_mutex_lock(&kvmd_lock);
 	st->video_ready = kvmd.video_ready;
-	st->watching = kvmd.watching;
+	st->watching = st->ml_session ? (kvmd.watching >= 0 ? kvmd.watching : 0) + 1 : kvmd.watching;
 	if (kvmd.model[0])
 		snprintf(st->model, sizeof(st->model), "%s", kvmd.model);
 	pthread_mutex_unlock(&kvmd_lock);

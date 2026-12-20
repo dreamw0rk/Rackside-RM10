@@ -6,6 +6,7 @@ After=rm10-hevc-setup.service kvmd.service
 PartOf=rm10-moonlight.service
 
 [Service]
+User=kvmd-localhid
 Group=kvmd
 SupplementaryGroups=kvmd
 CapabilityBoundingSet=

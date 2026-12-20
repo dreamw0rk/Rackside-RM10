@@ -34,7 +34,8 @@ static bool entering(void)
 {
 	enum screen_id cur = ui_current();
 
-	return cur == SCR_KEYBOARD || cur == SCR_JOINING || (cur == SCR_LOCK && !ui_locked()) ||
+	return cur == SCR_KEYBOARD || cur == SCR_JOINING || cur == SCR_ML_PAIR ||
+	       (cur == SCR_LOCK && !ui_locked()) ||
 	       (cur == SCR_UPDATE && update_holding()) ||  /* a hold on Install is never cut by a pull-forward */
 	       (cur == SCR_WEB_ACCESS && web_access_holding());
 }

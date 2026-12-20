@@ -1,0 +1,38 @@
+--- a/drivers/phy/rockchip/phy-rockchip-inno-dsidphy.c
++++ b/drivers/phy/rockchip/phy-rockchip-inno-dsidphy.c
+@@ -666,7 +666,7 @@
+ 			REG_FBDIV_LO_MASK, REG_FBDIV_LO(inno->pll.fbdiv));
+ 	phy_update_bits(inno, REGISTER_PART_ANALOG, 0x08,
+ 			PLL_POST_DIV_ENABLE_MASK, PLL_POST_DIV_ENABLE(inno->pll.lowfre_en));
+-	if (inno->pll.lowfre_en)
++	if (inno->pll.lowfre_en && inno->pll.postdiv)
+ 		phy_update_bits(inno, REGISTER_PART_ANALOG, 0x2a,
+ 				REG_POSTDIV_MASK, REG_POSTDIV(inno->pll.postdiv));
+ 	phy_update_bits(inno, REGISTER_PART_ANALOG, 0x0b,
+@@ -1142,10 +1142,23 @@
+ 
+ 	memcpy(&inno->dphy_cfg, &opts->mipi_dphy, sizeof(inno->dphy_cfg));
+ 
+-	if (inno->pdata->max_rate >= MAX_2_5GHZ)
+-		inno_dsidphy_max_2_5ghz_or_4_5ghz_pll_calc_rate(inno, cfg->hs_clk_rate);
+-	else
++	/*
++	 * RM10: RV1126B's 5-bit analog index aliases 0x2a to 0x0a.
++	 * The panel needs the fixed /2 path used by the 6.1 BSP. The
++	 * generic VCO search assumes an extra /2 at 456 Mbps, so the
++	 * lane actually runs at 912 Mbps. Leave POSTDIV unprogrammed.
++	 */
++	if (cfg->lanes == 1 && cfg->hs_clk_rate == 456 * HZ_PER_MHZ &&
++	    clk_get_rate(inno->ref_clk) == 24 * HZ_PER_MHZ &&
++	    of_device_is_compatible(inno->dev->of_node, "rockchip,rv1126b-dsi-dphy")) {
++		inno_dsidphy_max_1ghz_or_1_5ghz_pll_calc_rate(inno, cfg->hs_clk_rate);
++		inno->pll.lowfre_en = true;
++		inno->pll.postdiv = 0; /* fixed /2 only */
++	} else if (inno->pdata->max_rate >= MAX_2_5GHZ) {
++		inno_dsidphy_max_2_5ghz_or_4_5ghz_pll_calc_rate(inno, cfg->hs_clk_rate);
++	} else {
+ 		inno_dsidphy_max_1ghz_or_1_5ghz_pll_calc_rate(inno, cfg->hs_clk_rate);
++	}
+ 
+ 	cfg->hs_clk_rate = inno->pll.rate;
+ 	opts->mipi_dphy.hs_clk_rate = inno->pll.rate;

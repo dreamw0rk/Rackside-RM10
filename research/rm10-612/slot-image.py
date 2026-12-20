@@ -2,6 +2,7 @@
 import argparse
 import importlib.util
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,53 @@ base = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(base)
 require = base.require
 REL = "6.12.69-rm10-slice1"
+EXTRA_MODES = ("1920x1080", "1920x1200", "2560x1440")
+
+
+def bind_rgb_service(source, notes, kernel, module):
+    """Keep the runtime kernel and module checks tied to the staged build."""
+    require(len(notes) >= 32 and kernel.count(notes) == 1, "Wrong kernel notes for RGB")
+    for key, blob in ((b"NOTES", notes), (b"MODULE", module)):
+        source, count = re.subn(rb'(?m)^' + key + rb' = "[0-9a-f]{64}"$',
+                                key + b' = "' + base.digest(blob).encode() + b'"', source)
+        require(count == 1, "Missing or ambiguous RGB identity check")
+    return source
+
+
+def validate_screen_elf(binary):
+    require(binary[:6] == b"\x7fELF\x02\x01" and binary[18:20] == b"\xb7\x00",
+            "Need AArch64 usr/bin/rm10-screen")
+    require(b"ml-pin" in binary and b"screen.json" in binary,
+            "Rebuild rm10-screen with Moonlight status and pairing PIN support")
+    return binary
+
+
+def plan_control_assets(rc_dir, screen_unit_path):
+    """Return regular files and symlinks added for in-band control and front screen."""
+    units = "usr/lib/systemd/system/"
+    target = "usr/libexec/rm10/hevc"
+    files = {
+        target + "/ctl.py": ("755", (rc_dir / "ctl.py").read_bytes()),
+        units + "rm10-hevc-ctl.socket": ("644", (rc_dir / "rm10-hevc-ctl.socket").read_bytes()),
+        units + "rm10-hevc-ctl.service": ("644", (rc_dir / "rm10-hevc-ctl.service").read_bytes()),
+        units + "rm10-screen.service": ("644", screen_unit_path.read_bytes()),
+        "usr/lib/udev/rules.d/61-rm10-screen.rules": (
+            "644", screen_unit_path.with_name("61-rm10-screen.rules").read_bytes()),
+    }
+    for key, (_mode, data) in files.items():
+        if key.endswith(".py"):
+            compile(data, key, "exec")
+    links = {
+        units + "sockets.target.wants/rm10-hevc-ctl.socket": "../rm10-hevc-ctl.socket",
+    }
+    return files, links
+
+
+def load_rgb_bridge():
+    rgb_spec = importlib.util.spec_from_file_location("rgb_image", HERE / "rc2/rgb-image.py")
+    rgb_mod = importlib.util.module_from_spec(rgb_spec)
+    rgb_spec.loader.exec_module(rgb_mod)
+    return rgb_mod.bridge()
 
 
 def image(args):
@@ -80,7 +128,7 @@ def image(args):
         require(sorted(modules) == ["aic8800_bsp.ko", "aic8800_btlpm.ko", "aic8800_fdrv.ko",
                                     "bcmdhd.ko"], "Unexpected kernel module set")
         splitter = (args.fit / "lt86102d").read_bytes()
-        require(all(flag in splitter for flag in (b"-Q|-M [-F]|-W|-H", b"/dev/gpiochip4", b"/hdmi.lease")),
+        require(all(flag in splitter for flag in (b"-Q|-M [-F]|-W|-U|-H", b"/dev/gpiochip4", b"/hdmi.lease")),
                 "Rebuild lt86102d with EDID options, RM10_GPIO_CDEV and RM10_MOONLIGHT")
         arm("usr/bin/lt86102d", args.fit / "lt86102d", replace=True)
         service = "usr/lib/systemd/system/lt86102d.service"
@@ -100,11 +148,33 @@ def image(args):
         require(link not in files and str(Path(link).parent) in files, "Unexpected autostart path")
         files[link] = ("S", [epoch, "777", "0", "0", "../rm10-moonlight.service"], None)
         changes_allowed.add(link)
+        screen_unit = HERE.parents[1] / "os/package/rm10-screen/rm10-screen.service"
+        ctl_files, ctl_links = plan_control_assets(rc, screen_unit)
+        for key, (mode, data) in ctl_files.items():
+            replace = key.endswith(("rm10-screen.service", "61-rm10-screen.rules"))
+            put(key, data, mode, replace=replace)
+            changes_allowed.add(key)
+        for key, dest in ctl_links.items():
+            parent = str(Path(key).parent)
+            if parent not in files:
+                put(parent, None)
+                changes_allowed.add(parent)
+            require(key not in files, "Unexpected socket enable path " + key)
+            files[key] = ("S", [epoch, "777", "0", "0", dest], None)
+            changes_allowed.add(key)
+        if args.screen:
+            screen_bin = validate_screen_elf(args.screen.read_bytes())
+            put("usr/bin/rm10-screen", screen_bin, "755", replace=True)
+            changes_allowed.add("usr/bin/rm10-screen")
         launcher = (rc / "capture.py").read_bytes()
         compile(launcher, "capture.py", "exec")
         put("usr/bin/ustreamer", launcher, "755", replace=True)
         target = "usr/libexec/rm10/hevc"
         put(target, None)
+        server = (ML / "build/rm10-moonlight-arm-crypto").read_bytes()
+        require(all(flag in server for flag in (b"RM10_LAN", b"Not the active viewer.",
+                b"prizmaaudio", b"rockchiphdmiins", b"screen.json", b"/run/rm10-hevc/ctl.sock")),
+                "Rebuild Moonlight with LAN, HDMI audio, front screen and board control")
         arm(target + "/rm10-moonlight", ML / "build/rm10-moonlight-arm-crypto")
         arm(target + "/ustreamer", ML / "build/native/ustreamer")
         control = (rc / "control.py").read_bytes()
@@ -113,13 +183,53 @@ def image(args):
         put(target + "/session.py", (rc / "session.py").read_bytes())
         for name in ["deploy.py", "demand.py", "source.py"]:
             put(target + "/" + name, (ML / name).read_bytes())
+        if args.rgb_dir:
+            rgb_target = target + "/rgb"
+            put(rgb_target, None)
+            changes_allowed.add(rgb_target)
+            sender_blob = (args.rgb_dir / "sender").read_bytes()
+            require(b"session444" in sender_blob, "Need session444 RGB sender")
+            for name in ("sender", "grab", "sender-wide", "grab-wide"):
+                arm(rgb_target + "/" + name, args.rgb_dir / name)
+                changes_allowed.add(rgb_target + "/" + name)
+            ko = (args.rgb_dir / "rm10_rgb.ko").read_bytes()
+            require(b"vermagic=" + REL.encode() + b" " in ko, "Incorrect rm10_rgb.ko vermagic")
+            image_bytes = (args.fit / "Image").read_bytes()
+            require(image_bytes in boot, "RGB kernel differs from slot FIT")
+            service_py = bind_rgb_service((rc / "rgb-service.py").read_bytes(),
+                                          (args.fit / "kernel.notes").read_bytes(), image_bytes, ko)
+            put(rgb_target + "/rm10_rgb.ko", ko, "600")
+            changes_allowed.add(rgb_target + "/rm10_rgb.ko")
+            rgb_scripts = {
+                "service.py": service_py,
+                "bridge.py": load_rgb_bridge(),
+                "lt_read.py": (HERE / "rgb888/lt_read.py").read_bytes(),
+            }
+            for name, data in rgb_scripts.items():
+                put(rgb_target + "/" + name, data, "644")
+                changes_allowed.add(rgb_target + "/" + name)
+            for name in ("rm10-rgb.service", "rm10-rgb-wide.service"):
+                put(units + name, (rc / name).read_bytes(), "644")
+                changes_allowed.add(units + name)
         probe = target + "/dvbm"
         put(probe, None)
-        picture = (args.probes / "picture").read_bytes()
-        require(b"NV16 applied=" in picture and b"/run/rm10-moonlight/video" in picture,
-                "Rebuild picture-probe with RM10_HEVC_ADAPTIVE=1")
-        for name in ["synth", "picture", "isp-source"]:
-            arm(probe + "/" + name, args.probes / name)
+        pictures = set()
+        for mode in ("", *EXTRA_MODES):
+            folder = args.probes / mode
+            if mode and not folder.exists():
+                continue
+            dest = probe
+            if mode:
+                dest += "/" + mode
+                put(dest, None)
+            picture = (folder / "picture").read_bytes()
+            require(b"NV16 applied=" in picture and b"/run/rm10-moonlight/video" in picture
+                    and b"DVBM rate kbps=%u level=%u" in picture, "Rebuild adaptive picture-probe")
+            require(base.digest(picture) not in pictures, "Duplicate picture-probe across modes")
+            pictures.add(base.digest(picture))
+            for name in ("synth", "picture", "isp-source"):
+                arm(dest + "/" + name, folder / name)
+        require(len(pictures) in (1, 4), "Incomplete multi-mode worker set")
         for name in ["line_lab", "picture_lab", "online_lab", "isp_lab", "ids_stats", "isp_stats"]:
             put(probe + "/" + name + ".py", (HERE / (name + ".py")).read_bytes())
         # Replace only the five files matching the authenticated System page
@@ -141,9 +251,9 @@ def image(args):
             put(dest, video_ui.render(page, files[dest][2]), files[dest][1][1], replace=True)
             changes_allowed.add(dest)
         os_id = "usr/lib/os-release"
-        release = files[os_id][2].replace(b"local Direct Hybrid 2.1.2", b"local 6.12 HEVC RC2.4")
-        release = release.replace(b"hybrid212", b"hevc612rc24")
-        require(b"VARIANT_ID=hevc612rc24" in release, "Missing release identifier")
+        release = files[os_id][2].replace(b"local Direct Hybrid 2.1.2", b"local 6.12 HEVC RC2.10.1")
+        release = release.replace(b"hybrid212", b"hevc612rc2101")
+        require(b"VARIANT_ID=hevc612rc2101" in release.splitlines(), "Missing release identifier")
         put(os_id, release, replace=True)
         # Only the specified modules, boot, identity and applications may differ from Hybrid.
         changes = {k for k in files.keys() | original.keys() if files.get(k) != original.get(k)}
@@ -170,4 +280,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for field in ("base", "manifest", "signature", "fit", "modules", "probes", "output"):
         parser.add_argument(field, type=Path)
+    parser.add_argument("--screen", type=Path, help="Optional AArch64 rm10-screen binary replacement")
+    parser.add_argument("--rgb-dir", type=Path, help="Optional directory containing RGB 4:4:4 sender/grab/rm10_rgb.ko")
     image(parser.parse_args())

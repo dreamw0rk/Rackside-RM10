@@ -1,7 +1,17 @@
 //! Bounded recycling between the capture, RTP and UDP workers. Buffers move
 //! by ownership. Never reuse a buffer while a packet or send is outstanding.
 use crossbeam_channel::{Receiver, Sender, bounded};
-use std::sync::LazyLock;
+use std::sync::{
+    LazyLock,
+    atomic::{AtomicU32, AtomicU64},
+};
+
+pub static TARGET_KBPS: AtomicU32 = AtomicU32::new(0);
+pub static FRAME_NS: AtomicU64 = AtomicU64::new(16_666_667);
+pub static PACKET_SIZE: AtomicU32 = AtomicU32::new(1200);
+pub static LEASE_INO: AtomicU64 = AtomicU64::new(0);
+pub static LINK_RTT_MS: AtomicU32 = AtomicU32::new(0);
+pub static LINK_GAPS: AtomicU32 = AtomicU32::new(0);
 
 pub struct Pool(Sender<Vec<u8>>, Receiver<Vec<u8>>);
 impl Pool {
@@ -12,6 +22,12 @@ impl Pool {
     pub fn get(&self, len: usize) -> Vec<u8> {
         let mut v = self.1.try_recv().unwrap_or_default();
         v.resize(len, 0);
+        v
+    }
+    pub fn take(&self, cap: usize) -> Vec<u8> {
+        let mut v = self.1.try_recv().unwrap_or_default();
+        v.clear();
+        v.reserve(cap);
         v
     }
     pub fn put(&self, mut data: Vec<u8>) {

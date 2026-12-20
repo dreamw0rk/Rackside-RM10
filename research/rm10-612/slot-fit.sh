@@ -17,7 +17,10 @@ gcc -Wall -Wextra -Werror -Os -static -s -DSLOTS -o initramfs-slots/init "$repo/
 strings initramfs-slots/init |grep -F /dev/mmcblk0p3
 strings initramfs-slots/init |grep -F /userdata/system/os
 gcc -Os -static -s -DRM10_GPIO_CDEV -DRM10_MOONLIGHT -o lt86102d "$repo/src/lt86102d/lt86102d.c"
-cp "$kernel/arch/arm64/boot/Image" .
+cp --sparse=never "$kernel/arch/arm64/boot/Image" .
+# These are the bytes exported by /sys/kernel/notes on this exact build.
+objcopy --dump-section .notes=kernel.notes "$kernel/vmlinux" /dev/null
+test -s kernel.notes
 dtb=rv1126bp-gl-rm10.dtb
 cp "$kernel/arch/arm64/boot/dts/rockchip/$dtb" .
 args=$(fdtget "$dtb" /chosen bootargs)

@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include "netsetup.h"
+#include "mlpin.h"
 #include "panel.h"
 #include "preview.h"
 #include "settings.h"
@@ -25,7 +26,7 @@
 
 static struct state st;
 static struct settings set = { .lang = LANG_EN, .brightness = BRIGHTNESS_DEFAULT, .sleep_s = SLEEP_DEFAULT };
-static bool booted, asleep, code_shown;
+static bool booted, asleep, code_shown, bl_ok = true;
 static uint32_t started;
 
 static uint32_t now_ms(void)
@@ -72,13 +73,15 @@ static void fast(lv_timer_t *timer)
 	/* The button recovery's window: in front, over the PIN pad too, until it ends or the password is set. */
 	btnread_read(&br);
 	btnrec_update(&br);
-	code_shown = v.setup_code[0] || webcode_active() || btnrec_active();
+	code_shown = v.setup_code[0] || webcode_active() || btnrec_active() || mlpair_active();
 	/* A setup code, a web request or the button recovery lights the screen: someone at the web page needs to read it
 	 * (or to unlock), or is at the device with the button. */
 	if (code_shown && asleep) {
 		asleep = false;
 		panel_set_asleep(false);
-		panel_backlight(set.brightness);
+		bl_ok = panel_backlight(set.brightness);
+	} else if (!asleep && !bl_ok) {
+		bl_ok = panel_backlight(set.brightness);
 	}
 	/* Online again (a cable, a network that came back): leave No network. */
 	if (st.address[0] && ui_current() == SCR_OFFLINE)
@@ -99,7 +102,7 @@ static void use_settings(const struct settings *s)
 
 	set = *s;
 	if (!asleep)
-		panel_backlight(set.brightness);
+		bl_ok = panel_backlight(set.brightness);
 	display_set(&set);
 	/* The PIN removed from the web (a lost PIN): no PIN pad to wait at. */
 	if (!settings_has_pin(&set) && ui_locked()) {
@@ -201,7 +204,7 @@ static bool watch_reset(void)
 		if (asleep || !showing) {
 			asleep = false;
 			panel_set_asleep(false);
-			panel_backlight(set.brightness);
+			bl_ok = panel_backlight(set.brightness);
 		}
 		showing = true;
 		erasing = held >= RESET_HOLD_MS;
@@ -228,7 +231,7 @@ static void idle(lv_timer_t *timer)
 
 	if (panel_woke()) {
 		asleep = false;
-		panel_backlight(set.brightness);
+		bl_ok = panel_backlight(set.brightness);
 	}
 	if (!booted)
 		return;
@@ -236,16 +239,18 @@ static void idle(lv_timer_t *timer)
 	cur = ui_current();
 	/* Setup screens stay while a join runs or its result shows. */
 	if (idle_ms > HOME_AFTER_MS && cur != home && cur != SCR_ERROR && cur != SCR_JOINING &&
+	    !(cur == SCR_ML_PAIR && mlpair_active()) &&
 	    !(cur == SCR_WEB_ACCESS && web_access_busy()))
 		ui_show(home);
 	if (!asleep && set.sleep_s && idle_ms > (uint32_t)set.sleep_s * 1000 && cur != SCR_SETUP_CODE &&
 	    cur != SCR_PHONE && !code_shown &&
+	    !(cur == SCR_ML_PAIR && mlpair_active()) &&
 	    !(cur == SCR_WEB_ACCESS && web_access_busy())) {
 		asleep = true;
 		/* With a PIN, the screen asks for it when it wakes. */
 		lock_engage();
 		panel_set_asleep(true);
-		panel_backlight(0);
+		bl_ok = panel_backlight(0);
 	}
 }
 
@@ -279,6 +284,8 @@ int main(void)
 	ui_phone_ops.set = netsetup_phone;
 	ui_web_ops.refuse = webreq_refuse;
 	ui_web_ops.used = webreq_used;
+	ui_ml_ops.submit_pin = mlpin_submit;
+	ui_ml_ops.clear_pin = mlpin_clear;
 	ui_update_ops.check = netsetup_update_check;
 	ui_update_ops.apply = netsetup_update_apply;
 	ui_update_ops.cancel = netsetup_update_cancel;
@@ -292,7 +299,7 @@ int main(void)
 	if (settings_has_pin(&set))
 		ui_lock(true);
 	slow(NULL);
-	panel_backlight(set.brightness);
+	bl_ok = panel_backlight(set.brightness);
 
 	lv_timer_create(fast, 1000, NULL);
 	lv_timer_create(slow, 3000, NULL);

@@ -307,6 +307,15 @@ static const char *const texts[T_COUNT][LANG_COUNT] = {
 			   "Remova em Privacy and ports \u203a Front screen PIN." },
 	[T_FORGOT_LOST_HEAD] = { "NO WEB PASSWORD EITHER", "SEM A SENHA WEB" },
 	[T_FORGOT_LOST] = { "Press the reset button 3 times, quickly.", "Aperte o botão reset 3 vezes, rápido." },
+	[T_ML_BUSY] = { "Moonlight", "Moonlight" },
+	[T_ML_PAIR_TAG] = { "MOONLIGHT", "MOONLIGHT" },
+	[T_ML_PAIR_CHIP] = { "PAIR", "PAREAR" },
+	[T_ML_PAIR_TITLE] = { "Pair PIN", "PIN Moonlight" },
+	[T_ML_PAIR_SENT] = { "Sent…", "Enviado…" },
+	[T_ML_PAIR_LOCKED] = { "Moonlight pairing: unlock first", "Pareamento Moonlight: desbloqueie antes" },
+	[T_ML_MODE_NORMAL] = { "NORMAL", "NORMAL" },
+	[T_ML_MODE_DVBM] = { "DVBM", "DVBM" },
+	[T_ML_MODE_RGB] = { "RGB 4:4:4", "RGB 4:4:4" },
 };
 
 void i18n_set(enum lang lang)

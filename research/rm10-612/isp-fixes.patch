@@ -1,0 +1,100 @@
+diff --git a/include/soc/rockchip/rm10-gate.h b/include/soc/rockchip/rm10-gate.h
+index 4001622..9c00c32 100644
+--- a/include/soc/rockchip/rm10-gate.h
++++ b/include/soc/rockchip/rm10-gate.h
+@@ -11,12 +11,17 @@ static inline bool rm10_frame_size(u32 w, u32 h)
+ 	       (h == 1440 && (w == 2304 || w == 2560 || w == 3440));
+ }
+ 
++static inline u32 rm10_split_rows(u32 h)
++{
++	return (((h + 31) / 32) + 1) / 2;
++}
++
+ static inline bool rm10_split(u32 picture, u32 split)
+ {
+ 	u32 w = ((picture & 0x7ff) + 1) * 8;
+ 	u32 h = (((picture >> 16) & 0x7ff) + 1) * 8;
+ 
+-	return rm10_frame_size(w, h) && (split & 0xfffff) == ((w + 31) / 32) * 23 - 1;
++	return rm10_frame_size(w, h) && (split & 0xfffff) == ((w + 31) / 32) * rm10_split_rows(h) - 1;
+ }
+ 
+ struct rm10_band {
+diff --git a/drivers/video/rockchip/mpp/mpp_rkvenc2.c b/drivers/video/rockchip/mpp/mpp_rkvenc2.c
+index aedc17e..4a8cddc 100644
+--- a/drivers/video/rockchip/mpp/mpp_rkvenc2.c
++++ b/drivers/video/rockchip/mpp/mpp_rkvenc2.c
+@@ -1237,7 +1237,7 @@ static void rkvenc2_check_split_task(struct mpp_dev *mpp, struct rkvenc_task *ta
+ 		slen_fifo_en = (reg[reg_enc_pic] & RKVENC2_BIT_SLEN_FIFO) ? 1 : 0;
+ 		sli_split_en = (reg[reg_slt_split] & RKVENC2_BIT_SLI_SPLIT) ? 1 : 0;
+ 
+-		/* RM10 lab profile: HEVC, CTU split after 23 rows.
++		/* RM10 lab profile: HEVC, CTU split near mid-frame.
+ 		 * Do not delay notifications for byte splits or other modes.
+ 		 * VEPU511 registers 0x310, 0x360 and 0x368 are relative to
+ 		 * ENC_PIC (0x300). The picture class also contains earlier regs.
+@@ -1360,7 +1360,7 @@ static void *rkvenc_alloc_task(struct mpp_session *session,
+ 			struct mpp_mem_region *r = &mpp_task->mem_regions[j];
+ 			struct mpp_dma_buffer *b = r->hdl;
+ 
+-			if (b && r->iova == pic[4] && r->len >= b->dmabuf->size) {
++			if (b && b->dmabuf && r->iova == pic[4] && r->len >= b->dmabuf->size) {
+ 				source = b->dmabuf;
+ 				break;
+ 			}
+diff --git a/drivers/video/rockchip/dvbm/rm10-gate.inc b/drivers/video/rockchip/dvbm/rm10-gate.inc
+index 33d8d55..3299566 100644
+--- a/drivers/video/rockchip/dvbm/rm10-gate.inc
++++ b/drivers/video/rockchip/dvbm/rm10-gate.inc
+@@ -357,7 +357,7 @@ bool rm10_arm_ids(u32 token, void __iomem *base, u32 y)
+ 	struct rm10_ids ids = {};
+ 	bool live, ready = false, continuous, attached, retried = false;
+ 	u32 baseline;
+-	u64 deadline, now, timeout_us;
++	u64 deadline, now, timeout_us, cap;
+ 	int ret;
+ 
+ 	spin_lock_irqsave(&rm10_lock, flags);
+@@ -385,7 +385,7 @@ bool rm10_arm_ids(u32 token, void __iomem *base, u32 y)
+ 			attached = false;
+ 	}
+ 	/* Share one bounded poll budget across both attempts. */
+-	deadline = ktime_get_ns() + 41000000ULL;
++	deadline = ktime_get_ns() + (online.width == 3440 ? 58000000ULL : 41000000ULL);
+ rearm:
+ 	baseline = attached ? online.retained_seq : producer.seq;
+ 	if (live && !attached)
+@@ -419,8 +419,9 @@ rearm:
+ 	timeout_us = DIV_ROUND_UP_ULL(deadline - now, 1000);
+ 	/* One 60 Hz period plus margin. Leave time for a new SOF if the
+ 	 * connected producer stopped advancing. Proof modes keep 41 ms. */
+-	if (live && !retried && timeout_us > 20500)
+-		timeout_us = 20500;
++	cap = online.width == 3440 ? 29500 : 20500;
++	if (live && !retried && timeout_us > cap)
++		timeout_us = cap;
+ 	spin_unlock_irqrestore(&rm10_lock, flags);
+ 
+ 	ret = readl_poll_timeout(base + V511_ISP, value,
+@@ -483,7 +484,7 @@ capture:
+ 	ready = !live;
+ 	if (live && ids.armed && !ids.wm && ids.cfg == 0x33 &&
+ 	    ids.actual == ids.wanted && producer.cookie == online.buf &&
+-	    ktime_get_ns() - producer.sof < 6500000ULL) {
++	    ktime_get_ns() - producer.sof < (online.width == 3440 ? 10500000ULL : 6500000ULL)) {
+ 		online.live.sof = producer.sof;
+ 		online.live.seq = producer.seq;
+ 		online.live.frame = ids.wanted & 255;
+@@ -667,6 +668,11 @@ static int rm10_release(struct inode *inode, struct file *file)
+ 	spin_lock_irqsave(&rm10_lock, flags);
+ 	pid = rm10.owner;
+ 	buf = online.buf;
++	if (online.regs && (uses_wm() || online.path == RM10_OBSERVE)) {
++		writel(0, online.regs + V511_DVBM);
++		writel(0, online.regs + V511_WM);
++		writel(0, online.regs + V511_ENC_ID);
++	}
+ 	memset(&online, 0, sizeof(online));
+ 	top = rm10.submitted[0];
+ 	bottom = rm10.submitted[1];

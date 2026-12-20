@@ -9,7 +9,9 @@ StartLimitIntervalSec=0
 [Service]
 User=kvmd
 Group=kvmd
+SupplementaryGroups=audio
 EnvironmentFile=/userdata/system/rm10-hevc/address
+EnvironmentFile=-/userdata/system/rm10-hevc/lan
 Environment=RM10_SOURCE=hdmi RM10_VIDEO=direct RM10_UDP=segments HOME=/userdata/system/rm10-hevc/home
 WorkingDirectory=/run/rm10-moonlight/state
 UMask=0077
@@ -17,9 +19,10 @@ ProtectSystem=strict
 PrivateTmp=yes
 ProtectHome=yes
 NoNewPrivileges=yes
-ReadWritePaths=/run/rm10-moonlight/state /userdata/system/rm10-hevc/home /dev/shm
+ReadWritePaths=/run/rm10-moonlight/state /userdata/system/rm10-hevc/home /dev/shm -/run/rm10-hevc
 LimitCORE=0
 ExecStart=/usr/libexec/rm10/hevc/rm10-moonlight
+ExecStopPost=-/usr/bin/rm -f /run/rm10-moonlight/state/screen.json
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=5

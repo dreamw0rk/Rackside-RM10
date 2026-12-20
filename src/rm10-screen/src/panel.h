@@ -9,8 +9,9 @@
 lv_display_t *panel_display(const char *fb_path);
 /* Pointer input from the touch controller (found by name; it may show up after start). */
 lv_indev_t *panel_touch(void);
-/* Backlight 0..100 (0 turns it off; the panel itself stays on, so a touch still wakes it). */
-void panel_backlight(int percent);
+/* Backlight 0..100 (0 turns it off; the panel itself stays on, so a touch still wakes it).
+ * Returns true when the sysfs writes succeeded. */
+bool panel_backlight(int percent);
 /* Milliseconds since the last touch. */
 uint32_t panel_idle_ms(void);
 /* While asleep, the first touch only wakes the screen and is not passed on. */

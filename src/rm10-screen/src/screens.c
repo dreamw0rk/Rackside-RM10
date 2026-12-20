@@ -8,7 +8,7 @@
 /* ---- Main: a rack unit with the clock, the network, the processor and the video ---- */
 
 static struct {
-	lv_obj_t *brand, *web_chip, *date, *time;
+	lv_obj_t *brand, *web_chip, *ml_chip, *date, *time;
 	lv_obj_t *net_key, *net_value, *bars, *bar[4], *cable, *net_led, *temp, *up;
 	lv_obj_t *strip_on, *ip, *hdmi_led, *hdmi, *watch, *watching;
 	lv_obj_t *strip_off, *hdmi_led_off, *hdmi_off;
@@ -76,6 +76,17 @@ void main_web_chip(bool on)
 		lv_obj_set_hidden(m.web_chip, !on);
 }
 
+static void open_ml_chip(lv_event_t *e)
+{
+	mlpair_open();
+}
+
+void main_ml_chip(bool on)
+{
+	if (m.ml_chip)
+		lv_obj_set_hidden(m.ml_chip, !on);
+}
+
 static void build_main(void)
 {
 	static int32_t cols[] = { LV_GRID_CONTENT, LV_GRID_FR(1), LV_GRID_CONTENT, LV_GRID_TEMPLATE_LAST };
@@ -118,6 +129,16 @@ static void build_main(void)
 	lv_obj_set_clickable(m.web_chip, true);
 	lv_obj_add_event_cb(m.web_chip, open_web_chip, LV_EVENT_CLICKED, NULL);
 	lv_obj_set_hidden(m.web_chip, true);
+	m.ml_chip = ui_label(head, fonts.label, C_AMBER, 2, tx(T_ML_PAIR_CHIP));
+	lv_obj_set_style_border_color(m.ml_chip, lv_color_hex(C_AMBER), 0);
+	lv_obj_set_style_border_width(m.ml_chip, 1, 0);
+	lv_obj_set_style_radius(m.ml_chip, 6, 0);
+	lv_obj_set_style_pad_ver(m.ml_chip, 1, 0);
+	lv_obj_set_style_pad_hor(m.ml_chip, 8, 0);
+	lv_obj_set_ext_click_area(m.ml_chip, 8);
+	lv_obj_set_clickable(m.ml_chip, true);
+	lv_obj_add_event_cb(m.ml_chip, open_ml_chip, LV_EVENT_CLICKED, NULL);
+	lv_obj_set_hidden(m.ml_chip, true);
 	lv_obj_set_flex_grow(ui_box(head), 1);
 	m.date = ui_label(head, fonts.mono13, C_MUTED, 1, "");
 
@@ -743,6 +764,7 @@ void ui_init(enum screen_id first)
 	web_access_build();
 	btnrec_build();
 	forgot_build();
+	mlpair_build();
 	build_error();
 	setup_build();
 	hdmi_build();
@@ -772,4 +794,5 @@ void ui_update(const struct state *st)
 	setup_code_address(st->address);
 	web_access_address(st->address);
 	btnrec_address(st->address);
+	mlpair_update(st);
 }

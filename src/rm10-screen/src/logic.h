@@ -20,6 +20,23 @@ enum net_kind { NET_NONE, NET_WIFI, NET_CABLE };
 /* The capture driver's colorimetry word (sysfs colorimetry); bt2020 is HDR. */
 enum color_word { COLOR_UNKNOWN, COLOR_BT2020, COLOR_BT709, COLOR_BT601, COLOR_SRGB };
 
+/* Moonlight / RGB capture state, read from /run/rm10-moonlight/state/screen.json and markers. */
+enum ml_mode { ML_OFF, ML_NORMAL, ML_DVBM, ML_RGB };
+struct ml_pair {
+	bool pending;
+	unsigned seq;
+	char id[40];
+	char ip[48];
+	double expires_at;      /* CLOCK_BOOTTIME seconds */
+};
+struct ml_status {
+	bool running;
+	bool active;
+	int width, height, fps;
+	int kbps, rtt_ms, gaps;
+	struct ml_pair pair;
+};
+
 struct state {
 	char host[64];          /* host name, as set */
 	char address[48];       /* IPv4 address of the default route, "" without one */
@@ -43,6 +60,10 @@ struct state {
 	char model[24];         /* hardware model, for the Device tape */
 	bool video_ready;       /* kvmd answers */
 	bool web_ready;         /* the web server listens */
+	enum ml_mode ml_mode;
+	bool ml_session;
+	int ml_kbps, ml_rtt_ms;
+	struct ml_pair ml_pair;
 	long uptime_s;
 	time_t now;             /* 0 when the clock is not set yet */
 };
@@ -487,3 +508,13 @@ enum web_view web_view_hide(enum web_view v, const struct web_request *r, const 
  * expired, the screen's own, or refused here). */
 enum web_view { WEB_VIEW_NONE, WEB_VIEW_CODE, WEB_VIEW_NOTE, WEB_VIEW_WAIT };
 enum web_view web_view_of(const struct web_request *r, double now, bool locked, bool entering, const char *refused_id);
+
+/* Moonlight status and front-screen pairing PIN helpers (tested in test/test_unit.c). */
+#define ML_PAIR_TIMEOUT_S 45
+bool ml_status_parse(const char *text, struct ml_status *out);
+void format_moonlight(char *buf, size_t len, const struct state *st, enum lang lang);
+int ml_pair_left(const struct ml_pair *p, double now);
+enum ml_pair_view { MLP_NONE, MLP_PROMPT, MLP_NOTE, MLP_WAIT };
+enum ml_pair_view ml_pair_view_of(const struct ml_pair *p, double now, bool locked, bool entering, unsigned dismissed_seq);
+bool ml_pin_format(char *buf, size_t len, unsigned seq, const char *id, const char *pin);
+bool ml_capture_busy(bool ml_session, enum ml_mode mode);

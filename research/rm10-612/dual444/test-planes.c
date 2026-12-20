@@ -24,8 +24,10 @@ int main(void){
     size_t tag=sei4(net,sizeof(net),17,NULL,0,mask);
     assert(tag>GRID_BYTES);
     assert(budget4(net,sizeof(net),AU_BUDGET4-tag,17,NULL,0,mask)==tag);
-    assert(!budget4(net,sizeof(net),AU_BUDGET4-tag+1,17,NULL,0,mask));
-    assert(!budget4(net,sizeof(net),AU_BUDGET4+1,17,NULL,0,mask));
+    assert(budget4(net,sizeof(net),AU_BUDGET4-tag+1,17,NULL,0,mask)==tag);
+    assert(budget4(net,sizeof(net),AU_BUDGET4+1,17,NULL,0,mask)==tag);
+    assert(!budget4(net,tag-1,AU_BUDGET4+1,17,NULL,0,mask));
+    assert(!budget4(net,sizeof(net),AU_BUDGET4+1,17,payload,1,mask));
     assert(!budget4(net,sizeof(net),AU_BUDGET4-2048,17,payload,2000,mask));
     size_t m=grid_sei(net,sizeof(net),17,payload,0,mask);
     assert(!read4(net+4,m-4,&gen,scratch,&n,readmask));

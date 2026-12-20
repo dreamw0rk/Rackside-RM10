@@ -89,6 +89,8 @@ enum screen_id ui_home(void)
 		return SCR_SETUP_CODE;
 	if (webcode_home())
 		return SCR_WEB_CODE;
+	if (mlpair_home())
+		return SCR_ML_PAIR;
 	return last.address[0] ? SCR_MAIN : SCR_OFFLINE;
 }
 

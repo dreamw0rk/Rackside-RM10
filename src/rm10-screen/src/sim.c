@@ -163,6 +163,7 @@ int main(int argc, char **argv)
 		[SCR_CREDITS] = "Credits", [SCR_DISPLAY] = "Display", [SCR_NETWORK] = "Network", [SCR_LOCK] = "Lock", [SCR_ACCESS] = "Serial",
 		[SCR_TIMEZONE] = "TimeZone", [SCR_SETUP_CODE] = "SetupCode", [SCR_RESET] = "ResetHold", [SCR_PHONE] = "PhoneStep1", [SCR_UPDATE] = "Update", [SCR_WEB_CODE] = "WebCode", [SCR_WEB_ACCESS] = "WebAccess",
 		[SCR_BUTTON_RECOVERY] = "ButtonRecovery", [SCR_FORGOT_PIN] = "ForgotPin",
+		[SCR_ML_PAIR] = "MoonlightPair",
 	};
 	static struct wifi_view wv = {
 		.scanned = true, .count = 4, .first_saved = "Home 5G", .job_ssid = "Home 5G",
@@ -242,6 +243,10 @@ int main(int argc, char **argv)
 		ui_rebuild();
 		for (i = 0; i < SCR_COUNT; i++) {
 			st.net = NET_WIFI;
+			st.ml_pair = i == SCR_ML_PAIR ? (struct ml_pair){
+				.pending = true, .seq = 1, .id = "sim-client", .ip = "192.168.100.123",
+				.expires_at = boot_seconds() + 45,
+			} : (struct ml_pair){ 0 };
 			ui_update(&st);
 			webcode_pace_forget();
 			wv.web = i == SCR_WEB_CODE ? sim_web(false, "laptop@home.lan", 300) : (struct web_request){ 0 };

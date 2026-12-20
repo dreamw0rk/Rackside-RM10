@@ -15,7 +15,7 @@
 struct ui_preview_ops ui_preview_ops;
 
 static struct {
-	lv_obj_t *signal_led, *signal, *res, *hz, *watch_led, *watching, *out, *preview, *preview_label;
+	lv_obj_t *signal_led, *signal, *ml_badge, *res, *hz, *watch_led, *watching, *out, *preview, *preview_label;
 	lv_obj_t *res_row, *hdr, *nosig, *nosig_head, *nosig_line, *icon_preview, *icon_wake;
 	bool can_preview, have;
 	uint32_t sent_at;           /* when Wake was pressed, 0 when not lately */
@@ -73,6 +73,8 @@ static void pressed_button(lv_event_t *e)
 		ui_show(SCR_HDMI_PREVIEW);
 		return;
 	}
+	if (hd.have && ml_capture_busy(hd.last.ml_session, hd.last.ml_mode))
+		return;
 	if (hd.sent_at || !ui_preview_ops.wake)
 		return;
 	ui_preview_ops.wake();
@@ -95,6 +97,8 @@ static void build_input(void)
 	ui_row(head, 10);
 	lv_obj_set_flex_align(head, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 	ui_label(head, fonts.title, C_INK, 0, tx(T_HDMI_INPUT));
+	hd.ml_badge = ui_label(head, fonts.small, C_AMBER, 1, "");
+	lv_obj_set_hidden(hd.ml_badge, true);
 	sig = ui_box(head);
 	ui_row(sig, 7);
 	hd.signal_led = ui_led(sig, LED_OFF);
@@ -224,12 +228,23 @@ static void update_input(const struct state *st)
 		lv_label_set_text(hd.out, "…");
 	}
 	/* With a signal the button opens the preview; without one it wakes the computer. */
-	hd.can_preview = on && ui_preview_ops.want;
-	lit = hd.can_preview || (!on && !sent && ui_preview_ops.wake);
-	ink = lit ? C_ON_AMBER : sent ? C_INK : 0x6E6A63;
-	lv_obj_set_style_bg_color(hd.preview, lv_color_hex(lit ? C_AMBER : C_SELECTED), 0);
-	lv_obj_set_style_text_color(hd.preview_label, lv_color_hex(ink), 0);
-	lv_label_set_text(hd.preview_label, tx(on ? T_PREVIEW : sent ? T_SENT : T_WAKE));
+	{
+		char ml_buf[48];
+		bool ml_busy = ml_capture_busy(st->ml_session, st->ml_mode);
+
+		format_moonlight(ml_buf, sizeof(ml_buf), st, i18n_get());
+		lv_label_set_text(hd.ml_badge, ml_buf);
+		lv_obj_set_style_text_color(hd.ml_badge, lv_color_hex(st->ml_session ? C_AMBER : C_GREEN), 0);
+		lv_obj_set_hidden(hd.ml_badge, !ml_buf[0]);
+		if (ml_busy && ui_current() == SCR_HDMI_PREVIEW)
+			ui_show(SCR_HDMI);
+		hd.can_preview = on && !ml_busy && ui_preview_ops.want;
+		lit = hd.can_preview || (!on && !ml_busy && !sent && ui_preview_ops.wake);
+		ink = lit ? C_ON_AMBER : (sent || ml_busy) ? C_INK : 0x6E6A63;
+		lv_obj_set_style_bg_color(hd.preview, lv_color_hex(lit ? C_AMBER : C_SELECTED), 0);
+		lv_obj_set_style_text_color(hd.preview_label, lv_color_hex(ink), 0);
+		lv_label_set_text(hd.preview_label, tx(ml_busy ? T_ML_BUSY : on ? T_PREVIEW : sent ? T_SENT : T_WAKE));
+	}
 	icon_set_color(hd.icon_preview, ink);
 	icon_set_color(hd.icon_wake, ink);
 	if (on) {

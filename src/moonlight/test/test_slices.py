@@ -31,7 +31,7 @@ class LiveParts(unittest.TestCase):
         ]
         with (
             patch.dict(sys.modules, ustreamer=module),
-            patch.object(source.Path, "touch"),
+            patch.object(source, "refresh_lease"),
             patch.object(source.time, "monotonic", return_value=100),
             patch.object(source.time, "monotonic_ns", return_value=100000000000),
             patch.object(source.os, "read", return_value=b""),

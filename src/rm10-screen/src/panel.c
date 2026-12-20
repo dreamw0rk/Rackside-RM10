@@ -66,6 +66,15 @@ lv_display_t *panel_display(const char *fb_path)
 	}
 	/* Turn the panel on if something blanked it (the touch controller is the same chip). */
 	ioctl(fd, FBIOBLANK, FB_BLANK_UNBLANK);
+	/* Keep fbcon cursor off /dev/fb0 if the kernel exposes it. */
+	{
+		FILE *cb = fopen("/sys/class/graphics/fbcon/cursor_blink", "w");
+
+		if (cb) {
+			fputs("0\n", cb);
+			fclose(cb);
+		}
+	}
 
 	disp = lv_display_create(SCREEN_W, SCREEN_H);
 	lv_display_set_color_format(disp, LV_COLOR_FORMAT_XRGB8888);
@@ -76,23 +85,27 @@ lv_display_t *panel_display(const char *fb_path)
 
 /* ---- backlight ---- */
 
-static void write_sys(const char *path, int value)
+static bool write_sys(const char *path, int value)
 {
 	FILE *f = fopen(path, "w");
+	bool ok;
 
 	if (!f) {
 		perror(path);
-		return;
+		return false;
 	}
-	fprintf(f, "%d\n", value);
-	fclose(f);
+	ok = fprintf(f, "%d\n", value) > 0;
+	if (fclose(f) != 0)
+		ok = false;
+	return ok;
 }
 
-void panel_backlight(int percent)
+bool panel_backlight(int percent)
 {
 	static int max;
 	char buf[16] = "";
 	FILE *f;
+	bool ok;
 
 	if (!max) {
 		f = fopen(BACKLIGHT "/max_brightness", "r");
@@ -103,12 +116,11 @@ void panel_backlight(int percent)
 		if (max <= 0)
 			max = 255;
 	}
-	if (percent <= 0) {
-		write_sys(BACKLIGHT "/bl_power", FB_BLANK_POWERDOWN);
-		return;
-	}
-	write_sys(BACKLIGHT "/brightness", (percent > 100 ? 100 : percent) * max / 100);
-	write_sys(BACKLIGHT "/bl_power", FB_BLANK_UNBLANK);
+	if (percent <= 0)
+		return write_sys(BACKLIGHT "/bl_power", FB_BLANK_POWERDOWN);
+	ok = write_sys(BACKLIGHT "/brightness", (percent > 100 ? 100 : percent) * max / 100);
+	ok = write_sys(BACKLIGHT "/bl_power", FB_BLANK_UNBLANK) && ok;
+	return ok;
 }
 
 /* ---- touch ---- */
@@ -160,9 +172,11 @@ static void read_touch(lv_indev_t *indev, lv_indev_data_t *data)
 	struct input_event ev;
 	int x, y;
 
-	if (t.fd < 0 && lv_tick_get() >= t.next_scan) {
+	uint32_t now = lv_tick_get();
+
+	if (t.fd < 0 && (int32_t)(now - t.next_scan) >= 0) {
 		t.fd = open_touch();
-		t.next_scan = lv_tick_get() + 2000;
+		t.next_scan = now + 2000;
 	}
 	while (t.fd >= 0) {
 		ssize_t n = read(t.fd, &ev, sizeof(ev));

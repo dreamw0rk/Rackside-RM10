@@ -442,13 +442,27 @@ int main(int argc,char **argv){
         CHECK4(kbps);
         long rate=strtol(kbps,&end,10);
         CHECK4(!*end && rate>=1000 && rate<=60000);
-        secondary=rate/3;
-        primary=rate-secondary;
+        int reserve=rate/10;
+        if(reserve>2000) reserve=2000;
+        secondary=reserve;
+        primary=rate-reserve;
         alarm(9);
         fprintf(stderr,"rgb444 target=%ld main=%d detail=%d\n",rate,primary,secondary);
     }
     main_enc=ve_create(FW4,FH4,265,primary,60);
-    if(!plain)detail_enc=ve_create(FW4,FH4,265,secondary,1);
+    if(!plain){
+        detail_enc=ve_create(FW4,FH4,265,secondary,1);
+        if(detail_enc){
+            int d_target=secondary*1000;
+            if(d_target>1400000) d_target=1400000;
+            mpp_enc_cfg_set_s32(detail_enc->cfg,"rc:fps_in_num",2);
+            mpp_enc_cfg_set_s32(detail_enc->cfg,"rc:fps_out_num",2);
+            mpp_enc_cfg_set_s32(detail_enc->cfg,"rc:bps_target",d_target);
+            mpp_enc_cfg_set_s32(detail_enc->cfg,"rc:bps_max",d_target/16*17);
+            mpp_enc_cfg_set_s32(detail_enc->cfg,"rc:bps_min",d_target/16);
+            CHECK4(!detail_enc->api->control(detail_enc->ctx,MPP_ENC_SET_CFG,detail_enc->cfg));
+        }
+    }
     disabled=!detail_enc;
     CHECK4(main_enc && (plain || detail_enc));
 #ifdef CHROMA_BENCH

@@ -53,7 +53,7 @@ struct decision {
 // Nothing derived from the desktop is persisted or logged by this worker.
 #ifndef VE_BLOCK422
 static int same_scene(const uint8_t *a, const uint8_t *b) {
-    return memcmp(a+P,b+P,P)==0;
+    return memcmp(a+P,b,P)==0;
 }
 #endif
 static void side_worker(int sock,struct tuning t) {
@@ -61,7 +61,7 @@ static void side_worker(int sock,struct tuning t) {
     if(recv(sock,&go,1,0)!=1 || go!='G') return;
 #ifdef VE_ISP_SCHEDULE
     const char *reuse=getenv("RM10_REUSE");
-    int cache_active=reuse && !strcmp(reuse,"1");
+    int cache_active=!(reuse && !strcmp(reuse,"0"));
     (void)cache_active;
     const int job_trace=getenv("RM10_SESSION_TRACE")!=NULL;
 #endif
@@ -73,20 +73,48 @@ static void side_worker(int sock,struct tuning t) {
     int64_t first_sof=0;
     int started=0;
 #endif
+    struct decision *note=NULL;
+    uint8_t *prior=NULL,*out=NULL;
     Encoder *enc=ve_create_parts(W,AH,265,(int)t.detail*1000,1,0);
+    if(enc) {
+        MppBufferGroup cg=NULL;
+        MppBuffer cb=NULL;
+        size_t alloc=(size_t)((W+63)&~63)*((AH+63)&~63)*3/2;
+        if(!mpp_buffer_group_get_internal(&cg,MPP_BUFFER_TYPE_DRM|MPP_BUFFER_FLAGS_CACHABLE) &&
+           !mpp_buffer_get(cg,&cb,alloc)) {
+            mpp_buffer_put(enc->buffer);
+            mpp_buffer_group_put(enc->group);
+            enc->buffer=cb;
+            enc->group=cg;
+        } else {
+            if(cb) mpp_buffer_put(cb);
+            if(cg) mpp_buffer_group_put(cg);
+        }
+        int rate_2fps=(int)((int64_t)t.detail*1000*2/60);
+        if(rate_2fps<200000) rate_2fps=200000;
+        if(rate_2fps>1400000) rate_2fps=1400000;
+        mpp_enc_cfg_set_s32(enc->cfg,"rc:fps_in_num",2);
+        mpp_enc_cfg_set_s32(enc->cfg,"rc:fps_out_num",2);
+        mpp_enc_cfg_set_s32(enc->cfg,"rc:bps_target",rate_2fps);
+        mpp_enc_cfg_set_s32(enc->cfg,"rc:bps_max",rate_2fps/16*17);
+        mpp_enc_cfg_set_s32(enc->cfg,"rc:bps_min",rate_2fps/16);
+        if(enc->api->control(enc->ctx,MPP_ENC_SET_CFG,enc->cfg)) goto done;
+    }
     uint8_t *mapped=enc?mpp_buffer_get_ptr(enc->buffer):NULL;
-    struct decision *note=calloc(1,sizeof(*note));
-    uint8_t *prior=malloc(2*P),*out=malloc(P);
+    note=calloc(1,sizeof(*note));
+    prior=malloc(P);
+    out=malloc(P);
     if(!enc || !mapped || !note || !prior || !out) goto done;
     uint32_t generation=0,valid=0;
 #ifdef VE_BLOCK422
     struct grid g={0};
 #else
     int64_t since=0,attempt=0;
-#ifdef VE_REUSE422
-    int cached_bytes=0;
-    unsigned reused=0,encoded=0;
 #endif
+#ifdef VE_REUSE422
+    int cached_bytes=0,cached_full=0;
+    unsigned reused=0,encoded=0;
+    (void)cached_full;
 #endif
     int produced=0;
     for(;;) {
@@ -112,12 +140,15 @@ static void side_worker(int sock,struct tuning t) {
         note->text=client.map;
 #endif
 #ifdef VE_BLOCK422
-        grid_observe(&g,prior+P,pic+P,sof,(int64_t)t.settle*1000000);
+        grid_observe(&g,prior,pic+P,sof,(int64_t)t.settle*1000000);
         if(side_queue(&cam,b.index)) break;
         note->sof=sof;
         note->generation=g.usable?valid:0;
         note->partial=g.usable<GRID_COUNT;
         memcpy(note->mask,g.valid,GRID_BYTES);
+#ifdef VE_REUSE422
+        if(g.usable<GRID_COUNT || g.stable<GRID_COUNT) cached_full=0;
+#endif
         if(!g.usable) produced=0;
         note->bytes=produced;
 #else
@@ -129,7 +160,7 @@ static void side_worker(int sock,struct tuning t) {
 #endif
             valid=0;
             produced=0;
-            memcpy(prior+P,pic+P,P);
+            memcpy(prior,pic+P,P);
         }
         if(side_queue(&cam,b.index)) break;
         int settled=same && sof-since>=(int64_t)t.settle*1000000;
@@ -143,6 +174,21 @@ static void side_worker(int sock,struct tuning t) {
 #ifdef VE_BLOCK422
         if(produced || !grid_due(&g,(int64_t)t.repeat*1000000)) continue;
         g.attempt=sof;
+#ifdef VE_REUSE422
+        if(g.usable==GRID_COUNT && g.stable==GRID_COUNT && valid && cached_bytes && cached_full
+#ifdef VE_ISP_SCHEDULE
+           && cache_active
+#endif
+        ) {
+            produced=cached_bytes;
+            reused++;
+#ifdef VE_ISP_SCHEDULE
+            if(job_trace) fprintf(stderr,"NV16 job %" PRId64 " 0 0 0 1\n",sof);
+#endif
+            continue;
+        }
+        encoded++;
+#endif
 #else
         if(!settled || produced || (valid && sof-attempt<(int64_t)t.repeat*1000000) ||
            sof-attempt<500000000) continue;
@@ -170,7 +216,7 @@ static void side_worker(int sock,struct tuning t) {
         int64_t packing=ns();
 #endif
         if(mpp_buffer_sync_begin(enc->buffer)) break;
-        split_uv(prior+P,NULL,mapped);
+        split_uv(prior,NULL,mapped);
 #ifdef VE_BLOCK422
         if(g.stable<GRID_COUNT) grid_neutral(mapped,g.steady);
 #endif
@@ -190,11 +236,15 @@ static void side_worker(int sock,struct tuning t) {
 #ifdef VE_BLOCK422
         if(valid>=0x40000000u) break;
         memcpy(g.valid,g.steady,GRID_BYTES);
+#ifdef VE_REUSE422
+        cached_bytes=n;
+        cached_full=(g.stable==GRID_COUNT);
+#endif
 #elif defined(VE_REUSE422)
         cached_bytes=n;
 #endif
     }
-#if defined(VE_REUSE422) && !defined(VE_BLOCK422)
+#if defined(VE_REUSE422)
     if(getenv("RM10_SESSION_TRACE"))
         fprintf(stderr,"NV16 side encodes=%u reuse=%u\n",encoded,reused);
 #endif
@@ -214,7 +264,7 @@ struct enhancement {
     uint64_t updates,used,frames,boxes,infer_us;
 #endif
     pid_t pid;
-    int sock,waiting;
+    int sock,waiting,buffered;
     unsigned deadline_us,cache_id,published;
     int64_t prev_sof;
     uint64_t applied,full,late,moving;
@@ -288,50 +338,58 @@ static int augment(struct enhancement *s,int64_t sof,int64_t end,uint8_t *out,in
     s->prev_sof=sof;
     for(int tries=0;tries<8;tries++) {
         struct decision *d=&s->note;
-        ssize_t got=recv(s->sock,d,sizeof(*d),MSG_DONTWAIT|MSG_TRUNC);
-        if(got<0 && (errno==EAGAIN || errno==EINTR)) {
-            int64_t left=limit-ns();
-            if(!s->waiting || left<=0) break;
-            struct pollfd p={.fd=s->sock,.events=POLLIN};
-            struct timespec tv={.tv_nsec=left};
-            if(ppoll(&p,1,&tv,NULL)<=0) break;
-            continue;
-        }
-        if(got<(ssize_t)DECISION || d->bytes>DETAIL_LIMIT ||
-            (size_t)got!=DECISION+d->bytes) {
+        int fresh=0;
+        if(s->buffered) {
+            s->buffered=0;
+        } else {
+            ssize_t got=recv(s->sock,d,sizeof(*d),MSG_DONTWAIT|MSG_TRUNC);
+            if(got<0 && (errno==EAGAIN || errno==EINTR)) {
+                int64_t left=limit-ns();
+                if(!s->waiting || left<=0) break;
+                struct pollfd p={.fd=s->sock,.events=POLLIN};
+                struct timespec tv={.tv_nsec=left};
+                if(ppoll(&p,1,&tv,NULL)<=0) break;
+                continue;
+            }
+            if(got<(ssize_t)DECISION || d->bytes>DETAIL_LIMIT ||
+                (size_t)got!=DECISION+d->bytes) {
 #ifdef VE_NPU_ROI
-            s->text=(struct text_map){0};
+                s->text=(struct text_map){0};
 #endif
-            close(s->sock);s->sock=-1;break;
+                close(s->sock);s->sock=-1;break;
+            }
+            fresh=1;
         }
+        if(fresh) {
 #ifdef VE_NPU_ROI
-        if(d->text.sof>s->text.sof && text_valid(&d->text,ns())) {
-            s->text=d->text;
-            s->updates+=!!d->text.infer_us;
-            s->infer_us+=d->text.infer_us;
-        }
+            if(d->text.sof>s->text.sof && text_valid(&d->text,ns())) {
+                s->text=d->text;
+                s->updates+=!!d->text.infer_us;
+                s->infer_us+=d->text.infer_us;
+            }
 #endif
-        s->waiting=d->generation!=0;
-        if(d->bytes && d->generation) {
+            s->waiting=d->generation!=0;
+            if(d->bytes && d->generation) {
 #if defined(VE_REUSE422) && !defined(VE_BLOCK422)
-            // A periodic repeat repairs a missing residual, even for a
-            // client that has not received an intervening main HEVC IDR.
-            if(d->generation==s->cache_id) s->published=0;
+                // A periodic repeat repairs a missing residual, even for a
+                // client that has not received an intervening main HEVC IDR.
+                if(d->generation==s->cache_id) s->published=0;
 #endif
-            s->len=detail_sei(s->encoded,sizeof(s->encoded),d->generation | (!s->deadline_us ? 0x80000000u : 0),d->data,d->bytes);
+                s->len=detail_sei(s->encoded,sizeof(s->encoded),d->generation | (!s->deadline_us ? 0x80000000u : 0),d->data,d->bytes);
 #ifdef VE_BLOCK422
-            memcpy(s->payload,d->data,d->bytes);
-            s->payload_size=d->bytes;
+                memcpy(s->payload,d->data,d->bytes);
+                s->payload_size=d->bytes;
 #endif
-            s->cache_id=d->generation;
+                s->cache_id=d->generation;
+            }
         }
         if(paused) continue;
         // Zero-wait mode can use the previous capture only if the receiver
         // also verifies the two decoded base frames are byte-identical.
-        int delayed=!s->deadline_us && sof>prev && sof-prev<(W==3440?23000000:19000000) && prev &&
+        int delayed=!s->deadline_us && sof>prev && sof-prev<(W==3440?28000000:19000000) && prev &&
                     llabs(d->sof-prev)<250000;
         if(!delayed && d->sof<sof-250000) continue;
-        if(d->sof>sof+250000) break;
+        if(d->sof>sof+250000) { s->buffered=1; break; }
         if(!d->generation) { s->moving++;return n; }
         if(!s->len || s->cache_id!=d->generation) break;
 #ifdef VE_BLOCK422

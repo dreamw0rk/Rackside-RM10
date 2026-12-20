@@ -5,6 +5,25 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 static ACTIVE: AtomicU32 = AtomicU32::new(0);
 
+fn parse_private_cidr(cidr: &str) -> Option<(u32, u32)> {
+    let (ip_str, prefix_str) = cidr.split_once('/')?;
+    let base: Ipv4Addr = ip_str.parse().ok()?;
+    let prefix: u32 = prefix_str.parse().ok()?;
+    if !(16..=30).contains(&prefix) {
+        return None;
+    }
+    let mask = u32::MAX << (32 - prefix);
+    let net = u32::from(base);
+    if net & !mask != 0 {
+        return None;
+    }
+    let bcast = net | !mask;
+    if !Ipv4Addr::from(net).is_private() || !Ipv4Addr::from(bcast).is_private() {
+        return None;
+    }
+    Some((net, mask))
+}
+
 fn permits(peer: &str, lan: Option<&str>, bind: Ipv4Addr, incoming: IpAddr) -> bool {
     let IpAddr::V4(ip) = incoming else {
         return false;
@@ -14,13 +33,15 @@ fn permits(peer: &str, lan: Option<&str>, bind: Ipv4Addr, incoming: IpAddr) -> b
     }
     match lan {
         None => peer.parse::<Ipv4Addr>() == Ok(ip),
-        Some("192.168.88.0/24") => {
-            let [192, 168, 88, 1..=254] = bind.octets() else {
+        Some(cidr) => {
+            let Some((net, mask)) = parse_private_cidr(cidr) else {
                 return false;
             };
-            matches!(ip.octets(), [192, 168, 88, 1..=254])
+            let bcast = net | !mask;
+            let b = u32::from(bind);
+            let i = u32::from(ip);
+            (b & mask) == net && (i & mask) == net && b != net && b != bcast && i != net && i != bcast
         }
-        _ => false,
     }
 }
 
@@ -100,5 +121,56 @@ mod tests {
         set_owner(Some(b));
         assert!(owns(b) && !owns(a));
         set_owner(None);
+    }
+
+    #[test]
+    fn arbitrary_private_cidr_and_rejected_ranges() {
+        assert!(permits(
+            "10.10.2.5",
+            Some("10.10.0.0/16"),
+            Ipv4Addr::new(10, 10, 1, 1),
+            IpAddr::V4(Ipv4Addr::new(10, 10, 2, 5))
+        ));
+        assert!(!permits(
+            "10.10.0.0",
+            Some("10.10.0.0/16"),
+            Ipv4Addr::new(10, 10, 1, 1),
+            IpAddr::V4(Ipv4Addr::new(10, 10, 0, 0))
+        ));
+        assert!(!permits(
+            "10.10.255.255",
+            Some("10.10.0.0/16"),
+            Ipv4Addr::new(10, 10, 1, 1),
+            IpAddr::V4(Ipv4Addr::new(10, 10, 255, 255))
+        ));
+        assert!(!permits(
+            "10.11.0.1",
+            Some("10.10.0.0/16"),
+            Ipv4Addr::new(10, 10, 1, 1),
+            IpAddr::V4(Ipv4Addr::new(10, 11, 0, 1))
+        ));
+        assert!(permits(
+            "172.16.4.2",
+            Some("172.16.4.0/30"),
+            Ipv4Addr::new(172, 16, 4, 1),
+            IpAddr::V4(Ipv4Addr::new(172, 16, 4, 2))
+        ));
+        assert!(!permits(
+            "172.16.4.3",
+            Some("172.16.4.0/30"),
+            Ipv4Addr::new(172, 16, 4, 1),
+            IpAddr::V4(Ipv4Addr::new(172, 16, 4, 3))
+        ));
+        for bad in [
+            "192.168.0.0/15",
+            "192.168.88.1/24",
+            "192.168.88.0/31",
+            "127.0.0.0/24",
+            "100.64.0.0/16",
+            "8.8.8.0/24",
+            "not-a-cidr",
+        ] {
+            assert!(parse_private_cidr(bad).is_none(), "should reject {bad}");
+        }
     }
 }

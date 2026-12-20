@@ -65,7 +65,54 @@ def setup():
     directory(CONFIG / "home", uid, gid, 0o700)
     directory(RUN, 0, 0, 0o755)
     directory(RUN / "state", uid, gid, 0o710)
-    directory(RUN / "mouse", 0, gid, 0o750)
+    # The local HID proxy is in KVMD's Unix peer allowlist. Only the proxy
+    # creates the bridge socket. The Moonlight group may traverse to it.
+    directory(RUN / "mouse", pwd.getpwnam("kvmd-localhid").pw_uid, gid, 0o710)
+
+
+def bind_interface():
+    try:
+        lines = (CONFIG / "address").read_text().splitlines()
+        bind = next((line[10:].strip() for line in lines if line.startswith("RM10_BIND=")), "")
+        if bind:
+            ipaddress.IPv4Address(bind)
+            out = sp.check_output(
+                ["ip", "-o", "-4", "addr", "show", "to", bind],
+                text=True, timeout=2, stderr=sp.DEVNULL,
+            )
+            for row in out.splitlines():
+                parts = row.split()
+                if len(parts) >= 2 and re.fullmatch(r"[A-Za-z0-9_.:-]{1,15}", parts[1]):
+                    return parts[1]
+    except (OSError, ValueError, sp.SubprocessError):
+        pass
+    try:
+        best = None
+        for line in Path("/proc/net/route").read_text().splitlines()[1:]:
+            parts = line.split()
+            if len(parts) >= 7 and parts[1] == "00000000" and (int(parts[3], 16) & 1):
+                metric = int(parts[6])
+                if best is None or metric < best[0]:
+                    best = (metric, parts[0])
+        if best and re.fullmatch(r"[A-Za-z0-9_.:-]{1,15}", best[1]):
+            return best[1]
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def setup_pacing(iface=None):
+    iface = iface or bind_interface()
+    if not iface or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,15}", iface):
+        return False
+    try:
+        res = sp.run(
+            ["tc", "qdisc", "replace", "dev", iface, "root", "fq"],
+            timeout=2, stdout=sp.DEVNULL, stderr=sp.DEVNULL,
+        )
+        return res.returncode == 0
+    except (OSError, sp.SubprocessError):
+        return False
 
 
 def refuse(message):
@@ -185,8 +232,12 @@ def timing():
                              text=True,timeout=2,stderr=sp.DEVNULL)
         dims=[re.search(r"Active "+axis+r":\s+([0-9]{2,4})\b",data) for axis in ("width","height")]
         size = "x".join(item.group(1) for item in dims) if all(dims) else ""
-        if size == "3440x1440" and ("progressive" not in data or
-                not re.search(r"\((?:39\.9\d|40\.0[01]) frames per second\)", data)):
+        if size and "progressive" not in data:
+            return ""
+        if size == "3440x1440":
+            if not re.search(r"\((?:39\.9\d|40\.0[01]) frames per second\)", data):
+                return ""
+        elif size and not re.search(r"\((?:59\.9\d|60\.0[01]) frames per second\)", data):
             return ""
         return size
     except (OSError, sp.SubprocessError):
@@ -328,7 +379,8 @@ def apply_web(action):
     else:
         refuse("Unknown Moonlight command")
     if mode == "dvbm" and (info["enabled"] or action == "enable"):
-        if sp.run(["fuser", "/dev/video0"], capture_output=True, timeout=2).returncode != 1:
+        if sp.run(["fuser", "/dev/video0", "/dev/video11", "/dev/video12"],
+                  capture_output=True, timeout=2).returncode != 1:
             refuse("Close web KVM and wait 15 seconds for HDMI capture to stop.")
     if (RUN / "state/hdmi.lease").exists():
         refuse("Disconnect Moonlight first.")
@@ -342,6 +394,7 @@ def main(args):
     if args == ["prepare"]:
         setup()
         restore_video()
+        setup_pacing()
         return
     if args == ["display"]:
         # Also runs when the Moonlight server is disabled. Do not hotplug twice.
@@ -401,7 +454,7 @@ def change(args, peer=None, ip=None):
             write(CONFIG / "address", f"RM10_BIND={ip}\nRM10_PEER={peer}\n")
         if not MODE.exists():
             write(MODE, "normal\n")
-        ENABLED.touch(mode=0o600)
+        write(ENABLED, "")
     else:
         write(MODE, args[1] + "\n")
     if ENABLED.exists():

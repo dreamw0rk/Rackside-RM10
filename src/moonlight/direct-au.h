@@ -17,11 +17,34 @@
 #define ML_STATE "/run/rm10-moonlight/state/"
 #endif
 #define ML_LEASE ML_STATE "hdmi.lease"
+#define ML_LEASE_MAGIC 0x524d3130u
 
 static inline int au_recent(struct stat *st) {
+    int fd = open(ML_LEASE, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0)
+        return 0;
+    if (fstat(fd, st) || !S_ISREG(st->st_mode) || st->st_uid != geteuid() ||
+        (st->st_size != 4 && st->st_size != 16)) {
+        close(fd);
+        return 0;
+    }
+    if (st->st_size == 16) {
+        uint8_t buf[16];
+        uint32_t magic = 0;
+        uint64_t stamp = 0;
+        struct timespec mono;
+        int ok = read(fd, buf, 16) == 16 && !clock_gettime(CLOCK_MONOTONIC, &mono);
+        close(fd);
+        if (!ok)
+            return 0;
+        memcpy(&magic, buf + 4, 4);
+        memcpy(&stamp, buf + 8, 8);
+        uint64_t now = (uint64_t)mono.tv_sec * 1000000000ULL + (uint64_t)mono.tv_nsec;
+        return magic == ML_LEASE_MAGIC && now >= stamp && (now - stamp) < 750000000ULL;
+    }
+    close(fd);
     struct timespec rt;
-    if (lstat(ML_LEASE, st) || !S_ISREG(st->st_mode) || st->st_uid != geteuid() ||
-        st->st_size != 4 || clock_gettime(CLOCK_REALTIME, &rt))
+    if (clock_gettime(CLOCK_REALTIME, &rt))
         return 0;
     int64_t age =
         (rt.tv_sec - st->st_mtim.tv_sec) * 1000000000LL + rt.tv_nsec - st->st_mtim.tv_nsec;

@@ -9,6 +9,7 @@ from pathlib import Path
 
 
 SIZES = ((1920, 1080), (2560, 1440), (2304, 1440), (1920, 1200), (3440, 1440))
+LEASE_MAGIC = 0x524D3130
 
 
 def publish_lease(path, kbps):
@@ -17,8 +18,20 @@ def publish_lease(path, kbps):
     import tempfile
 
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
-        out.write(struct.pack("<I", kbps))
+        out.write(struct.pack("<IIQ", kbps, LEASE_MAGIC, time.monotonic_ns()))
     os.replace(out.name, path)
+
+
+def refresh_lease(path):
+    fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        st = os.fstat(fd)
+        if os.stat_result(st).st_size == 16:
+            os.pwrite(fd, struct.pack("<Q", time.monotonic_ns()), 8)
+        else:
+            os.utime(fd, None)
+    finally:
+        os.close(fd)
 
 
 def frames():
@@ -47,7 +60,7 @@ def leased_frames(peer=None):
     # uStreamer can be restarted independently on a video mode change.
     while True:
         try:
-            Path("hdmi.lease").touch()
+            refresh_lease(Path("hdmi.lease"))
             yield from read_sink(peer)
         except (FileNotFoundError, OSError):
             time.sleep(0.12)
@@ -63,7 +76,7 @@ def read_sink(peer=None):
     last = time.monotonic()
     with ustreamer.Memsink("kvmd::hybrid2::raw", wait_timeout=0.12) as sink:
         while True:
-            lease.touch()
+            refresh_lease(lease)
             try:
                 if os.read(0, 4096):
                     request = True
