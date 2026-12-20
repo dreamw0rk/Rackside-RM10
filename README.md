@@ -17,8 +17,9 @@ New software for the GL.iNet Comet Pro (GL-RM10) that keeps it private, simple a
 
 This branch adds the [Moonlight host for RM10](src/moonlight/README.md) and two Prizma clients. Start with the client guide for your platform.
 
-- [Prizma 0.23 for macOS](src/rackside-native/README.md) supports display and network profiles, local cursor rendering, keyboard shortcuts and MetalFX scaling.
-- [Prizma 0.4 for iPhone and iPad](src/prizma-ios/README.md) supports direct taps, trackpad controls, pinch zoom, an on-screen keyboard and external displays.
+- [Prizma 0.25 for macOS](src/rackside-native/README.md) opens a searchable sidebar of saved connections. Pin favorites and keep separate video and audio settings for each RM10 and network profile.
+- [Prizma 0.6.1 for iPhone and iPad](src/prizma-ios/README.md) opens your saved connections, imports existing pairings and supports touch, trackpad controls, an on-screen keyboard and HDMI audio.
+- [RM10 6.12 HEVC RC2.10.1 LAN](research/rm10-612/SLOT.md) fixes front-panel display corruption, shows Moonlight status and accepts pairing PINs on the touchscreen. [HDMI control](research/rm10-612/SLOT.md#board-control) is opt-in and shared by paired clients on the allowed network.
 
 MetalFX scales the decoded video locally up to 3840 × 2160, preserving the HDMI aspect ratio. The [Linux 6.12 experiments](research/rm10-612/VEPU511-SCHEDULING.md) cover DVBM startup and encoder scheduling. Experimental kernel patches and research utilities are separate from the standard installation instructions below.
 
