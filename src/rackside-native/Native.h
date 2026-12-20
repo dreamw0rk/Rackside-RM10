@@ -5,11 +5,11 @@
 #import <UIKit/UIKit.h>
 #else
 #import <Cocoa/Cocoa.h>
-#include "SessionPolicy.h"
 #include "Pointer.h"
 #include "KeyboardTools.h"
 @class Screen;
 #endif
+#include "SessionPolicy.h"
 #import "StreamSettings.h"
 #import "Upscale.h"
 #import <QuartzCore/CAMetalLayer.h>
@@ -34,6 +34,7 @@ typedef NS_ENUM(NSInteger, RNDisplayPolicy) {
 - (BOOL)spatialActive;
 #if TARGET_OS_IOS
 + (void)checkSpatial:(void (^)(BOOL))completion;
+- (void)refreshDisplayHz:(NSInteger)maxFPS;
 - (void)takeMobileFrames:(unsigned *)frames gaps:(unsigned *)gaps bytes:(uint64_t *)bytes;
 // Invoked on main only after the new GPU configuration completed a frame.
 @property(nonatomic,copy) void (^outputChanged)(CGSize input,CGSize output,BOOL spatial);
@@ -42,10 +43,10 @@ typedef NS_ENUM(NSInteger, RNDisplayPolicy) {
 - (void)setDisplayFPS:(unsigned)fps;
 - (uint64_t)takeBytes;
 - (double)takePresentationMS;
+- (void)takeBucket:(RNBucket *)bucket;
 #if !TARGET_OS_IOS
 @property(atomic,weak) Screen *pointerScreen;
 - (void)refreshDisplay:(NSScreen *)screen;
-- (void)takeBucket:(RNBucket *)bucket;
 #endif
 - (int)receive:(PDECODE_UNIT)unit;
 - (void)finish;

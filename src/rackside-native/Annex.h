@@ -74,3 +74,23 @@ static uint8_t *packAU(uint8_t *p,size_t n,Nals *a) {
     if (!a->compact) a->offset=0;
     return a->compact?p:out;
 }
+static inline bool packAUBuffer(const uint8_t *p,size_t n,Nals *a,uint8_t *out) {
+    if (!p || !a || !out || !a->length) return false;
+    size_t copied=0;
+    for (size_t i=a->offset; i<n && copied<a->length;) {
+        size_t start=i+(p[i+2]==1?3:4);
+        size_t next=findStart(p,n,start+2);
+        if (((p[start]>>1)&63)<32) {
+            size_t size=next-start;
+            if (size+4>a->length-copied) return false;
+            uint32_t be=htonl((uint32_t)size);
+            memcpy(out+copied,&be,4);
+            memcpy(out+copied+4,p+start,size);
+            copied+=size+4;
+        }
+        i=next;
+    }
+    if (copied!=a->length) return false;
+    a->offset=0;
+    return true;
+}

@@ -125,7 +125,7 @@ static __weak UIView *monitor;
     BOOL _audio,_started,_online,_focused,_ending,_keepAwake;
     BOOL _test,_preferLocal,_trackpad;
     unsigned _scaleMode;
-    NSString *_output;
+    NSString *_output,*_latencyNote;
     CGSize _renderedInput;
     UIButton *_options,*_keysButton,*_zoomButton;
     PRKeyDeck *_deck;
@@ -406,7 +406,8 @@ static UILabel *label(UIFontTextStyle style) {
     NSString *kind=!_input.enabled?@"Просмотр":_input.directTouch?@"Касание":@"Трекпад";
     NSString *target=_canvas.superview==_pad?@"":@" · Монитор";
     NSString *rateNote=_autoRate && _rateControl.target ? [NSString stringWithFormat:@" · %.0f Мбит/с",_rateControl.target/1000.] : @"";
-    _status.text=[NSString stringWithFormat:@"%@ · %@%@%@",_test?@"Без сети":_output ?: @"HEVC",kind,target,rateNote];
+    NSString *latency=!_test && _latencyNote.length ? _latencyNote : @"";
+    _status.text=[NSString stringWithFormat:@"%@ · %@%@%@%@",_test?@"Без сети":_output ?: @"HEVC",kind,target,rateNote,latency];
 }
 - (void)applyScale {
     _canvas.scaleMode=_scaleMode;
@@ -500,6 +501,10 @@ static UILabel *label(UIFontTextStyle style) {
         if (_test) [self placeMarker];
     }
     _canvas.hidden=!_focused || _ending;
+    if (_video) {
+        NSInteger maxFPS=external ? 60 : (self.view.window.windowScene.screen.maximumFramesPerSecond ?: UIScreen.mainScreen.maximumFramesPerSecond);
+        [_video refreshDisplayHz:maxFPS];
+    }
     _hint.hidden=!external;
     _hint.text=_input.enabled ? @"Экран на мониторе\n\nЗдесь трекпад. Один палец двигает курсор, два прокручивают страницу." :
         @"Экран на мониторе\n\nВключите ввод, чтобы использовать этот экран как трекпад.";
@@ -615,6 +620,15 @@ static UILabel *label(UIFontTextStyle style) {
                             unsigned frames=0,gaps=0;
                             uint64_t bytes=0;
                             [cur->_video takeMobileFrames:&frames gaps:&gaps bytes:&bytes];
+                            RNBucket b={0};
+                            [cur->_video takeBucket:&b];
+                            double p50=RNPercentile(&b.stages[RNShown],50);
+                            double p95=RNPercentile(&b.stages[RNShown],95);
+                            if (p50<0) {
+                                p50=RNPercentile(&b.stages[RNClient],50);
+                                p95=RNPercentile(&b.stages[RNClient],95);
+                            }
+                            cur->_latencyNote=p50>=0 ? [NSString stringWithFormat:@" · %.0f/%.0f мс",p50,p95] : nil;
                             uint32_t rtt=0,variance=0;
                             BOOL rttOK=LiGetEstimatedRttInfo(&rtt,&variance);
                             RNTraffic traffic={.packets=frames,.bytes=(unsigned)MIN(bytes,(uint64_t)UINT32_MAX),.frames=frames};
@@ -630,6 +644,7 @@ static UILabel *label(UIFontTextStyle style) {
                     self->_toggle.enabled=NO;
                     self->_control=nil;
                     self->_rateControl=nil;
+                    self->_latencyNote=nil;
                     dispatch_async(dispatch_get_main_queue(),^{
                         [self->_rateTimer invalidate];
                         self->_rateTimer=nil;

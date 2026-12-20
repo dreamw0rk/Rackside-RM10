@@ -10,6 +10,7 @@
 #endif
 #import "Chroma444.h"
 #include "Annex.h"
+#import "AUBufferPool.h"
 #include "FramePacer.h"
 #include "DrawableBudget.h"
 #include "PresentPredictor.h"
@@ -70,11 +71,9 @@ static CVMetalTextureRef texture(CVMetalTextureCacheRef cache,CVPixelBufferRef i
 @interface RNPresentationSamples : NSObject {
 @public
     atomic_uint_fast64_t total;
-#if !TARGET_OS_IOS
     RNBucket bucket;
     unsigned prior;
     uint64_t last;
-#endif
 }
 @end
 @implementation RNPresentationSamples
@@ -120,6 +119,7 @@ static CVMetalTextureRef texture(CVMetalTextureCacheRef cache,CVPixelBufferRef i
     atomic_uint _imageFlags;
     atomic_bool _spatialActive;
 #if TARGET_OS_IOS
+    atomic_int _iosMaxFPS;
     CGSize _lastInput,_lastOutput;
     BOOL _lastFX;
     atomic_uint _mobileFrames,_mobileGaps;
@@ -136,6 +136,7 @@ static CVMetalTextureRef texture(CVMetalTextureCacheRef cache,CVPixelBufferRef i
     BOOL _scheduled;
     VTDecompressionSessionRef _vt;
     CMVideoFormatDescriptionRef _format;
+    RNAUPool *_auPool;
     RM10Color *_color;
     RNChroma444 *_rgb;
     id<MTLRenderPipelineState> _fullColor;
@@ -174,6 +175,7 @@ static CVMetalTextureRef texture(CVMetalTextureCacheRef cache,CVPixelBufferRef i
     atomic_init(&_chroma,RNChromaAuto);
     atomic_init(&_bytes,0);
     if (!measuring) _samples=[RNPresentationSamples new];
+    _auPool=[RNAUPool new];
     id<MTLDevice> gpu=MTLCreateSystemDefaultDevice();
     _layer.device=gpu;
     _layer.framebufferOnly=YES;
@@ -305,7 +307,9 @@ static CVMetalTextureRef texture(CVMetalTextureCacheRef cache,CVPixelBufferRef i
 #if TARGET_OS_IOS
     // iOS follows the target screen. Keep submission independent of the handset refresh.
     float minimum=60, preferred=60;
+    atomic_init(&_iosMaxFPS,0);
     (void)linked;
+    if (!measuring) [self refreshDisplayHz:UIScreen.mainScreen.maximumFramesPerSecond];
 #else
     NSView *view=[layer.delegate isKindOfClass:NSView.class] ? (NSView *)layer.delegate : nil;
     NSScreen *screen=view.window.screen ?: NSScreen.mainScreen;
@@ -346,8 +350,13 @@ static CVMetalTextureRef texture(CVMetalTextureCacheRef cache,CVPixelBufferRef i
     return _color ? self : nil;
 }
 - (void)setChroma:(RNChroma)mode { atomic_store(&_chroma,RNChromaPref(mode)); }
-- (void)setDisplayFPS:(unsigned)fps { atomic_store(&_displayLimit,RNDisplayFPS(fps)); }
-#if !TARGET_OS_IOS
+- (void)setDisplayFPS:(unsigned)fps {
+    atomic_store(&_displayLimit,RNDisplayFPS(fps));
+#if TARGET_OS_IOS
+    NSInteger hz=atomic_load(&_iosMaxFPS);
+    if (hz>0) [self refreshDisplayHz:hz];
+#endif
+}
 - (void)takeBucket:(RNBucket *)out {
     if (!_samples) { *out=(RNBucket){0}; return; }
     @synchronized(_samples) {
@@ -355,7 +364,31 @@ static CVMetalTextureRef texture(CVMetalTextureCacheRef cache,CVPixelBufferRef i
         _samples->bucket=(RNBucket){0};
     }
 }
+#if TARGET_OS_IOS
+- (void)refreshDisplayHz:(NSInteger)maxFPS {
+#if !TARGET_OS_SIMULATOR
+    if (measuring || maxFPS<=0) return;
+    atomic_store(&_iosMaxFPS,(int)maxFPS);
+    BOOL wantHint=maxFPS>60 && atomic_load(&_displayLimit)>30;
+    float hz=MIN(120.0f,(float)maxFPS);
+    __weak Video *weak=self;
+    void (^apply)(void)=^{
+        Video *s=weak;
+        if (!s) return;
+        [s->_rate invalidate];
+        s->_rate=nil;
+        if (wantHint) {
+            s->_rate=[CADisplayLink displayLinkWithTarget:[RateTarget new] selector:@selector(tick:)];
+            s->_rate.preferredFrameRateRange=CAFrameRateRangeMake(hz,hz,hz);
+            [s->_rate addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+        }
+    };
+    if (NSThread.isMainThread) apply();
+    else dispatch_async(dispatch_get_main_queue(),apply);
 #else
+    (void)maxFPS;
+#endif
+}
 - (void)takeMobileFrames:(unsigned *)frames gaps:(unsigned *)gaps bytes:(uint64_t *)bytes {
     if (frames) *frames=atomic_exchange(&_mobileFrames,0);
     if (gaps) *gaps=atomic_exchange(&_mobileGaps,0);
@@ -550,6 +583,11 @@ static unsigned matchedTiles(id<MTLBuffer> buffer) {
     for (unsigned i=0;i<buffer.length;i++) n+=v[i];
     return n;
 }
+#if !TARGET_OS_SIMULATOR
+static BOOL hasMatchedTile(id<MTLBuffer> buffer) {
+    return buffer && memchr(buffer.contents,1,buffer.length)!=NULL;
+}
+#endif
 - (void)draw:(MetalFrame *)frame drawable:(id<CAMetalDrawable>)drawable {
     if (_offline) stamp('L',frame->number,nowUS(),
         (unsigned)(drawable.texture.width<<16 | drawable.texture.height));
@@ -704,7 +742,6 @@ static unsigned matchedTiles(id<MTLBuffer> buffer) {
             if (offline && b.GPUEndTime>0) stamp('g',n,llround(1e6*b.GPUEndTime),0);
 #endif
         } else {
-#if !TARGET_OS_IOS
             if (samples && b.GPUEndTime>0 && b.GPUStartTime>0) {
                 double offset=(double)nowUS()-CACurrentMediaTime()*1e6;
                 uint64_t end=(uint64_t)(b.GPUEndTime*1e6+offset);
@@ -714,7 +751,6 @@ static unsigned matchedTiles(id<MTLBuffer> buffer) {
                     RNPush(&samples->bucket.stages[RNClient],frame->arrival,end);
                 }
             }
-#endif
             atomic_fetch_add(&completed,1);
             if (good) atomic_fetch_add(&colored,1);
         }
@@ -759,14 +795,12 @@ static unsigned matchedTiles(id<MTLBuffer> buffer) {
         if (shown.presentedTime>0) {
             double delta=(shown.presentedTime-CACurrentMediaTime())*1e6;
             // The lease prevents reuse until this callback and GPU completion.
-            BOOL enhanced=tiles ? matchedTiles(lease ? lease->buffer : tiles)>0 : candidate;
+            BOOL enhanced=tiles ? hasMatchedTile(lease ? lease->buffer : tiles) : candidate;
             uint64_t when=(uint64_t)(nowUS()+delta);
             stamp('P',n,when,enhanced);
-#if !TARGET_OS_IOS
             if (samples) @synchronized(samples) {
                 RNPush(&samples->bucket.stages[RNShown],arrival,when);
             }
-#endif
             if (samples && when>=arrival)
                 atomic_fetch_add_explicit(&samples->total,((when-arrival)<<24)|1,memory_order_relaxed);
 #if RN_OFFLINE_BENCH
@@ -849,21 +883,21 @@ static unsigned matchedTiles(id<MTLBuffer> buffer) {
         [self resetDecoder];
         if (unit->frameType!=FRAME_TYPE_IDR) return DR_NEED_IDR;
     }
-    uint8_t *au=malloc(n);
-    if (!au) return DR_NEED_IDR;
+    RNAUBuffer *auBuf=[_auPool acquire:(size_t)n];
+    if (!auBuf) return DR_NEED_IDR;
+    uint8_t *au=auBuf->bytes;
     int done=0;
     for (PLENTRY b=unit->bufferList;b;b=b->next) {
-        if (!b->data || b->length<=0 || b->length>n-done) { free(au); return DR_NEED_IDR; }
+        if (!b->data || b->length<=0 || b->length>n-done) { [_auPool recycle:auBuf]; return DR_NEED_IDR; }
         memcpy(au+done,b->data,b->length);
         done+=b->length;
     }
     Nals a;
-    if (done!=n || !inspectAU(au,n,&a)) { free(au); return DR_NEED_IDR; }
+    if (done!=n || !inspectAU(au,n,&a)) { [_auPool recycle:auBuf]; return DR_NEED_IDR; }
     if (((a.ps[0] || a.ps[1] || a.ps[2]) && ![self configure:a.ps lengths:a.sizes]) || !_vt) {
-        free(au); return DR_NEED_IDR;
+        [_auPool recycle:auBuf]; return DR_NEED_IDR;
     }
     if (!measuring) atomic_fetch_add(&_bytes,(unsigned)n);
-#if !TARGET_OS_IOS
     if (_samples) @synchronized(_samples) {
         RNBucket *b=&_samples->bucket;
         b->arrived++;
@@ -876,6 +910,7 @@ static unsigned matchedTiles(id<MTLBuffer> buffer) {
         if (unit->receiveTimeUs)
             RNPush(&b->stages[RNAssembly],unit->receiveTimeUs,unit->enqueueTimeUs);
     }
+#if !TARGET_OS_IOS
     if (measuring && unit->frameHostProcessingLatency)
         stamp('X',idn,arrived,100u*unit->frameHostProcessingLatency);
     if (measuring && unit->receiveTimeUs && unit->enqueueTimeUs>=unit->receiveTimeUs)
@@ -903,33 +938,39 @@ static unsigned matchedTiles(id<MTLBuffer> buffer) {
     if (measuring) stamp('M',idn,nowUS(),a.suffix+2*!!gen+4*a.compact+8*enabled);
     unsigned limit=atomic_load(&_displayLimit);
     bool render=dim.width==3440 ? RNRenderUltra(&_gate,limit,idn) : RNShouldRender(&_gate,limit,idn);
-    uint8_t *vcl=packAU(au,n,&a);
-    if (vcl!=au) free(au);
-    if (!vcl) return DR_NEED_IDR;
-    size_t used=a.length;
-    CMBlockBufferRef block=NULL;
-    if (CMBlockBufferCreateWithMemoryBlock(NULL,vcl,a.compact?(size_t)n:used,kCFAllocatorMalloc,
-            NULL,a.offset,used,0,&block)) {
-        free(vcl); return DR_NEED_IDR;
+    RNAUBuffer *vclBuf=nil;
+    size_t blockLen=0;
+    if (a.compact) {
+        if (!packAU(au,n,&a)) { [_auPool recycle:auBuf]; return DR_NEED_IDR; }
+        vclBuf=auBuf;
+        blockLen=(size_t)n;
+    } else {
+        vclBuf=[_auPool acquire:a.length];
+        if (!vclBuf || !packAUBuffer(au,n,&a,vclBuf->bytes)) {
+            if (vclBuf) [_auPool recycle:vclBuf];
+            [_auPool recycle:auBuf];
+            return DR_NEED_IDR;
+        }
+        [_auPool recycle:auBuf];
+        blockLen=a.length;
     }
+    size_t used=a.length;
+    CMBlockBufferRef block=rnCreateBlockBuffer(vclBuf,blockLen,a.offset,used);
+    if (!block) return DR_NEED_IDR;
     CMSampleBufferRef sample=NULL;
     OSStatus err=CMSampleBufferCreateReady(NULL,block,_format,1,0,NULL,1,&used,&sample);
     CFRelease(block);
     if (err) return DR_NEED_IDR;
-#if !TARGET_OS_IOS
     uint64_t decodeStart=nowUS();
-#endif
     err=VTDecompressionSessionDecodeFrameWithOutputHandler(_vt,sample,
         kVTDecodeFrame_EnableAsynchronousDecompression,NULL,
         ^(OSStatus status,VTDecodeInfoFlags f,CVImageBufferRef image,CMTime pts,CMTime duration) {
             @autoreleasepool {
                 if (status || !image) { atomic_store(&self->_badFrame,true); return; }
                 if (!nv12Surface(image,dim)) { atomic_store(&self->_badFrame,true); return; }
-#if !TARGET_OS_IOS
                 if (self->_samples) @synchronized(self->_samples) {
                     RNPush(&self->_samples->bucket.stages[RNDecode],decodeStart,nowUS());
                 }
-#endif
                 MetalFrame *frame=[MetalFrame new];
                 frame->image=CVPixelBufferRetain(image);
                 frame->number=idn;
