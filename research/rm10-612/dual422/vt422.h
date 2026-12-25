@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0
+// SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-or-later
 // macOS lab client for synthetic Annex B pairs. Require hardware on both tracks.
 #pragma once
 #ifdef RM10_444

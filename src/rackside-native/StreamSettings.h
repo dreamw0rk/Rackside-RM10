@@ -65,10 +65,18 @@ static inline NSString *RNResolution(id token) {
     return [token isKindOfClass:NSString.class] && [RNResolutions() containsObject:token] ? token : @"auto";
 }
 static inline unsigned RNMbps(NSInteger mbps) {
+    if (mbps==25 || mbps==80 || mbps==100 || mbps==120 || mbps==150) return (unsigned)mbps;
     return mbps>=10 && mbps<=60 && mbps%10==0 ? (unsigned)mbps : 60;
 }
 static inline unsigned RNDisplayFPS(NSInteger fps) {
+    if (fps==120) return 120;
     return fps==15 || fps==20 || fps==30 ? (unsigned)fps : 60;
+}
+static inline unsigned RNWireFPSFor(CGSize size, unsigned fps) {
+    return fps==120 && (int)size.width==1920 && (int)size.height==1080 ? 120 : RNWireFPS;
+}
+static inline bool RNSupportedWireRate(int w, int h, int rate) {
+    return rate==RNWireFPS || (rate==120 && w==1920 && h==1080);
 }
 // Decide before asynchronous decode so callback order cannot change the
 // cadence. Decode reference pictures and advance the 4:2:2 history even
@@ -92,13 +100,19 @@ static inline bool RNRenderUltra(RNDisplayGate *gate,unsigned fps,unsigned numbe
     gate->phase%=40;
     return true;
 }
-static inline bool RNShouldRender(RNDisplayGate *gate,unsigned fps,unsigned number) {
+static inline bool RNShouldRenderWire(RNDisplayGate *gate,unsigned wireFPS,unsigned fps,unsigned number) {
     gate->limit=0;
-    unsigned stride=RNWireFPS/RNDisplayFPS(fps);
+    unsigned limit=RNDisplayFPS(fps);
+    unsigned source=wireFPS>=RNWireFPS ? wireFPS : RNWireFPS;
+    unsigned stride=limit>=source ? 1u : source/limit;
+    if (!stride) stride=1u;
     if (stride!=gate->stride || number-gate->last>=stride || stride==1) {
         gate->last=number;
         gate->stride=stride;
         return true;
     }
     return false;
+}
+static inline bool RNShouldRender(RNDisplayGate *gate,unsigned fps,unsigned number) {
+    return RNShouldRenderWire(gate,RNWireFPS,fps,number);
 }

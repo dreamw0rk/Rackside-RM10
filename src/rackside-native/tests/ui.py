@@ -21,6 +21,7 @@ static RNPathKind testPath(NSString *host,NSString **device) {
 }
 @interface App : NSObject''')
 s=s.replace('    [NSApp activate];','''    [_window makeFirstResponder:nil];
+    // DEVICE_TESTS
     // WORKSPACE_TESTS
     // KEYBOARD_TESTS
     // QUICK_TESTS
@@ -28,7 +29,7 @@ s=s.replace('    [NSApp activate];','''    [_window makeFirstResponder:nil];
     [_window makeFirstResponder:nil];
     _window.appearance=[NSAppearance appearanceNamed:NSAppearanceNameAqua];
     NSView *root=_window.contentView;
-    assert([self.resolution isEqual:@"auto"] && _fps.selectedTag==60 && _bitrate.selectedTag==60);
+    assert(_fps.selectedTag==60 && _bitrate.selectedTag==60);
     assert(![self validateMenuItem:[_inputMenu itemWithTag:RNTaskSwitch]]);
     assert(!_macMenu.state && !_screen.macShortcuts);
     [self sessionPreference:_macMenu];
@@ -46,19 +47,8 @@ s=s.replace('    [NSApp activate];','''    [_window makeFirstResponder:nil];
     [self chooseDisplay:primary];
     assert([primary.representedObject isEqual:[_profiles stringForKey:@"SessionDisplay"]]);
     assert(!_inSession && !_transportReady);
-    [_resolution selectItemWithTag:6];
-    [self optionsChanged:_resolution];
-    assert([[_profiles stringForKey:@"HDMIMode"] isEqual:@"display"]);
-    assert([self.resolution isEqual:RNMatchDisplay(RNDisplayPixels(RNFindDisplay(primary.representedObject)))]);
+    [self displayLabel];
     [_profiles update:@{@"SessionDisplay":@"missing-screen"}];
-    assert([self.resolution isEqual:@"auto"]);
-    [_detail selectItemWithTag:422];
-    [_resolution selectItemWithTag:5];
-    [self optionsChanged:_resolution];
-    assert([self.resolution isEqual:@"3440x1440"] && ![_detail.menu itemWithTag:422].enabled);
-    assert(_detail.selectedTag==0 && [_hint.stringValue containsString:@"40 Гц"]);
-    [_resolution selectItemWithTag:0];
-    [self optionsChanged:_resolution];
     [self displayLabel];
     assert([_displayButton.title isEqual:@"Дисплей недоступен"]);
     [self menuNeedsUpdate:_displayMenu];
@@ -82,9 +72,8 @@ s=s.replace('    [NSApp activate];','''    [_window makeFirstResponder:nil];
                 assert(![_hint.stringValue containsString:@"Подключите VPN"]);
                 testTunnelHost=nil;
                 testTunnel=NO;
-                [_resolution selectItemWithTag:0];
-                [self optionsChanged:_resolution];
-                assert([self.resolution isEqual:@"auto"] && [_hint.stringValue containsString:@"VPN"]);
+                [self updateMode];
+                assert([_hint.stringValue containsString:@"VPN"]);
                 [_preset selectItemWithTag:2]; [self optionsChanged:_preset];
                 _window.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
             }
@@ -96,43 +85,34 @@ s=s.replace('    [NSApp activate];','''    [_window makeFirstResponder:nil];
         if(mode==1) {
             [_window setContentSize:NSMakeSize(780,536)];
             _window.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
-            [_resolution selectItemAtIndex:4];
             [_preset selectItemWithTag:3];
             [self optionsChanged:_preset];
-            assert(_detail.enabled && _fps.selectedTag==30 && _bitrate.selectedTag==10);
-            assert([_detail.menu itemWithTag:444].enabled && [_detail.menu itemWithTag:422].enabled);
-            [_detail selectItemWithTag:444];
-            [self optionsChanged:_detail];
-            assert(_detail.selectedTag==444 && !_resolution.enabled && _resolution.indexOfSelectedItem==7);
+            assert(_fps.selectedTag==30 && _bitrate.selectedTag==10);
+            [_fps selectItemWithTag:120];
+            [self optionsChanged:_fps];
+            assert([_hint.stringValue containsString:@"1080p120"]);
         } else if(mode==2) {
             _screen.videoSize=CGSizeMake(1920,1080);
-            _rgbSession=_inSession=_transportReady=YES;
+            _inSession=_transportReady=YES;
+            [self input:nil];
             assert(![self validateMenuItem:vpn]);
             [self changeProfile:vpn];
             assert(_profiles.active==RNHome);
             [self updateMode];
-            assert(_hudAdaptive.selectedTag==444 && [_hudAdaptive.menu itemWithTag:422].enabled);
-            [_hudAdaptive selectItemWithTag:420]; [self optionsChanged:_hudAdaptive];
-            assert(_detail.selectedTag==420 && !atomic_load(&adaptive));
-            [self toggle:_menuMode]; assert(_detail.selectedTag==444 && atomic_load(&adaptive));
-            [self updateMode];
-            _stats.stringValue=@"1920 × 1080   30.0 FPS   10.3 Мбит/с";
-            _adaptive.title=@"4:2:0";
+            _stats.stringValue=@"120.0 FPS";
         } else if(mode==3) {
-            _rgbSession=NO;
             _screen.videoSize=CGSizeMake(2304,1440);
             [self updateMode];
-            assert(_hudAdaptive.selectedTag==420 && [_hudAdaptive.menu itemWithTag:444].enabled);
-            [_hudAdaptive selectItemWithTag:422]; [self optionsChanged:_hudAdaptive];
-            assert(_detail.selectedTag==422);
             [_liveFPS selectItemWithTag:60]; [self optionsChanged:_liveFPS];
             assert(_fps.selectedTag==60);
-            _stats.stringValue=@"2304 × 1440   59.9 FPS   54.9 Мбит/с";
-            _adaptive.title=@"4:2:2 · 100%";
+            // STRIP_TESTS
+            _stats.stringValue=@"59.9 FPS";
         } else if(mode==4) {
+            [self selectQuality:2];
             [self updateMode];
             [self panel:nil];
-            assert(!_hud.hidden && _hudAdaptive.enabled && _hudAdaptive.selectedTag==422);
+            assert(!_stripVisible && _strip.hidden);
+            assert(!_hud.hidden);
             [_hudRateLimit selectItemWithTag:40]; [self optionsChanged:_hudRateLimit];
             assert(_bitrate.selectedTag==40);
             [self input:_menuInput];
@@ -141,7 +121,7 @@ s=s.replace('    [NSApp activate];','''    [_window makeFirstResponder:nil];
             assert(_fps.selectedTag==20 && _liveFPS.selectedTag==20);
             [_hudLimit selectItemWithTag:60]; [self optionsChanged:_hudLimit];
             _hudSource.stringValue=@"RM10 HDMI   ·   2304 × 1440";
-            _hudColor.stringValue=@"60 Мбит/с  ·  4:2:2 · 100%";
+            _hudColor.stringValue=@"H.265 · до 60 Мбит/с";
             _hudFPS.stringValue=@"59.9 FPS";
             _hudRate.stringValue=@"54.9 Мбит/с";
             _hudRTT.stringValue=@"3 мс";
@@ -155,9 +135,9 @@ s=s.replace('    [NSApp activate];','''    [_window makeFirstResponder:nil];
             assert(_hud.hidden);
             [self finish:@""];
             [_window makeFirstResponder:nil];
-            [_preset selectItemWithTag:2]; [_resolution selectItemAtIndex:1];
+            [_preset selectItemWithTag:2];
             [self optionsChanged:_preset];
-            assert(_fps.selectedTag==60 && _bitrate.selectedTag==30 && _detail.enabled);
+            assert(_fps.selectedTag==60 && _bitrate.selectedTag==60);
         }
         [self layout];
         [root layoutSubtreeIfNeeded];
@@ -175,47 +155,28 @@ s=s.replace('    [NSApp activate];','''    [_window makeFirstResponder:nil];
         [[img representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:
             [NSString stringWithFormat:@"ui-%d.png",mode] atomically:YES];
     }
-    // Exercise the actual HUD action in both directions, without a
-    // network launch, preferences outside our suite or a visible modal.
-    _inSession=_transportReady=YES;
-    _screen.videoSize=CGSizeMake(2304,1440);
-    [self updateMode];
-    [_hudAdaptive selectItemWithTag:445]; [self optionsChanged:_hudAdaptive];
-    assert(_reconnect && _rgbApproved && !_transportReady && _detail.selectedTag==445);
-    _reconnect=_rgbApproved=NO;
-    _transportReady=_rgbSession=YES;
-    [self updateMode];
-    assert(_hudAdaptive.selectedTag==445 && _adaptive.state);
-    [_hudAdaptive selectItemWithTag:444]; [self optionsChanged:_hudAdaptive];
-    assert(_reconnect && _rgbApproved && !_transportReady && _detail.selectedTag==444);
-    _reconnect=_rgbApproved=NO;
-    _transportReady=_rgbSession=YES;
-    _screen.videoSize=CGSizeMake(1920,1080);
-    [self updateMode];
-    [_hudAdaptive selectItemWithTag:422]; [self optionsChanged:_hudAdaptive];
-    assert(_reconnect && !_rgbApproved && !_transportReady && _detail.selectedTag==422);
-    _reconnect=_cancelled=NO;
     _working=_inSession=_transportReady=_didConnect=YES;
     _input.state=YES;
     [self input:_input];
-    assert(_screen.forwarding && _recoveryMenu.state && !_audioMenu.state);
+    assert(_screen.forwarding && _recoveryMenu.state);
     [self powerChange:[NSNotification notificationWithName:NSWorkspaceWillSleepNotification object:nil]];
-    assert(_sleeping && !_screen.forwarding && !_transportReady);
+    assert(_sleeping && !_screen.forwarding && !_transportReady && _wakePending);
     assert([self queueRecovery] && _recovering && _retryDue && _viewOnly.state);
     assert(![_profiles boolForKey:@"ViewOnly"]);
     _retryDue=1;
     [self refresh:nil];
-    assert(_retryDue==1);
+    assert(_retryDue==1 && [_status.stringValue containsString:@"пробуждения"]);
+    [self powerChange:[NSNotification notificationWithName:NSWorkspaceDidWakeNotification object:nil]];
+    assert(!_sleeping && _wakePending && _retryDue<=nowUS() && [_status.stringValue containsString:@"После сна"]);
     [self disconnect:nil];
-    assert(!_working && !_recovering && !_retryDue && !_viewOnly.state && !_screen.forwarding);
+    assert(!_working && !_recovering && !_retryDue && !_viewOnly.state && !_screen.forwarding && !_wakePending);
+    puts("Simulated Mac sleep, wake countdown and explicit cancellation OK");
     assert(![self queueRecovery]);
     [self powerChange:[NSNotification notificationWithName:NSWorkspaceDidWakeNotification object:nil]];
     assert(!_sleeping);
     _fullscreen.state=NO;
-    [_resolution selectItemAtIndex:0];
-    [_detail selectItemWithTag:RNChromaAuto];
     [_bitrate selectItemWithTag:60];
-    [self optionsChanged:_detail];
+    [self optionsChanged:_bitrate];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,10*NSEC_PER_SEC),dispatch_get_main_queue(),^{ abort(); });
     rnExercising=YES;
     // Exercise both directions including a synthetic asynchronous Space exit.
@@ -250,7 +211,6 @@ s=s.replace('    [NSApp activate];','''    [_window makeFirstResponder:nil];
     [self startFromMenu:_quickAction];
     assert(testShows==3);''')
 s=s.replace("- (void)connect:(id)sender {", "- (void)connect:(id)sender { if (testIntercept) { testDestination=_host.stringValue; return; }")
-s=s.replace('- (BOOL)confirmSwitch:(RNChroma)target {', '- (BOOL)confirmSwitch:(RNChroma)target { return YES; }\n- (BOOL)unusedSwitch:(RNChroma)target {')
 assert '    [NSApp activate];' not in s and '// PROFILE_TESTS' in s
 assert '[_window makeKeyAndOrderFront:nil];' not in s
 s=s.replace('NSUserDefaults.standardUserDefaults','[NSUserDefaults rnTestDefaults]')
@@ -267,6 +227,15 @@ s=s.replace('    NSMenu *main=', '''    [[NSUserDefaults rnTestDefaults] removeP
     [[NSUserDefaults rnTestDefaults] setInteger:60 forKey:@"VideoMbps"];
     [[NSUserDefaults rnTestDefaults] setObject:@{@"fixture":@"untouched"} forKey:@"PairedProfiles"];
     NSMenu *main=''')
+# SSH and WebKit are tested in the separate loopback-only fixture.
+s=s.replace('    [_management start];','    assert(_management);')
+# Hidden window fixture only. Require the live video and transport checks.
+s=s.replace('_screen.typing || NSApp.modalWindow || !_window.keyWindow) return;', '_screen.typing || NSApp.modalWindow) return;')
+s=s.replace('    PZImportAdmin(_profiles,[NSUserDefaults rnTestDefaults],PZSupport());','')
+assert '[_management start]' not in s and 'PZImportAdmin(_profiles,' not in s
+s=s.replace('// DEVICE_TESTS',Path('tests/DeviceProfiles.inc').read_text())
+s=s.replace('// STRIP_TESTS',Path('tests/SessionStrip.inc').read_text())
+s=s.replace('NSApp.modalWindow || NSEvent.pressedMouseButtons', 'NSApp.modalWindow')
 s=s.replace('// WORKSPACE_TESTS',Path('tests/Workspace.inc').read_text())
 s=s.replace('// KEYBOARD_TESTS',Path('tests/KeyboardPanels.inc').read_text())
 s=s.replace('NSPasteboard *board=NSPasteboard.generalPasteboard;', 'RNTestBoard *board=testBoard;')
@@ -292,6 +261,10 @@ static unsigned rnLaunches,rnCancels;
 - (BOOL)paired { return YES; }
 - (BOOL)transientFailure { return rnLaunches==2; }
 - (BOOL)occupied { return NO; }
+- (NSDictionary *)launchMode:(NSString *)mode mbps:(unsigned)rate fps:(unsigned)fps {
+    assert(fps==60 || fps==120);
+    return [self launchMode:mode mbps:rate];
+}
 - (NSDictionary *)launchMode:(NSString *)mode mbps:(unsigned)rate {
     assert([mode isEqual:@"auto"]);
     ++rnLaunches;
@@ -307,7 +280,7 @@ static int fixturePlay(Video *v, NSDictionary *cfg, void (^online)(void), void (
     return rnLaunches==1 ? 28 : 0;
 }
 @interface App : NSObject''')
-s=s.replace('Control *c=[[Control alloc] initWithHost:ip];','Control *c=[RecoveryFixture new];')
+s=s.replace('Control *c=PZControl(ip,[NSUserDefaults rnTestDefaults]);','Control *c=[RecoveryFixture new];')
 s=s.replace('int rc=cfg ? play(v,cfg,','int rc=cfg ? fixturePlay(v,cfg,')
 s=s.replace('                } else [self input:nil];','''                } else [self input:nil];
                 assert(self->_transportReady);
@@ -315,10 +288,40 @@ s=s.replace('                } else [self input:nil];','''                } else
                 [self menuNeedsUpdate:self->_quickMenu];
                 assert(self->_quickAction.action==@selector(stopFromMenu:) && self->_profiles.active==RNHome);
                 if (rnLaunches==1) {
-                    assert(self->_screen.forwarding);
+                    assert(self->_screen.forwarding && self->_video.hasLoupe);
+                    [self toggleLens:nil];
+                    assert(self->_lensOn && self->_lensMenu.state);
+                    [self toggleLens:nil];
+                    assert(!self->_lensOn && !self->_lensMenu.state);
+                    [self copyVideoText:nil];
+                    assert(self->_capture && !self->_screen.forwarding && self->_bar.hidden);
+                    assert(![self validateMenuItem:self->_deviceMenu] && ![self validateMenuItem:self->_menuInput]);
+                    [self->_capture cancelOperation:nil];
+                    assert(!self->_capture && self->_inSession && self->_screen.forwarding);
+                    [self device:self->_deviceMenu];
+                    assert(self->_management && !self->_screen.forwarding && self->_inSession);
+                    [self input:nil];
+                    assert(!self->_screen.forwarding && ![self validateMenuItem:self->_menuInput]);
+                    [self device:self->_deviceMenu];
+                    assert(!self->_management && self->_screen.forwarding && self->_inSession);
+                    [self device:self->_deviceMenu];
+                    assert(!self->_screen.forwarding);
                     self->_network.ceiling=50;
+                    [self powerChange:[NSNotification notificationWithName:NSWorkspaceWillSleepNotification object:nil]];
+                    assert(self->_wakePending && !self->_screen.forwarding && self->_sleeping);
                 } else {
                     assert(!self->_screen.forwarding && self->_viewOnly.state);
+                    assert(self->_management && !self->_resumeInput && !self->_wakePending);
+                    assert([self->_window.title containsString:@"После сна"]);
+                    puts("Wake, timeout, automatic retry and restored session with HID disabled OK");
+                    [self device:self->_deviceMenu];
+                    assert(!self->_screen.forwarding && self->_inSession);
+                    [self copyVideoText:nil];
+                    assert(self->_capture && !self->_screen.forwarding);
+                    [self endCapture:NO];
+                    assert(!self->_capture && !self->_screen.forwarding);
+                    puts("Video text selection: release and restore input, management exclusion and view-only recovery OK");
+                    puts("Device view: stream retained, HID suspended, explicit return, no HID after recovery OK");
                     [self stopFromMenu:self->_quickAction];
                 }''')
 s=s.replace('if (lost && !c.occupied && [self queueRecovery]) return;', '''if (lost && !c.occupied && [self queueRecovery]) {
@@ -326,6 +329,11 @@ s=s.replace('if (lost && !c.occupied && [self queueRecovery]) return;', '''if (l
                     assert(self->_retry.tries==rnLaunches && self->_retryDue);
                     [self menuNeedsUpdate:self->_quickMenu];
                     assert([self->_quickAction.title containsString:@"Отменить"] && self->_profiles.active==RNHome);
+                    if (self->_sleeping) {
+                        [self refresh:nil];
+                        assert(self->_wakePending && self->_retryDue && rnLaunches==1);
+                        [self powerChange:[NSNotification notificationWithName:NSWorkspaceDidWakeNotification object:nil]];
+                    }
                     self->_retryDue=1;
                     [self refresh:nil];
                     return;
@@ -342,7 +350,7 @@ s=s.replace('    if (_quitting) [NSApp replyToApplicationShouldTerminate:YES];',
     }
     if (_quitting) [NSApp replyToApplicationShouldTerminate:YES];''')
 assert 'int rc=cfg ? fixturePlay(v,cfg,' in s and 'Control *c=[RecoveryFixture new];' in s
-assert 'Control *c=[[Control alloc] initWithHost:ip]' not in s
+assert 'Control *c=PZControl(ip,' not in s
 s=s.replace('NSScreen.screens','testDisplays()').replace('RNDisplayKey(','testKey(').replace('RNFindDisplay(','testFind(')
 s=s.replace('@interface App : NSObject',Path("tests/Displays.inc").read_text()+'\n@interface App : NSObject')
 s=s.replace('[controller windowWillExitFullScreen:nil]', '[controller windowWillExitFullScreen:[NSNotification notificationWithName:@"exit" object:window]]')

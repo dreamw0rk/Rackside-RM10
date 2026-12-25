@@ -74,12 +74,17 @@
     assert(!entry.alert.buttons.firstObject.enabled && !entry.plan.count && entry.plan.problem);
     assert([entry.preferences[@"TypingRate"] integerValue]==25);
     NSPopUpButton *method=nil;
-    NSButton *enter=nil;
+    NSButton *enter=nil,*fastOption=nil;
     for (NSControl *control in entry.alert.accessoryView.subviews) {
-        if ([control isKindOfClass:NSPopUpButton.class] && [(NSPopUpButton *)control numberOfItems]==4) method=(id)control;
-        else if ([control isKindOfClass:NSButton.class] && ![control isKindOfClass:NSPopUpButton.class]) enter=(id)control;
+        if ([control isKindOfClass:NSPopUpButton.class] && [(NSPopUpButton *)control numberOfItems]==5) method=(id)control;
+        else if ([control isKindOfClass:NSButton.class] && ![control isKindOfClass:NSPopUpButton.class]) {
+            if ([[(NSButton *)control title] containsString:@"⌘V"]) fastOption=(id)control;
+            else enter=(id)control;
+        }
     }
-    assert(method && enter.enabled && !enter.state);
+    assert(method && enter.enabled && !enter.state && fastOption && !fastOption.state);
+    fastOption.state=YES;
+    assert([entry.preferences[@"QuickPaste"] boolValue]);
     [method selectItemWithTag:RNWinSpace];
     [method sendAction:method.action to:method.target];
     assert(entry.alert.buttons.firstObject.enabled && entry.plan.switches==2);
@@ -107,7 +112,43 @@
     }
     assert(testReads==6 && testPlans==1);
     assert(![_profiles.settings.description containsString:@"Abcd"]);
+    _video=(id)[NSObject new];
+    _screen.forwarding=YES;
+    [self markLayout:[_languageMenu itemWithTag:10]];
+    [self setLayoutMethod:[_languageMenu itemWithTag:RNAltShift]];
+    [self changeLanguage:nil];
+    assert(languageRequests==1 && lastLayout.vk==0xa0 && lastLayout.modifiers==MODIFIER_ALT);
+    assert([_languageButton.title isEqual:@"RU"]);
+    [self sessionPreference:_followMac];
+    [self followLanguage:@"ru"];
+    [self followLanguage:@"en"];
+    [self followLanguage:@"en"];
+    assert(languageRequests==2 && [_languageButton.title isEqual:@"EN"]);
+    [self sessionPreference:_followMac];
+    [self sessionPreference:_quickPaste];
+    assert(_screen.requestQuickPaste);
+    testPaste=0;
+    _screen.requestQuickPaste();
+    assert(testReads==7 && testPlans==2);
+    testBoard.value=@"AB\nC";
+    _screen.requestQuickPaste();
+    testBoard.value=@"Abcd";
+    testBoard.types=@[@"org.nspasteboard.ConcealedType"];
+    _screen.requestQuickPaste();
+    assert(testPlans==2 && testReads==9);
+    testBoard.types=nil;
+    _screen.layoutUncertain();
+    _screen.requestQuickPaste();
+    assert(testPlans==2 && testReads==10 && [_languageButton.title containsString:@"?"]);
+    [self markLayout:[_languageMenu itemWithTag:10]];
+    _screen.forwarding=NO;
+    _screen.requestQuickPaste();
+    [self changeLanguage:nil];
+    assert(testReads==10 && languageRequests==2 && testPlans==2);
+    [self sessionPreference:_quickPaste];
+    [self setLayoutMethod:[_languageMenu itemWithTag:RNWinSpace]];
     _video=nil;
     _transportReady=_screen.forwarding=NO;
+    puts("Language selection, Mac changes, manual resync, quick paste, protected and multiline text, focus and no-HID guards OK");
     testBoard=nil;
     puts("Synthetic paste command, view-only, cancel, changed clipboard, session, input and focus guards OK");

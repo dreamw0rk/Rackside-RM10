@@ -39,10 +39,6 @@
         [info performClick:nil];
         assert(!testDestination && [_host.stringValue isEqual:work.host] && [_heading.stringValue isEqual:work.name]);
         assert(!_working && !_screen.forwarding && !_favorite.hidden && _saveConnection.hidden);
-        [_audio performClick:nil];
-        assert(_audioMenu.state && [_profiles boolForKey:@"HDMIAudio"]);
-        [self sessionPreference:_audioMenu];
-        assert(!_audio.state && ![_profiles boolForKey:@"HDMIAudio"]);
         [_window makeFirstResponder:nil];
         snapshotWorkspace(_window,31,NO);
         snapshotWorkspace(_window,32,YES);
@@ -53,7 +49,7 @@
         [self resolveProfile];
         [self editingEnabled:NO];
         [open performClick:nil];
-        assert(!testDestination && !info.enabled && !_audio.enabled);
+        assert(!testDestination && !info.enabled);
         [self editingEnabled:YES];
         [open performClick:nil];
         assert([testDestination isEqual:work.host]);
@@ -89,5 +85,5 @@
         _profiles=prior;
         [_sidebar reload:_profiles.connections];
         [self loadProfile];
-        puts("Sidebar UI, one-click target, safe inspection, busy guard, tunnel, filter, favorite, manual IP and HDMI sound OK");
+        puts("Sidebar UI, one-click target, safe inspection, busy guard, tunnel, filter, favorite and manual IP OK");
     }

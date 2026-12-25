@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0
+// SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-or-later
 // HEVC suffix SEI, user_data_unregistered. All sizes before escaping.
 // One independent detail IDR, or just its generation for an unchanged frame.
 #pragma once

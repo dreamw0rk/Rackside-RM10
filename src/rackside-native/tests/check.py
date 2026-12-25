@@ -46,7 +46,8 @@ class Server(BaseHTTPRequestHandler):
         if route == "/launch":
             query = parse_qs(url.query)
             assert query.get("prizmaaudio") == (["1"] if mode == "audio" else None)
-            assert query["appid"] == ["73"] and query["mode"] == ["2304x1440x60"]
+            expected_mode = "1920x1080x120" if mode in ("fhd120", "auto120") else "2304x1440x60"
+            assert query["appid"] == ["73"] and query["mode"] == [expected_mode]
         body = ('<root status_code="200">' + bodies[route] + '</root>').encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
@@ -103,12 +104,15 @@ with tempfile.TemporaryDirectory() as td:
             root/"tests/Check.m", root/"Input.m", root/"KeyboardTools.m", "Local.m", out/"quiet/libmoonlight-common-c.a",
             out/"quiet/enet/libenet.a", sslroot/"lib/libcrypto.a", "-lexpat",
             "-framework", "Cocoa", "-framework", "QuartzCore", "-framework", "Security", "-o", "check"], check=True)
+    sp.run(["clang", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", root/"tests/settings.m",
+            "-framework", "Foundation", "-framework", "CoreGraphics", "-o", "settings"], check=True)
+    sp.run(["./settings"], check=True, timeout=12)
     sp.run(["clang", "-fobjc-arc", "-I", root, "-I", ml/"src", "-I", sslroot/"include",
-            root/"tests/settings.m", root/"HDMI.m", root/"Control.m", out/"quiet/libmoonlight-common-c.a",
+            root/"tests/hdmi-legacy.m", root/"HDMI.m", root/"Control.m", out/"quiet/libmoonlight-common-c.a",
             out/"quiet/enet/libenet.a", sslroot/"lib/libcrypto.a", "-lexpat",
-            "-framework", "Cocoa", "-framework", "QuartzCore", "-framework", "Security", "-o", "settings"], check=True)
-    sp.run(["./settings"],check=True,timeout=12)
-    for mode in ["free", "audio", "busy", "inband", "badpin"]:
+            "-framework", "Cocoa", "-framework", "QuartzCore", "-framework", "Security", "-o", "hdmi"], check=True)
+    sp.run(["./hdmi"], check=True, timeout=12)
+    for mode in ["free", "audio", "fhd120", "auto120", "wide120", "busy", "inband", "badpin"]:
         paths = []
         if mode == "badpin":
             Path("server.pem").write_bytes(Path("mac.crt").read_bytes())
@@ -119,7 +123,6 @@ with tempfile.TemporaryDirectory() as td:
             "badpin": [],
             "inband": ["/rm10/rate", "/rm10/rate", "/rm10/board/status"],
         }
-        expected["audio"]=expected["free"]
-        assert paths == expected[mode], (mode, paths)
+        assert paths == expected.get(mode, expected["free"]), (mode, paths)
         print(mode, "OK")
     server.shutdown()

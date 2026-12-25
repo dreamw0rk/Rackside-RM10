@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0
+// SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-or-later
 // 1080p or 2304x1440 SDR. One ordinary 4:2:0 image plus three Haar differences per
 // component per 2x2 block. Neither input requires a 4:4:4 hardware codec.
 #pragma once

@@ -40,6 +40,13 @@ fi
 app="$out/Prizma.app"
 adapters=../../research/rm10-612/dual422
 mkdir -p "$app/Contents/"{MacOS,Resources}
+# Bundle only the admin runtime, never a configured profile or SSH material.
+admin=${PRIZMA_ADMIN_SRC:-"$PWD/../../../Prizma-Web/admin"}
+panel="$app/Contents/Resources/panel"
+mkdir -p "$panel/public"
+cp device_bridge.py "$admin"/{server.py,device.py,read.sh,diagnostics.sh} "$panel/"
+cp "$admin"/public/{app.js,index.html,style.css,front.png,mark.svg} "$panel/public/"
+cp "$admin/../LICENSE" "$app/Contents/Resources/Prizma-Web-AGPL.txt"
 cp Info.plist "$app/Contents/"
 plutil -replace LSMinimumSystemVersion -string "$MACOSX_DEPLOYMENT_TARGET" "$app/Contents/Info.plist"
 mkdir -p "$out/Prizma.iconset"
@@ -56,10 +63,15 @@ cp "$opus/COPYING" "$app/Contents/Resources/Opus.txt"
 cp "$ssl/LICENSE.txt" "$app/Contents/Resources/OpenSSL.txt"
 clang -arch arm64 -O3 -fobjc-arc -fblocks -Wall -Wextra -Wno-unused-function -Wno-unused-parameter \
     -DRN_HDMI_AUDIO=1 -I"$opus/include" -I"$ml/src" -I"$ssl/include" -I"$adapters" -I"$adapters/enhanced" \
-    -I. App.m ConnectionSidebar.m Profiles.m ../prizma-ios/Connections.m ProfileRoute.m Control.m HDMI.m Stream.m Video.m Chroma444.m Input.m KeyboardTools.m KeyboardPanels.m Workspace.m Rate.m "$out/quiet/libmoonlight-common-c.a" "$out/quiet/enet/libenet.a" \
-    "$opus/lib/libopus.a" -framework AudioToolbox "$ssl/lib/libcrypto.a" -lexpat -framework Cocoa -framework Security -framework VideoToolbox \
+    -I. App.m DevicePane.m TextCapture.m SessionStrip.m ConnectionSidebar.m Profiles.m ../prizma-ios/Connections.m ProfileRoute.m Control.m Stream.m Video.m Chroma444.m Input.m KeyboardTools.m KeyboardPanels.m Workspace.m "$out/quiet/libmoonlight-common-c.a" "$out/quiet/enet/libenet.a" \
+    "$opus/lib/libopus.a" -framework AudioToolbox "$ssl/lib/libcrypto.a" -lexpat -framework Cocoa -framework WebKit -framework Vision -framework CoreImage -framework Carbon -framework Security -framework VideoToolbox \
     -framework CoreVideo -framework CoreMedia -framework Metal -framework MetalFX -framework QuartzCore \
     -o "$app/Contents/MacOS/Prizma"
-codesign --force --sign - --identifier local.mindw0rk.Prizma "$app"
+# A File Provider can attach FinderInfo to a new .app in Documents.
+# Strip just this metadata on the generated bundle before signing it.
+if xattr -p com.apple.FinderInfo "$app" >/dev/null 2>&1; then
+    xattr -d com.apple.FinderInfo "$app"
+fi
+codesign --force --sign - --identifier local.mindw0rk.Prizma.unified "$app"
 codesign --verify --strict "$app"
 echo "$app"

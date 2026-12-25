@@ -175,6 +175,8 @@ int main(int argc,const char **argv) {
             @autoreleasepool {
                 Control *c=[[Control alloc] initWithHost:ip];
                 assert(c.paired);
+                Control *isolated=[[Control alloc] initWithHost:ip identityDirectory:[dir stringByAppendingPathComponent:@"separate"]];
+                assert(isolated && !isolated.paired);
                 if ([mode isEqual:@"inband"]) {
                     NSInteger code=0;
                     NSDictionary *probe=[c rateWithNonce:0 kbps:0 level:0 rtt:4 jitter:1 gaps:0 frames:60 httpStatus:&code];
@@ -187,10 +189,21 @@ int main(int argc,const char **argv) {
                     exit(0);
                 }
                 c.wantsAudio=[mode isEqual:@"audio"];
-                NSDictionary *p=[c launchMode:@"2304x1440" mbps:60];
+                BOOL highRate=[mode hasSuffix:@"120"];
+                NSString *resolution=[mode isEqual:@"auto120"] ? @"auto" :
+                    [mode isEqual:@"fhd120"] ? @"1920x1080" : @"2304x1440";
+                NSDictionary *p=highRate ? [c launchMode:resolution mbps:150 fps:120] :
+                    [c launchMode:resolution mbps:60];
                 if ([mode isEqual:@"free"] && !p) fprintf(stderr,"fixture error %s\n",c.problem.UTF8String);
-                if ([mode isEqual:@"free"] || c.wantsAudio) assert(p && [p[@"audio"] boolValue]==c.wantsAudio && [p[@"url"] hasPrefix:@"rtsp"] && [p[@"key"] length]==24);
-                else assert(!p);
+                if ([mode isEqual:@"free"] || c.wantsAudio || highRate) {
+                    BOOL fhd=highRate && ![mode isEqual:@"wide120"];
+                    assert(p && [p[@"audio"] boolValue]==c.wantsAudio && [p[@"url"] hasPrefix:@"rtsp"] && [p[@"key"] length]==24);
+                    assert([p[@"width"] intValue]==(fhd ? 1920 : 2304) && [p[@"height"] intValue]==(fhd ? 1080 : 1440));
+                    assert([p[@"fps"] intValue]==(fhd ? 120 : 60) && [p[@"mbps"] intValue]==(highRate ? 150 : 60));
+                } else {
+                    assert(!p);
+                    if ([mode isEqual:@"badpin"]) assert([c.problem containsString:@"Сертификат RM10 изменился"]);
+                }
                 [c close];
                 [c close];
                 exit(0);

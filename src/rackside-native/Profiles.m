@@ -30,9 +30,20 @@ static NSDictionary *preferences(id source) {
             @"EnterFullscreen",@"ViewOnly",@"Reconnect",@"AutoQuality",@"LocalCursor",
             @"HDMIAudio",@"MacShortcuts",@"ReverseScroll",@"NoMomentum",@"ScrollPercent",@"Pacing",
             @"SourceColor",@"ScaleMode",@"Sharpness",@"BetterChroma",@"AdaptiveBitrate",
-            @"KeySet",@"TypingRussian",@"TypingMethod",@"TypingRate"]) {
+            @"KeySet",@"TypingRussian",@"TypingMethod",@"TypingRate",
+            @"LayoutShortcut",@"FollowMacLayout",@"QuickPaste"]) {
         id value=[source objectForKey:key];
         if ([value isKindOfClass:NSNumber.class]) result[key]=value;
+    }
+    NSArray *favorites=[source objectForKey:@"SessionFavorites"];
+    if ([favorites isKindOfClass:NSArray.class] && favorites.count<=3) {
+        NSMutableOrderedSet *clean=[NSMutableOrderedSet orderedSet];
+        for (id value in favorites) {
+            if (![value isKindOfClass:NSNumber.class]) continue;
+            NSInteger tag=[value integerValue];
+            if ((tag>=1 && tag<=8) || (tag>=101 && tag<=106)) [clean addObject:@(tag)];
+        }
+        if (clean.count==favorites.count) result[@"SessionFavorites"]=clean.array;
     }
     // Admit only the fixed numeric shortcut schema, never pasted strings.
     for (NSString *key in @[@"AstraKeys",@"CitrixKeys"]) {

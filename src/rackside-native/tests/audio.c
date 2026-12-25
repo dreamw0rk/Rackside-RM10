@@ -95,6 +95,19 @@ int main(void) {
         assert(audioDrift.inserted>4000 && audioDrift.inserted<7000);
         assert(minFill>96);
     }
+    int16_t samples[2*RNSlice];
+    for (unsigned i=0;i<2*RNSlice;i++) samples[i]=(int16_t)(1+i);
+    atomic_store(&pzAudioMuted,false);
+    PZApplyMute(samples,RNSlice);
+    assert(samples[0]==1 && samples[2*RNSlice-1]==2*RNSlice);
+    atomic_store(&pzAudioMuted,true);
+    PZApplyMute(samples,RNSlice);
+    for (unsigned i=0;i<2*RNSlice;i++) assert(samples[i]==0);
+    atomic_store(&pzAudioMuted,false);
+    samples[0]=108;
+    PZApplyMute(samples,RNSlice);
+    assert(samples[0]==108);
+    puts("Local mute, both channels and immediate unmute OK");
     opus_encoder_destroy(enc); RNEndAudio();
     puts("Stereo Opus 48 kHz, silence, bounded queue, wrap around, drift control OK");
 }

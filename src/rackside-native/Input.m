@@ -66,11 +66,19 @@ static void sendKey(unsigned k,bool down,char flags) {
     if (event.trackingArea==_pointerArea) [self clearPointer];
     else [super mouseExited:event];
 }
+- (void)dealloc { [NSEvent setMouseCoalescingEnabled:YES]; }
+- (void)syncMouseCoalescing { [NSEvent setMouseCoalescingEnabled:![self active]]; }
 - (BOOL)acceptsFirstResponder { return YES; }
-- (BOOL)resignFirstResponder { [self releaseAll]; return YES; }
+- (BOOL)becomeFirstResponder {
+    BOOL ok=[super becomeFirstResponder];
+    [self syncMouseCoalescing];
+    return ok;
+}
+- (BOOL)resignFirstResponder { [self releaseAll]; [self syncMouseCoalescing]; return YES; }
 - (void)setForwarding:(BOOL)forwarding {
     if (!forwarding) [self releaseAll];
     _forwarding=forwarding;
+    [self syncMouseCoalescing];
     [self.window invalidateCursorRectsForView:self];
 }
 - (void)clearPointer {
@@ -162,7 +170,13 @@ static void sendKey(unsigned k,bool down,char flags) {
     _typingPlan=nil;
     NSString *title=done ? [NSString stringWithFormat:@"Отправлено символов · %lu",(unsigned long)_typed] :
         (_changedLayout ? @"Ввод остановлен. Проверьте раскладку" : @"Ввод остановлен");
-    [self showTypingStatus:title];
+    if (!done && _changedLayout && _layoutUncertain) _layoutUncertain();
+    [self showBriefStatus:title];
+}
+- (void)showBriefStatus:(NSString *)message {
+    if (_typingPlan) return;
+    [_lastBadge removeFromSuperlayer];
+    [self showTypingStatus:message];
     CATextLayer *badge=_typingBadge;
     _lastBadge=badge;
     _typingBadge=nil;
@@ -252,11 +266,26 @@ static void sendKey(unsigned k,bool down,char flags) {
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     if (event.type==NSEventTypeKeyDown && [self active]) {
         if (_typingPlan) {
+            if (event.isARepeat && event.keyCode==9 && (event.modifierFlags&NSEventModifierFlagCommand)) return YES;
             [self cancelTyping];
             if (event.keyCode==53) return YES;
         }
         NSEventModifierFlags flags=event.modifierFlags & (NSEventModifierFlagCommand|NSEventModifierFlagOption|
             NSEventModifierFlagControl|NSEventModifierFlagShift|NSEventModifierFlagFunction);
+        // Bind the physical key on both US and Russian Mac keyboards. Keep
+        // the existing Ctrl+C/V mapping when quick paste has not been enabled.
+        if (flags==NSEventModifierFlagCommand && event.keyCode==9 && _requestQuickPaste) {
+            if (!event.isARepeat) _requestQuickPaste();
+            return YES;
+        }
+        if (flags==NSEventModifierFlagCommand && event.keyCode==37 && _requestLanguage) {
+            if (!event.isARepeat) _requestLanguage();
+            return YES;
+        }
+        if (flags==(NSEventModifierFlagCommand|NSEventModifierFlagShift) && event.keyCode==8 && _requestCopyText) {
+            if (!event.isARepeat) _requestCopyText();
+            return YES;
+        }
         if (_requestTyping && event.keyCode==9 && flags==(NSEventModifierFlagCommand|NSEventModifierFlagShift)) {
             if (!event.isARepeat) _requestTyping();
             return YES;
@@ -289,6 +318,8 @@ static void sendKey(unsigned k,bool down,char flags) {
     if (k<128 && _keys[k]) { sendKey(k,false,modifiers(e.modifierFlags)); _keys[k]=NO; }
 }
 - (void)flagsChanged:(NSEvent *)e {
+    // A quick paste starts on V-down while Command is still pressed.
+    if (_typingPlan && (e.keyCode==54 || e.keyCode==55) && !(e.modifierFlags&NSEventModifierFlagCommand)) return;
     if (_typingPlan) { [self cancelTyping]; return; }
     if (![self active]) return;
     unsigned k=e.keyCode;
@@ -301,7 +332,11 @@ static void sendKey(unsigned k,bool down,char flags) {
         case 61: flag=NSEventModifierFlagOption; devMask=NX_DEVICERALTKEYMASK; pairMask=NX_DEVICELALTKEYMASK|NX_DEVICERALTKEYMASK; break;
         case 59: flag=NSEventModifierFlagControl; devMask=NX_DEVICELCTLKEYMASK; pairMask=NX_DEVICELCTLKEYMASK|NX_DEVICERCTLKEYMASK; break;
         case 62: flag=NSEventModifierFlagControl; devMask=NX_DEVICERCTLKEYMASK; pairMask=NX_DEVICELCTLKEYMASK|NX_DEVICERCTLKEYMASK; break;
-        case 57: sendKey(k,true,0); sendKey(k,false,0); return;
+        case 57:
+            // macOS can bind Caps Lock to input source selection. Mirroring
+            // that event as a physical Caps Lock as well would invert case.
+            if (!_followLanguage) { sendKey(k,true,0); sendKey(k,false,0); }
+            return;
         default: return;
     }
     BOOL down=(f&pairMask) ? (f&devMask)!=0 : ((f&flag) && !_keys[k]);

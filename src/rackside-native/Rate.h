@@ -62,6 +62,9 @@ RNRateReply RNRateReplyFromJSON(NSDictionary *dict,uint64_t expectedNonce,
 RNRateReply RNRateExchange(NSString *ip,uint64_t nonce,unsigned target);
 #endif
 @interface RNRate : NSObject
+// User-selected display preset. Zero keeps the negotiated ceiling.
+@property(nonatomic) unsigned presetKbps;
+@property(nonatomic,readonly) unsigned ceiling;
 @property(nonatomic,readonly) BOOL unavailable;
 @property(nonatomic,readonly) BOOL inband;
 @property(nonatomic,readonly) unsigned target,level,version;

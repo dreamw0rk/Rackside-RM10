@@ -14,7 +14,7 @@
     [self profileEnvironmentChanged];
     _autoDue=0;
     [self refresh:nil];
-    assert(_profiles.active==RNExternal && _fullscreen.state && _resolution.selectedTag==6);
+    assert(_profiles.active==RNExternal && _fullscreen.state);
     testTunnel=YES;
     [self menuNeedsUpdate:_quickMenu];
     assert(_profiles.active==RNVPN && _bitrate.selectedTag==30 && [_quickInfo.title containsString:@"VPN"]);

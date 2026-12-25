@@ -2,9 +2,37 @@
 
 [Native 0.3 on live HDMI](PACING.md) · [Native 0.2 benchmark and validation](METAL.md) · [Native 0.1 direct UDP and pointer latency](DIRECT.md)
 
-Experimental single-window KVM client for the RM10 HDMI application. Four 60 Hz HDMI modes plus 3440 × 1440 at 40 Hz on compatible firmware, SDR BT.709 video range and HEVC at 10–60 Mbit/s requested. Prizma 0.14 adds opt-in HDMI audio on compatible hosts. Gamepad, two-way clipboard sync, recording, discovery and auto-update remain unsupported. The streaming core is moonlight-common-c at revision 268247a0165e806bfd842b4adb2442b269213e04 with its pinned ENet and nanors submodules. The client uses local IPv4, mutually authenticated HTTPS and the pinned server leaf. The host must be idle.
+## Prizma 0.31 (33) · Prizma OS 2Q.18 rev 2
+
+The Mac app combines HDMI video, keyboard and pointer control, local text selection with OCR, and the owner panel. The client can request up to 150 Mbit/s. On the tested RM10, the fast profile is 1920 × 1080 at 120 Hz. For 2304 × 1440 use 60 Hz (QFT) or 59.94 Hz (DVBM). Selecting 120 FPS in Auto requests 1080p120. An explicit wide mode keeps 60 FPS on the wire. Display refresh and HDMI timing are separate.
+
+The default video path is SDR BT.709 video-range HEVC 4:2:0. The older RGB, detail, audio and stock board sections below describe experiments and earlier builds. Their presence in this document does not indicate support on hw18. A changed server certificate requires a fresh pairing after checking device identity. The client sends no synthetic wake-up mouse movement.
+
+The streaming core is moonlight-common-c at revision 268247a0165e806bfd842b4adb2442b269213e04 with its pinned ENet and nanors submodules. The client uses local IPv4, mutually authenticated HTTPS and the pinned server leaf. The host must be idle.
 
 The main decoder requests hardware VideoToolbox, passes NV12 via CoreVideo textures to Metal and keeps only the latest pending picture. The common four-byte Annex B slice layout is repacked in place after fragment assembly. Three-byte prefixes and discontinuous slices have a separate conversion path. Native 0.2 compares decoded blocks on the GPU and reconstructs chroma while rendering. Both VideoToolbox surfaces remain GPU inputs. The default shader uses a vertex-only prepass with no rasterization. A compute pipeline and the CPU reference are fallbacks. See the shared [Adaptive 4:2:2 adapter](../../research/rm10-612/dual422/enhanced/RM10Color.h). A delayed residual is only applied to matching 64 × 32 blocks of consecutive frames. Generation mismatch, missing detail or a malformed grid leaves the base picture available.
+
+## Previous builds and lab notes
+
+## Prizma 0.30 for Mac
+
+Prizma OS profiles now request 10, 25, 60, 100 or 150 Mbit/s. Custom settings also allow 80 and 120. Legacy systems retain the previous 60 Mbit/s ceiling. The active device and its session regulator can limit the actual encoder rate independently. **⌘J** opens the quick controls. A target change affects on-device negotiation at the next session. The explicit reconnect button reopens the current video without changing the HDMI signal and leaves input disabled until **⌘K**. The local sharpness and presentation limit update immediately.
+
+**⌘G** toggles a 2× Metal lens. Move to the middle of the top edge in full screen to reveal the panel. Configure favorite remote key combinations in **Ввод → Избранные сочетания**. If the Mac wakes from sleep with recovery enabled, the countdown and subsequent connection remain local until the transport has recovered.
+
+The 150 Mbit/s service update for 2Q.16 runs in RAM. Test with `bash tests/session-tools.sh`, `bash tests/device.sh`, `bash tests/text_capture.sh` and `bash tests/ui.sh` using the build environment described below. All four are offline tests.
+
+## Prizma 0.28 for Mac
+
+**⇧⌘V** types Mac text through HID. The dialog can enable immediate single-line **⌘V** for the current profile. Multiline text still requires confirmation. **⌘L** requests the configured remote language switch. Under **Ввод → Раскладка ПК**, set the expected EN/RU language without sending keys, choose one of four shortcuts and optionally follow input source changes on the Mac. There is no keyboard layout feedback from HDMI.
+
+**⇧⌘C** pauses input and selects visible text from the next decoded frame. Recognition uses local Vision on the selected pixels. Review the result and press **⌘↩** to copy, or hold **⌥** on mouse-up for direct copy. **Esc** cancels. There is no host clipboard polling, desktop service, or new network transport.
+
+## Prizma 0.27 for Mac
+
+**Устройство** or **⇧⌘U** opens device management in the active window. The video connection stays open while forwarding is suspended. Return to resume a previously enabled input channel. Reconnection still requires explicit opt-in. **Prizma OS** and **Штатная** select a local pairing for the address. They never change the boot system. The client reads an existing 2Q.16 test identity in place and uses separate storage for new OS identities.
+
+The management view needs Python 3 on the Mac. Build with a sibling `Prizma-Web/admin` checkout, or point `PRIZMA_ADMIN_SRC` at its admin directory. The parent must include the Web project's LICENSE. Only the runtime and web assets are staged. A matching Prizma Admin 0.31 device profile can be used directly. Choose **Настроить SSH…** to verify a private key and known_hosts file before storing their paths for this address. Closing the view shuts down its loopback server, including browser sessions.
 
 ## Prizma 0.25 for Mac
 
@@ -255,7 +283,7 @@ export EXE="$OUT/Prizma.app/Contents/MacOS/Prizma"
 open "$OUT/Prizma.app"
 ```
 
-An existing pinned checkout can be selected by exporting ML_CLIENT **before** building. The app uses local settings under local.mindw0rk.Prizma. Enter the RM10 private IPv4 address and click **Подключиться**. For a new profile, click **Продолжить** and enter the PIN on the RM10. A fresh identity lives in the per-host directory under ~/Library/Application Support/Prizma. Existing paired measurement directories can be referenced read-only by an explicit host-to-directory mapping in the PairedProfiles defaults dictionary. Only uid, mac.crt, mac.key and server.pem are read. Never put a profile in this repo. The --check mode below only reads authenticated server information and the app list.
+An existing pinned checkout can be selected by exporting ML_CLIENT **before** building. The app uses local settings under local.mindw0rk.Prizma.unified and imports the 0.26 profile list once. Enter the RM10 private IPv4 address and click **Подключиться**. For a new profile, click **Продолжить** and enter the PIN on the RM10. A fresh identity lives in the per-host directory under ~/Library/Application Support/Prizma. Existing paired measurement directories can be referenced read-only by an explicit host-to-directory mapping in the PairedProfiles defaults dictionary. Only uid, mac.crt, mac.key and server.pem are read. Never put a profile in this repo. The --check mode below only reads authenticated server information and the app list.
 
 - **⌘9** toggles the local adaptive layer. The host can continue sending residuals. The percentage in the window counts rendered frames with color detail, not the fraction of image area.
 - **⌃⌘F** enters and leaves fullscreen. **⌘D** disconnects. **⌘Q** quits.
@@ -267,6 +295,9 @@ An existing pinned checkout can be selected by exporting ML_CLIENT **before** bu
 The local fixtures require Python 3, OpenSSL and FFmpeg with hevc_videotoolbox. Run from this directory with the above variables. The loopback fixture uses temporary certificates, an isolated server and input doubles. The grid fixture checks actual GPU completion and tile counts. The shared smoke test writes numeric pattern.rows in the selected temporary directory.
 
 ```sh
+python3 -IB tests/test_device_bridge.py
+bash tests/device.sh
+bash tests/text_capture.sh
 adapters=../../research/rm10-612/dual422
 clang -std=c11 -Wall -Wextra -Werror -O2 -fsanitize=address,undefined tests/drawable.c -o "$OUT/drawable"
 "$OUT/drawable"

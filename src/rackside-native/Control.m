@@ -87,6 +87,7 @@ static NSDictionary *newIdentity(void) {
 @interface Exchange : NSObject <NSURLSessionTaskDelegate>
 @property(nonatomic,strong) NSData *pin;
 @property(nonatomic,strong) NSURLCredential *client;
+@property(atomic) BOOL pinMismatch;
 @end
 @implementation Exchange
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
@@ -101,6 +102,7 @@ static NSDictionary *newIdentity(void) {
         NSArray *chain=trust ? CFBridgingRelease(SecTrustCopyCertificateChain(trust)) : nil;
         NSData *leaf=chain.count ? CFBridgingRelease(SecCertificateCopyData((__bridge SecCertificateRef)chain.firstObject)) : nil;
         if (trust && leaf && [_pin isEqual:leaf]) result=[NSURLCredential credentialForTrust:trust];
+        else if (leaf) self.pinMismatch=YES;
     } else if (_pin && [method isEqual:NSURLAuthenticationMethodClientCertificate]) result=_client;
     done(result ? NSURLSessionAuthChallengeUseCredential : NSURLSessionAuthChallengeCancelAuthenticationChallenge,result);
 }
@@ -116,6 +118,7 @@ static NSString *value(PRNode *elem,NSString *name) {
     NSString *_host,*_dir,*_uid,*_server,*_sessionServer;
     NSURLCredential *_identity;
     NSURLSession *_session;
+    Exchange *_sessionExchange;
     BOOL _ownsLaunch;
 }
 - (void)dealloc {
@@ -125,18 +128,23 @@ static NSString *value(PRNode *elem,NSString *name) {
     return RNLocalIPv4(ip);
 }
 - (instancetype)initWithHost:(NSString *)ip {
+#if !TARGET_OS_IOS
+    return [self initWithHost:ip identityDirectory:nil];
+}
+- (instancetype)initWithHost:(NSString *)ip identityDirectory:(NSString *)directory {
+#endif
     if (!(self=[super init]) || ![Control valid:ip]) return nil;
     _host=[ip copy];
 #if TARGET_OS_IOS
     NSDictionary *fresh=PRReadProfile(ip);
 #else
     NSString *root=NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory,NSUserDomainMask,YES).firstObject;
-    _dir=[[root stringByAppendingPathComponent:@"Prizma"] stringByAppendingPathComponent:ip];
-    NSString *profile=[NSUserDefaults.standardUserDefaults dictionaryForKey:@"PairedProfiles"][ip];
+    _dir=directory ?: [[root stringByAppendingPathComponent:@"Prizma"] stringByAppendingPathComponent:ip];
+    NSString *profile=directory ? nil : [NSUserDefaults.standardUserDefaults dictionaryForKey:@"PairedProfiles"][ip];
     NSDictionary *fresh=[NSDictionary dictionaryWithContentsOfFile:[_dir stringByAppendingPathComponent:@"identity.plist"]];
     // Use the already paired certificate in place. Never copy private
     // key material or silently replace an invalid current identity.
-    if (!fresh && ![NSFileManager.defaultManager fileExistsAtPath:[_dir stringByAppendingPathComponent:@"identity.plist"]]) {
+    if (!directory && !fresh && ![NSFileManager.defaultManager fileExistsAtPath:[_dir stringByAppendingPathComponent:@"identity.plist"]]) {
         NSString *legacy=[[root stringByAppendingPathComponent:@"Rackside Native"] stringByAppendingPathComponent:ip];
         fresh=[NSDictionary dictionaryWithContentsOfFile:[legacy stringByAppendingPathComponent:@"identity.plist"]];
     }
@@ -164,6 +172,7 @@ static NSString *value(PRNode *elem,NSString *name) {
         pem?@"https":@"http",_host,pem?47984:47989,path]];
     if (!url) { if (outStatus) *outStatus=0; return nil; }
     NSURLSession *session=nil;
+    Exchange *ex=nil;
     if (reuse) {
         if (!_session || ![_sessionServer isEqual:pem]) {
             [_session invalidateAndCancel];
@@ -179,8 +188,10 @@ static NSString *value(PRNode *elem,NSString *name) {
             cfg.timeoutIntervalForResource=12;
             _session=[NSURLSession sessionWithConfiguration:cfg delegate:d delegateQueue:nil];
             _sessionServer=[pem copy];
+            _sessionExchange=d;
         }
         session=_session;
+        ex=_sessionExchange;
     } else {
         Exchange *d=[Exchange new];
         d.pin=certDER(pem);
@@ -193,7 +204,9 @@ static NSString *value(PRNode *elem,NSString *name) {
         cfg.timeoutIntervalForRequest=timeout>0 ? timeout : 8;
         cfg.timeoutIntervalForResource=(timeout>0 ? timeout : 8)+4;
         session=[NSURLSession sessionWithConfiguration:cfg delegate:d delegateQueue:nil];
+        ex=d;
     }
+    ex.pinMismatch=NO;
     NSMutableURLRequest *req=[NSMutableURLRequest requestWithURL:url];
     req.HTTPMethod=method ?: @"GET";
     if (timeout>0) req.timeoutInterval=timeout;
@@ -235,7 +248,15 @@ static NSString *value(PRNode *elem,NSString *name) {
     if (code!=200) {
         if (code==NSURLErrorTimedOut)
             _problem=@"Истекло время ожидания. Проверьте доступ к RM10 в настройках устройства или сетевом фильтре и повторите попытку.";
-        else if (code==NSURLErrorCancelled)
+        else if (code==NSURLErrorCancelled && ex.pinMismatch) {
+            _problem=@"Сертификат RM10 изменился. Выберите «Забыть сопряжение» и выполните вход с новым PIN.";
+            if (reuse) {
+                [_session invalidateAndCancel];
+                _session=nil;
+                _sessionServer=nil;
+                _sessionExchange=nil;
+            }
+        } else if (code==NSURLErrorCancelled)
             _problem=@"Подключение отменено";
         else
             _problem=[NSString stringWithFormat:@"Ошибка соединения (%ld). Проверьте сеть и сопряжение.",(long)code];
@@ -369,7 +390,12 @@ static NSString *value(PRNode *elem,NSString *name) {
     return NO;
 }
 - (NSDictionary *)launchMode:(NSString *)mode mbps:(unsigned)rate {
-    CGSize requested=RNSize(RNResolution(mode));
+    return [self launchMode:mode mbps:rate fps:RNWireFPS];
+}
+- (NSDictionary *)launchMode:(NSString *)mode mbps:(unsigned)rate fps:(unsigned)fps {
+    NSString *resolved=RNResolution(mode);
+    CGSize requested=([resolved isEqual:@"auto"] && fps==120) ? CGSizeMake(1920,1080) : RNSize(resolved);
+    unsigned wireFPS=RNWireFPSFor(requested,fps);
     PRNode *info=[self call:@"serverinfo" extra:@""];
     if (!info) return nil;
     if (![value(info,@"currentgame") isEqual:@"0"] || ![value(info,@"state") hasSuffix:@"_FREE"]) {
@@ -383,7 +409,7 @@ static NSString *value(PRNode *elem,NSString *name) {
     unsigned char key[16];
     if (RAND_bytes(key,sizeof(key))!=1) return nil;
     unsigned kid=arc4random_uniform(1u<<30);
-    NSString *params=[NSString stringWithFormat:@"&appid=%d&mode=%dx%dx%d&additionalStates=1&sops=0&rikey=%@&rikeyid=%u&localAudioPlayMode=0&surroundAudioInfo=196610&corever=1",app,(int)requested.width,(int)requested.height,RNWireFPS,hex(key,16),kid];
+    NSString *params=[NSString stringWithFormat:@"&appid=%d&mode=%dx%dx%d&additionalStates=1&sops=0&rikey=%@&rikeyid=%u&localAudioPlayMode=0&surroundAudioInfo=196610&corever=1",app,(int)requested.width,(int)requested.height,wireFPS,hex(key,16),kid];
     if (self.wantsAudio) params=[params stringByAppendingString:@"&prizmaaudio=1"];
     PRNode *reply=[self call:@"launch" extra:params];
     if (!reply) return nil;
@@ -391,6 +417,7 @@ static NSString *value(PRNode *elem,NSString *name) {
     NSString *url=value(reply,@"sessionUrl0");
     if (![url hasPrefix:@"rtsp"]) { _problem=@"RM10 не вернул адрес RTSP"; return nil; }
     return @{@"width":@((int)requested.width),@"height":@((int)requested.height),
+             @"fps":@(wireFPS),
              @"mbps":@(RNMbps(rate)),@"audio":@(self.wantsAudio),@"host":_host,@"key":[[NSData dataWithBytes:key length:16] base64EncodedStringWithOptions:0],
              @"kid":@(kid),@"url":url,@"version":value(info,@"appversion") ?: @"",
              @"gfe":value(info,@"GfeVersion") ?: @"",@"modes":@(value(info,@"ServerCodecModeSupport").intValue)};

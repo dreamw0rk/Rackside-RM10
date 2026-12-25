@@ -9,15 +9,15 @@
 	<key>CFBundleIconFile</key>
 	<string>Prizma.icns</string>
 	<key>CFBundleIdentifier</key>
-	<string>local.mindw0rk.Prizma</string>
+	<string>local.mindw0rk.Prizma.unified</string>
 	<key>CFBundleName</key>
 	<string>Prizma</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.26</string>
+	<string>0.31</string>
 	<key>CFBundleVersion</key>
-	<string>26</string>
+	<string>33</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>NSAppTransportSecurity</key>
@@ -28,6 +28,6 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Просмотр HDMI и передача мыши и клавиатуры на ваш RM10.</string>
+	<string>Подключение к вашему RM10 для видео, клавиатуры, мыши и управления устройством.</string>
 </dict>
 </plist>

@@ -66,11 +66,11 @@
         assert(uhd);
         [self scaleImage:uhd]; [self loadProfile]; assert(_scaleMode==RNUltraHD);
         [self scaleImage:scale]; [self sharpenImage:sharp];
-        [self sessionPreference:_rateMenu]; [self sessionPreference:_betterChroma];
+        [self sessionPreference:_betterChroma];
         [self loadProfile];
-        assert(_rateMenu.state && _betterChroma.state && _scaleMode==1 && _sharpness==50);
+        assert(_betterChroma.state && _scaleMode==1 && _sharpness==50);
         [self scaleImage:fit]; [self sharpenImage:flat];
-        [self sessionPreference:_rateMenu]; [self sessionPreference:_betterChroma];
+        [self sessionPreference:_betterChroma];
         NSPanel *w=[[NSPanel alloc] initWithContentRect:NSMakeRect(0,0,720,550) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
         w.contentView=_history;
         for (int i=0;i<=400;i++) {

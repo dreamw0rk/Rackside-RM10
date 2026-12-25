@@ -119,6 +119,14 @@ RNRateReply RNRateExchange(NSString *ip,uint64_t nonce,unsigned target) {
     }
     return self;
 }
+- (unsigned)ceiling { return _reply.ceiling; }
+- (void)setPresetKbps:(unsigned)kbps {
+    if (kbps && kbps!=10000 && kbps!=30000 && kbps!=60000) return;
+    if (kbps==_presetKbps) return;
+    _presetKbps=kbps;
+    _link=(RNLink){0};
+    _failures=_retryTicks=0;
+}
 - (BOOL)inband { return _inband; }
 - (BOOL)unavailable { return _failures>=2; }
 - (unsigned)target { return self.unavailable ? 0 : _reply.current; }
@@ -130,7 +138,9 @@ RNRateReply RNRateExchange(NSString *ip,uint64_t nonce,unsigned target) {
             @"Нет управления битрейтом · проверьте SSH и версию DVBM";
     }
     if (_pending || _failures) return @"Проверка битрейта на RM10…";
-    if (!_enabled) return @"Фиксированный битрейт";
+    if (!_enabled && !_presetKbps) return @"Фиксированный битрейт";
+    if (!_enabled && _reply.nonce)
+        return [NSString stringWithFormat:@"Цель %.1f Мбит/с · предел сеанса %.1f Мбит/с",_reply.current/1000.,_reply.ceiling/1000.];
     if (!_reply.nonce) return @"Ожидание DVBM";
     NSString *mode=_reply.version==1 ? @"Только битрейт · RC2.9.2" :
         _reply.level==RNRescue ? @"Восстановление · 4:2:0" :
@@ -144,19 +154,23 @@ RNRateReply RNRateExchange(NSString *ip,uint64_t nonce,unsigned target) {
         _enabled=enabled; _link=(RNLink){0}; _failures=_retryTicks=0;
     }
     _seenVideo|=frames || traffic.packets;
-    if (!_seenVideo || _pending || (!enabled && !_reply.nonce)) return;
+    if (!_seenVideo || _pending || (!enabled && !_presetKbps && !_reply.nonce)) return;
     if (_retryTicks) { _retryTicks--; return; }
     uint64_t nonce=_reply.nonce;
     unsigned version=_reply.version;
-    RNRatePlan plan=enabled && nonce ? RNPlan(&_link,_reply,rtt,v,gaps,frames,traffic) :
-                                      (RNRatePlan){_reply.ceiling,RNFull};
+    RNRateReply effective=_reply;
+    if (_presetKbps) effective.ceiling=MIN(_presetKbps,effective.ceiling);
+    RNRatePlan plan=enabled && nonce ? RNPlan(&_link,effective,rtt,v,gaps,frames,traffic) :
+                                      (RNRatePlan){effective.ceiling,RNFull};
     if (nonce && plan.kbps==_reply.current && plan.level==_reply.level && !_failures) return;
     _pending=YES;
 #if !TARGET_OS_IOS
     NSString *host=_host;
 #endif
     RNRateTransport transport=_transport;
-    BOOL forceSSH=_forceSSH;
+    // A preset alone may use the paired video control channel, never SSH.
+    BOOL presetOnly=_presetKbps && !enabled;
+    BOOL forceSSH=_forceSSH && !presetOnly;
     __weak RNRate *owner=self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
         if (!owner) return;
@@ -167,7 +181,7 @@ RNRateReply RNRateExchange(NSString *ip,uint64_t nonce,unsigned target) {
             if (reply.nonce) usedInband=YES;
         }
 #if !TARGET_OS_IOS
-        if (!reply.nonce && (!transport || fallback || forceSSH)) {
+        if (!presetOnly && !reply.nonce && (!transport || fallback || forceSSH)) {
             reply=exchange(host,nonce,plan.kbps,version,plan.level);
         }
 #endif
@@ -175,7 +189,7 @@ RNRateReply RNRateExchange(NSString *ip,uint64_t nonce,unsigned target) {
             RNRate *s=owner;
             if (!s) return;
             s->_pending=NO;
-            if (fallback) s->_forceSSH=YES;
+            if (fallback && !presetOnly) s->_forceSSH=YES;
             if (reply.nonce) {
                 s->_reply=reply; s->_failures=0; s->_inband=usedInband;
             } else if (++s->_failures>=2) s->_retryTicks=9;

@@ -9,6 +9,20 @@ precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 the Rackside OS authors"
 SPDX-License-Identifier = "LicenseRef-PolyForm-Shield-1.0.0"
 
+# The Apple clients already carry GPL headers. Their standalone web bridge
+# follows Prizma Admin instead of the native client.
+[[annotations]]
+path = ["src/rackside-native/**", "src/prizma-ios/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 the Rackside OS authors"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+[[annotations]]
+path = "src/rackside-native/device_bridge.py"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 the Rackside OS authors"
+SPDX-License-Identifier = "AGPL-3.0-or-later"
+
 # Changes to the Linux kernel and kernel drivers: the kernel's licence.
 [[annotations]]
 path = ["patches/kernel/**", "patches/linux/**", "patches/aic8800/**"]
@@ -58,3 +72,124 @@ path = ["patches/python-propcache/**", "patches/python-yarl/**"]
 precedence = "override"
 SPDX-FileCopyrightText = "2026 the Rackside OS authors and the upstream authors"
 SPDX-License-Identifier = "Apache-2.0"
+
+# Preserve the version-2-only headers, including two embedded kernel patches.
+# REUSE 3.3 expects the current SPDX spelling of the legacy GPL-2.0 identifier.
+# Exact paths keep the declaration away from future and GPL-3.0 client code.
+[[annotations]]
+path = [
+  "research/rm10-612/dual422/adaptive.h",
+  "research/rm10-612/dual422/blocks.h",
+  "research/rm10-612/dual422/build-x265.sh",
+  "research/rm10-612/dual422/check.c",
+  "research/rm10-612/dual422/check_sei.c",
+  "research/rm10-612/dual422/check_view.c",
+  "research/rm10-612/dual422/cpu422.h",
+  "research/rm10-612/dual422/inspect.c",
+  "research/rm10-612/dual422/moon-client.h",
+  "research/rm10-612/dual422/receiver.c",
+  "research/rm10-612/dual422/selfpath.h",
+  "research/rm10-612/dual422/sender.c",
+  "research/rm10-612/dual422/test-cpu422-mac.c",
+  "research/rm10-612/dual422/test-cpu422.c",
+  "research/rm10-612/dual422/test-grid.c",
+  "research/rm10-612/dual422/view.c",
+  "research/rm10-612/dual444/capture.h",
+  "research/rm10-612/dual444/chroma/async.h",
+  "research/rm10-612/dual444/chroma/bench.h",
+  "research/rm10-612/dual444/chroma/client.h",
+  "research/rm10-612/dual444/chroma/fixture.c",
+  "research/rm10-612/dual444/chroma/hold.h",
+  "research/rm10-612/dual444/chroma/link.h",
+  "research/rm10-612/dual444/chroma/solid.h",
+  "research/rm10-612/dual444/chroma/test-burst.c",
+  "research/rm10-612/dual444/chroma/test-compare.c",
+  "research/rm10-612/dual444/chroma/test-hold.c",
+  "research/rm10-612/dual444/chroma/test-solid.c",
+  "research/rm10-612/dual444/chroma/worker.c",
+  "research/rm10-612/dual444/desktop.h",
+  "research/rm10-612/dual444/lease4.h",
+  "research/rm10-612/dual444/markers.h",
+  "research/rm10-612/dual444/probe.c",
+  "research/rm10-612/dual444/queue.h",
+  "research/rm10-612/dual444/rgb-input.h",
+  "research/rm10-612/dual444/sender.c",
+  "research/rm10-612/dual444/test-desktop.c",
+  "research/rm10-612/dual444/test-lease4.c",
+  "research/rm10-612/dual444/test-markers.c",
+  "research/rm10-612/dual444/test-planes.c",
+  "research/rm10-612/dual444/test-queue.c",
+  "research/rm10-612/dual444/test-visibility.c",
+  "research/rm10-612/dual444/tiles.h",
+  "research/rm10-612/dual444/timing4.h",
+  "research/rm10-612/dual444/visibility4.h",
+  "research/rm10-612/dual444/workers.h",
+  "research/rm10-612/dvbm.patch",
+  "research/rm10-612/gl-timings.h",
+  "research/rm10-612/idr-pair.h",
+  "research/rm10-612/ids-layout.c",
+  "research/rm10-612/inter-fixture.c",
+  "research/rm10-612/inter-host.c",
+  "research/rm10-612/inter-pair.h",
+  "research/rm10-612/isp-admission.h",
+  "research/rm10-612/isp-chart.c",
+  "research/rm10-612/isp-live.h",
+  "research/rm10-612/isp-phase.h",
+  "research/rm10-612/isp-refusal.h",
+  "research/rm10-612/isp-size.h",
+  "research/rm10-612/isp-source.c",
+  "research/rm10-612/isp-wrap.h",
+  "research/rm10-612/line-common.h",
+  "research/rm10-612/line-native.h",
+  "research/rm10-612/line-probe.c",
+  "research/rm10-612/live-rate.h",
+  "research/rm10-612/npu-roi/client.h",
+  "research/rm10-612/npu-roi/fixture.c",
+  "research/rm10-612/npu-roi/replay.c",
+  "research/rm10-612/npu-roi/rga-scale.h",
+  "research/rm10-612/npu-roi/test-client.c",
+  "research/rm10-612/npu-roi/test-rga.c",
+  "research/rm10-612/npu-roi/test-tiles.c",
+  "research/rm10-612/npu-roi/tiles.h",
+  "research/rm10-612/npu-roi/worker.c",
+  "research/rm10-612/online-probe.c",
+  "research/rm10-612/online.patch",
+  "research/rm10-612/picture-fixture.c",
+  "research/rm10-612/picture-probe.c",
+  "research/rm10-612/range-fixture.c",
+  "research/rm10-612/rgb888/grab.c",
+  "research/rm10-612/rgb888/rm10_rgb.c",
+  "research/rm10-612/rm10-gate.h",
+  "research/rm10-612/rm10-ids.h",
+  "research/rm10-612/rm10-online.h",
+  "research/rm10-612/test-dsi-phy.c",
+  "research/rm10-612/test-dsi-phy.sh",
+  "research/rm10-612/test-gl-timings.c",
+  "research/rm10-612/test-idr-pair.c",
+  "research/rm10-612/test-inter-pair.c",
+  "research/rm10-612/test-isp-admission.c",
+  "research/rm10-612/test-isp-gate.c",
+  "research/rm10-612/test-isp-gate.sh",
+  "research/rm10-612/test-isp-phase.c",
+  "research/rm10-612/test-isp-refusal.c",
+  "research/rm10-612/test-line-neon.c",
+  "research/rm10-612/text-fixture.c",
+  "src/moonlight/direct-au.h",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 the Rackside OS authors"
+SPDX-License-Identifier = "GPL-2.0-only"
+
+
+# These five shared adapters are also available for use by the Apple clients.
+[[annotations]]
+path = [
+  "research/rm10-612/dual422/extension.h",
+  "research/rm10-612/dual422/residual.h",
+  "research/rm10-612/dual422/vt422.h",
+  "research/rm10-612/dual444/planes.h",
+  "research/rm10-612/dual444/wire.h",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 the Rackside OS authors"
+SPDX-License-Identifier = "GPL-2.0-only OR GPL-3.0-or-later"

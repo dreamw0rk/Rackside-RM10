@@ -13,31 +13,36 @@ enum {
 typedef struct {
     uint64_t lastArrival;
     uint32_t lastFrame, jitter;
-    unsigned recovery, deferred, backoff;
+    unsigned recovery, deferred, backoff, frameUS;
 } FramePacer;
 
 static inline unsigned decidePace(FramePacer *s, uint32_t number, uint64_t arrival,
                                   uint64_t submit, uint64_t shownArrival) {
+    unsigned frameUS=s->frameUS ? s->frameUS : RNFrameUS;
+    unsigned maxErr=frameUS<12000 ? 4000u : 8000u;
+    unsigned minDead=frameUS<12000 ? 1250u : 2500u;
+    unsigned maxDead=frameUS<12000 ? 3000u : 6000u;
+    unsigned urgentGap=frameUS<12000 ? 2500u : 4000u;
     uint64_t prev=s->lastArrival;
     bool consecutive=number-s->lastFrame==1u;
     s->lastArrival=arrival;
     s->lastFrame=number;
-    if (!prev || !consecutive || arrival<=prev || arrival-prev>4*RNFrameUS || submit<arrival) {
+    if (!prev || !consecutive || arrival<=prev || arrival-prev>4*frameUS || submit<arrival) {
         s->jitter=s->recovery=s->deferred=s->backoff=0;
         return RNRestart;
     }
     unsigned delta=(unsigned)(arrival-prev);
-    unsigned error=delta<RNFrameUS ? RNFrameUS-delta : delta-RNFrameUS;
+    unsigned error=delta<frameUS ? frameUS-delta : delta-frameUS;
     // Smooth the absolute deviation over ~16 frames. An isolated missed
-    // input frame can only add 500 us to the jitter estimate.
-    s->jitter=(15*s->jitter+(error>8000 ? 8000 : error)+8)/16;
-    // Ignore ordinary +/- 1 ms fluctuations. Enter recovery on a burst
-    // > 2 deviations early (at least 2.5 ms), capped to retain sensitivity
+    // input frame can only add 500 us (250 us at 120 Hz) to the jitter estimate.
+    s->jitter=(15*s->jitter+(error>maxErr ? maxErr : error)+8)/16;
+    // Ignore ordinary fluctuations. Enter recovery on a burst
+    // > 2 deviations early, capped to retain sensitivity
     // to a half-frame interval even after a badly disturbed sequence.
     unsigned deadband=2*s->jitter;
-    if (deadband<2500) deadband=2500;
-    if (deadband>6000) deadband=6000;
-    bool early=delta+deadband<RNFrameUS;
+    if (deadband<minDead) deadband=minDead;
+    if (deadband>maxDead) deadband=maxDead;
+    bool early=delta+deadband<frameUS;
     bool busy=shownArrival<prev;
     unsigned flags=(early ? RNEarly : 0u)|(busy ? RNOutstanding : 0u);
     // A presentation still outstanding after a deferred submission must
@@ -50,7 +55,7 @@ static inline unsigned decidePace(FramePacer *s, uint32_t number, uint64_t arriv
         return flags|RNBackoff;
     }
     // Never spend a further refresh period waiting after a gap or slow decode.
-    if (delta>RNFrameUS+4000 || submit-arrival>=5000) {
+    if (delta>frameUS+urgentGap || submit-arrival>=5000) {
         s->deferred=s->recovery=0;
         return flags|RNUrgent;
     }

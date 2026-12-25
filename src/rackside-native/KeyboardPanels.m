@@ -31,7 +31,7 @@ static NSButton *check(NSView *parent,id owner,SEL action,NSString *title,NSRect
 @implementation RNTypingDialog {
     NSString *_text;
     NSPopUpButton *_layout,*_method,*_rate;
-    NSButton *_enter,*_send;
+    NSButton *_enter,*_send,*_quick;
     NSTextField *_summary;
 }
 - (instancetype)initWithText:(NSString *)text host:(NSString *)host settings:(NSDictionary *)settings {
@@ -41,28 +41,32 @@ static NSButton *check(NSView *parent,id owner,SEL action,NSString *title,NSRect
     _alert.messageText=@"Ввести текст с Mac?";
     _alert.informativeText=[NSString stringWithFormat:
         @"RM10 · %@\nПроверьте поле ввода на удалённом компьютере и выключите Caps Lock. Esc остановит набор.",host];
-    NSView *form=[[NSView alloc] initWithFrame:NSMakeRect(0,0,452,250)];
+    NSView *form=[[NSView alloc] initWithFrame:NSMakeRect(0,0,452,282)];
     _alert.accessoryView=form;
     _send=[_alert addButtonWithTitle:@"Ввести"];
     _send.keyEquivalent=@"";
     [_alert addButtonWithTitle:@"Отмена"].keyEquivalent=@"\033";
     NSArray *titles=@[@"Текущая раскладка ПК",@"Смена языка на ПК",@"Скорость ввода"];
-    for (int i=0;i<3;i++) caption(form,titles[i],NSMakeRect(0,218-i*38,200,21));
-    _layout=popup(form,self,@selector(update:),titles[0],NSMakeRect(203,214,248,30));
+    for (int i=0;i<3;i++) caption(form,titles[i],NSMakeRect(0,250-i*38,200,21));
+    _layout=popup(form,self,@selector(update:),titles[0],NSMakeRect(203,246,248,30));
     option(_layout,@"Английская · US",0);
     option(_layout,@"Русская · ЙЦУКЕН",1);
     [_layout selectItemWithTag:[settings[@"TypingRussian"] boolValue]];
-    _method=popup(form,self,@selector(update:),titles[1],NSMakeRect(203,176,248,30));
+    _method=popup(form,self,@selector(update:),titles[1],NSMakeRect(203,208,248,30));
     option(_method,@"Не переключать",RNNoSwitch);
     option(_method,@"Win + Пробел",RNWinSpace);
     option(_method,@"Alt + Shift",RNAltShift);
     option(_method,@"Ctrl + Shift",RNCtrlShift);
+    option(_method,@"Ctrl + Пробел",RNCtrlSpace);
     [_method selectItemWithTag:[settings[@"TypingMethod"] integerValue]];
-    _rate=popup(form,self,@selector(update:),titles[2],NSMakeRect(203,138,248,30));
+    _rate=popup(form,self,@selector(update:),titles[2],NSMakeRect(203,170,248,30));
     option(_rate,@"10 символов/с",10);
     option(_rate,@"25 символов/с",25);
     option(_rate,@"50 символов/с",50);
     if (![_rate selectItemWithTag:[settings[@"TypingRate"] integerValue]]) [_rate selectItemWithTag:25];
+    _quick=check(form,self,@selector(update:),@"Вставлять одну строку по ⌘V без подтверждения",NSMakeRect(0,134,450,26));
+    _quick.toolTip=@"Настройка для текущего профиля. Многострочный текст всегда требует подтверждения.";
+    _quick.state=[settings[@"QuickPaste"] boolValue];
     _enter=check(form,self,@selector(update:),@"Передать переносы строк клавишей Enter",NSMakeRect(0,102,450,26));
     _enter.enabled=[text rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location!=NSNotFound;
     _summary=caption(form,@"",NSMakeRect(0,0,448,94));
@@ -84,7 +88,7 @@ static NSButton *check(NSView *parent,id owner,SEL action,NSString *title,NSRect
 }
 - (NSDictionary *)preferences {
     return @{@"TypingRussian":@(_layout.selectedTag==1),@"TypingMethod":@(_method.selectedTag),
-             @"TypingRate":@(_rate.selectedTag)};
+             @"TypingRate":@(_rate.selectedTag),@"QuickPaste":@(_quick.state==NSControlStateValueOn)};
 }
 @end
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0
+// SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-or-later
 // Both HEVC inputs are NV12.
 // Main C=ceil((top+bottom)/2). Detail D=floor((top-bottom)/2)+128.
 // C+D-128 reconstructs top exactly before compression. C-D+128 has at

@@ -38,6 +38,10 @@ static AudioConverterRef audioConverter;
 static bool audioSessionActive;
 #else
 static OpusMSDecoder *audioCodec;
+static atomic_bool pzAudioActive,pzAudioMuted;
+static inline void PZApplyMute(int16_t *data,unsigned frames) {
+    if (atomic_load_explicit(&pzAudioMuted,memory_order_relaxed)) memset(data,0,frames*4);
+}
 #endif
 static inline bool RNWrite(RNAudioRing *r,const int16_t *samples,unsigned frames) {
     uint_fast64_t w=atomic_load_explicit(&r->written,memory_order_relaxed);
@@ -128,10 +132,17 @@ static inline bool RNWritePaced(RNAudioRing *r,RNAudioDrift *d,const int16_t *sa
 static void RNFill(void *context,AudioQueueRef output,AudioQueueBufferRef b) {
     (void)context;
     RNRead(&audioRing,b->mAudioData,RNSlice);
+#if !TARGET_OS_IOS
+    // Keep consuming the ring during mute so unmuting never replays stale PCM.
+    PZApplyMute(b->mAudioData,RNSlice);
+#endif
     b->mAudioDataByteSize=4*RNSlice;
     AudioQueueEnqueueBuffer(output,b,0,NULL);
 }
 static void RNEndAudio(void) {
+#if !TARGET_OS_IOS
+    atomic_store(&pzAudioActive,false);
+#endif
     if (audioOutput) { AudioQueueDispose(audioOutput,true); audioOutput=NULL; }
 #if TARGET_OS_IOS
     if (audioConverter) { AudioConverterDispose(audioConverter); audioConverter=NULL; }
@@ -244,6 +255,7 @@ static int RNAudioSetup(int config,const POPUS_MULTISTREAM_CONFIGURATION op,void
         RNFill(NULL,audioOutput,b);
     }
     if (AudioQueueStart(audioOutput,NULL)) RNEndAudio();
+    else atomic_store(&pzAudioActive,true);
     return 0; // No output device must never block KVM.
 }
 static void RNDecodeAudio(char *packet,int size) {

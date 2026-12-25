@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #import "Native.h"
 #import "DisplayColor.h"
-#import "HDMI.h"
 #import "Surface.h"
 #import "Displays.h"
 #import "Profiles.h"
+#import "DevicePane.h"
+#import "TextCapture.h"
+#import "SessionStrip.h"
+#import <Carbon/Carbon.h>
+#import "DeviceProfiles.h"
 #import "ConnectionSidebar.h"
 #import "ProfileRoute.h"
 #import "KeyboardPanels.h"
-#import "Rate.h"
 #import "Workspace.h"
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -76,6 +79,17 @@ static int measure(BOOL pipeMode) {
 @implementation App {
     RNProfiles *_profiles;
     RNConnectionSidebar *_sidebar;
+    PZDevicePane *_management;
+    PZTextCapture *_capture;
+    NSMenu *_languageMenu;
+    NSMenuItem *_followMac,*_quickPaste;
+    NSButton *_languageButton,*_pasteButton,*_copyButton,*_manageSession;
+    BOOL _captureInput,_languageUnknown;
+    NSString *_macLanguage;
+    NSButton *_manage;
+    NSMenuItem *_deviceMenu,*_quickDevice;
+    NSString *_pendingPIN;
+    BOOL _resumeInput;
     NSTextField *_heading;
     NSButton *_favorite,*_editConnection,*_saveConnection;
     NSButton *_automatic;
@@ -95,36 +109,39 @@ static int measure(BOOL pipeMode) {
     NSColor *_savedBackground;
     BOOL _fullReady,_changingRoot;
     NSTextField *_host,*_status,*_stats;
-    NSButton *_verify,*_start,*_adaptive,*_input,*_viewOnly,*_fullscreen;
-    NSPopUpButton *_preset,*_resolution,*_fps,*_bitrate,*_liveFPS;
+    NSButton *_verify,*_start,*_input,*_viewOnly,*_fullscreen;
+    NSPopUpButton *_preset,*_fps,*_bitrate,*_liveFPS;
     NSTextField *_hint;
     NSMenu *_fpsMenu,*_inputMenu,*_scrollMenu,*_displayMenu;
     NSMenuItem *_macMenu,*_pasteMenu,*_bindingsItem;
     NSMenu *_bindings;
-    NSButton *_displayButton,*_audio;
+    NSButton *_displayButton;
     BOOL _movingDisplay,_transitioning;
     Video *_video;
     BOOL _enteredForSession, _transportReady, _showHUD;
     NSVisualEffectView *_hud;
+    PZSessionStrip *_strip;
+    NSMenu *_favoriteMenu,*_presetMenu;
+    NSMenuItem *_stripMenu,*_lensMenu;
+    BOOL _rejoinRequested;
+    BOOL _stripVisible,_stripPinned,_nearEdge,_lensOn,_wakePending;
+    uint64_t _hoverDue,_hideDue,_noteUntil;
+    id _mouseMonitor;
+    NSTimer *_stripTimer;
     NSTextField *_hudSource, *_hudFPS, *_hudRate, *_hudRTT, *_hudTime, *_hudColor;
     NSPopUpButton *_hudLimit;
     NSButton *_hudInput;
-    NSPopUpButton *_detail, *_hudAdaptive, *_hudRateLimit;
-    RNChroma _preferredLayer;
+    NSPopUpButton *_hudRateLimit;
     unsigned _requestMbps;
     unsigned _rttFloor;
     NSMenuItem *_menuInput, *_menuHUD;
-    NSMenuItem *_menuMode;
     NSMenu *_pacingMenu;
     RNDisplayPolicy _mode;
-    BOOL _inSession,_working,_quitting,_rgbSession,_reconnect,_rgbApproved;
-    NSInteger _previousResolution;
-    NSMenuItem *_recoveryMenu,*_qualityMenu,*_cursorMenu,*_audioMenu;
+    BOOL _inSession,_working,_quitting;
+    NSMenuItem *_recoveryMenu,*_qualityMenu,*_cursorMenu;
     NSTextField *_pipeline[4];
     RNReconnectState _retry;
-    RNQuality _quality;
     RNNetwork _network;
-    RNRate *_rate;
     Control *_control;
     RNHistory *_history;
     NSPanel *_graphs;
@@ -132,11 +149,10 @@ static int measure(BOOL pipeMode) {
     NSMenu *_sessionMenu,*_imageMenu;
     RNSourceColor _sourceColor;
     NSMenuItem *_iccStatus;
-    NSMenuItem *_betterChroma,*_rateMenu,*_imageStatus;
+    NSMenuItem *_betterChroma,*_imageStatus;
     unsigned _sharpness,_scaleMode;
     BOOL _fitsPixels,_retina;
-    BOOL _awaitDVBM;
-    BOOL _cancelled,_recovering,_sleeping,_didConnect,_fallback,_wakeDisconnect;
+    BOOL _cancelled,_recovering,_sleeping,_didConnect,_wakeDisconnect;
     uint64_t _retryDue;
     NSTimeInterval _last;
 }
@@ -157,9 +173,8 @@ static NSTextField *fieldLabel(NSView *parent, NSString *text,NSRect rect,CGFloa
     [parent addSubview:field];
     return field;
 }
-- (NSPopUpButton *)popup:(NSView *)parent label:(NSString *)name y:(int)y titles:(NSArray *)titles tags:(NSArray *)tags {
-    NSArray *symbols=@[@"slider.horizontal.3",@"display",@"speedometer",@"waveform.path.ecg",@"paintpalette"];
-    NSImageView *glyph=[NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:symbols[(172-y)/39] accessibilityDescription:nil]];
+- (NSPopUpButton *)popup:(NSView *)parent label:(NSString *)name y:(int)y symbol:(NSString *)symbol titles:(NSArray *)titles tags:(NSArray *)tags {
+    NSImageView *glyph=[NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil]];
     glyph.contentTintColor=NSColor.controlAccentColor;
     glyph.symbolConfiguration=[NSImageSymbolConfiguration configurationWithPointSize:16 weight:NSFontWeightMedium];
     glyph.frame=NSMakeRect(18,y+4,24,24);
@@ -193,6 +208,255 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     value.toolTip=tag.toolTip=help;
     return value;
 }
+- (unsigned)presetRate:(NSInteger)tag {
+    if (tag==1) return 150;
+    if (tag==2) return 60;
+    if (tag==4) return 25;
+    if (tag==5) return 100;
+    return 10;
+}
+- (void)refreshRates {
+    unsigned savedFPS=RNDisplayFPS([_profiles integerForKey:@"DisplayFPS"]);
+    [_fps selectItemWithTag:savedFPS];
+    unsigned saved=RNMbps([_profiles integerForKey:@"VideoMbps"]);
+    [_bitrate selectItemWithTag:saved];
+    _preset.toolTip=@"Запрос HEVC до 150 Мбит/с. Фактическая скорость зависит от прошивки, изображения и сети.";
+    _strip.quality.toolTip=_preset.toolTip;
+    for (NSMenu *menu in @[_preset.menu,_strip.quality.menu,_presetMenu]) {
+        for (NSMenuItem *item in menu.itemArray) {
+            if (!item.tag) continue;
+            NSString *name=PZPresetNames()[[PZPresetTags() indexOfObject:@(item.tag)]];
+            item.title=[NSString stringWithFormat:@"%@ · %u Мбит/с",name,[self presetRate:item.tag]];
+            item.toolTip=[NSString stringWithFormat:@"%d FPS · %u Мбит/с",item.tag==3 ? 30 : 60,[self presetRate:item.tag]];
+        }
+    }
+}
+- (BOOL)pendingStreamOptions {
+    if (!_transportReady || _screen.typing) return NO;
+    unsigned requested=RNMbps(_bitrate.selectedTag);
+    return _requestMbps && requested!=_requestMbps;
+}
+- (void)selectQuality:(NSInteger)tag {
+    if (tag<1 || tag>5 || _management || _capture || (_working && !_transportReady)) return;
+    [_preset selectItemWithTag:tag];
+    [self optionsChanged:_preset];
+}
+- (void)menuQuality:(NSMenuItem *)sender { [self selectQuality:sender.tag]; }
+- (void)qualityStatus {
+    if (!_stripVisible) return;
+    unsigned requested=RNMbps(_bitrate.selectedTag),fps=RNDisplayFPS(_fps.selectedTag);
+    NSString *rate=_requestMbps && requested!=_requestMbps ?
+        [NSString stringWithFormat:@"%u → %u Мбит/с при новом сеансе",_requestMbps,requested] :
+        [NSString stringWithFormat:@"Запрос до %u Мбит/с",requested];
+    _strip.note=[NSString stringWithFormat:@"%u FPS на Mac   ·   %@   ·   %@",fps,rate,
+        _screen.forwarding ? @"Управление" : @"Только просмотр"];
+}
+- (void)recoveryStatus {
+    if (!_recovering) return;
+    uint64_t now=nowUS();
+    unsigned remaining=_retryDue>now ? (unsigned)((_retryDue-now+999999)/1000000) : 0;
+    NSString *reason=_wakePending ? @"После сна" : @"Связь прервалась";
+    NSString *when=remaining ? [NSString stringWithFormat:@"через %u с",remaining] : @"подключаемся…";
+    NSString *summary=_sleeping ? @"Ожидаем пробуждения Mac" :
+        [NSString stringWithFormat:@"%@ · попытка %u из %u %@",reason,_retry.tries,RNMaxRetries,when];
+    if (!_retry.tries && !_sleeping) summary=@"Применяем настройки сеанса…";
+    _window.title=[@"Prizma   ·   " stringByAppendingString:summary];
+    _status.stringValue=[summary stringByAppendingString:@"   ·   ⌘D отменить"];
+    _history.status=summary;
+}
+- (NSArray *)favoriteKeys {
+    return _profiles.settings[@"SessionFavorites"] ?: PZFavoriteDefaults();
+}
+- (void)reloadFavorites {
+    NSArray *selected=self.favoriteKeys;
+    [_favoriteMenu removeAllItems];
+    [_favoriteMenu addItem:[NSMenuItem sectionHeaderWithTitle:@"До трёх кнопок на панели"]];
+    for (NSInteger tag=1;tag<=106;tag++) {
+        if (tag>8 && tag<101) continue;
+        NSString *title=PZFavoriteTitle(tag,_screen.shortcutRows);
+        BOOL chosen=[selected containsObject:@(tag)];
+        if (!title && !chosen) continue;
+        if (tag==101) [_favoriteMenu addItem:NSMenuItem.separatorItem];
+        if (tag>=101) title=[NSString stringWithFormat:@"Набор %ld  ·  %@",(long)tag-100,title ?: @"Отключено"];
+        NSMenuItem *item=[_favoriteMenu addItemWithTitle:title action:@selector(favoriteKey:) keyEquivalent:@""];
+        item.target=self;
+        item.tag=tag;
+        item.state=chosen;
+    }
+    [_favoriteMenu addItem:NSMenuItem.separatorItem];
+    [_favoriteMenu addItemWithTitle:@"Вернуть стандартные" action:@selector(favoriteKey:) keyEquivalent:@""].target=self;
+    [_strip configureKeys:selected rows:_screen.shortcutRows];
+    [self syncStrip];
+}
+- (void)favoriteKey:(NSMenuItem *)sender {
+    if (sender.menu!=_favoriteMenu || _screen.typing || _management || _capture) return;
+    NSMutableArray *keys=[self.favoriteKeys mutableCopy];
+    NSNumber *tag=@(sender.tag);
+    if (!sender.tag) keys=[PZFavoriteDefaults() mutableCopy];
+    else if ([keys containsObject:tag]) [keys removeObject:tag];
+    else if (keys.count<3 && PZFavoriteTitle(sender.tag,_screen.shortcutRows)) [keys addObject:tag];
+    else { NSBeep(); return; }
+    [_profiles update:@{@"SessionFavorites":keys}];
+    [self reloadFavorites];
+}
+- (void)syncStrip {
+    if (!_strip) return;
+    [_strip.quality selectItemWithTag:_preset.selectedTag];
+    [_strip showRejoin:self.pendingStreamOptions];
+    [_strip updateInput:_screen.forwarding typing:_screen.typing language:_languageButton.title
+        lens:_lensOn available:_stripVisible && _transportReady && _video.hasLoupe pinned:_stripPinned];
+    _lensMenu.state=_lensOn;
+    _stripMenu.state=_stripVisible;
+    if (_stripVisible && nowUS()>=_noteUntil) [self qualityStatus];
+}
+- (void)resetTools {
+    [_stripTimer invalidate];
+    _stripVisible=_stripPinned=_nearEdge=_lensOn=NO;
+    _hoverDue=_hideDue=0;
+    _strip.hidden=YES;
+    _stripMenu.state=_lensMenu.state=NSControlStateValueOff;
+    if (_video && _transportReady) [_video setLoupePoint:CGPointZero displayedSize:CGSizeZero];
+}
+- (void)showStrip:(BOOL)visible pinned:(BOOL)pinned {
+    if (visible && (!_transportReady || _capture || _management || _transitioning || _sleeping || NSApp.modalWindow)) return;
+    [_stripTimer invalidate];
+    _hoverDue=_hideDue=0;
+    _stripPinned=visible && pinned;
+    if (_stripVisible!=visible) {
+        if (visible) {
+            [_screen releaseAll];
+            _showHUD=NO;
+            _menuHUD.state=NSControlStateValueOff;
+        }
+        _stripVisible=visible;
+        [self layout];
+        if (_transportReady && !_capture && !_management) [_window makeFirstResponder:_screen];
+    }
+    _noteUntil=0;
+    [self syncStrip];
+    [self qualityStatus];
+}
+- (void)toggleStrip:(id)sender { [self showStrip:!_stripVisible pinned:YES]; }
+- (void)toggleLens:(id)sender {
+    if (!_transportReady || _management || _capture || !_video.hasLoupe) return;
+    _lensOn=!_lensOn;
+    [self updateLens:_window.mouseLocationOutsideOfEventStream];
+    [self syncStrip];
+    if (_lensOn) [_screen showBriefStatus:@"Лупа 2×   ·   ⌘G для выключения"];
+}
+- (void)updateLens:(NSPoint)location {
+    if (!_lensOn || !_window.keyWindow || !_transportReady || _capture || _management || _sleeping) {
+        [_video setLoupePoint:CGPointZero displayedSize:CGSizeZero];
+        return;
+    }
+    NSPoint point=[_screen convertPoint:location fromView:nil];
+    NSRect fit=RNFitRect(_screen.bounds,_screen.videoSize);
+    if (!NSPointInRect(point,fit) || NSPointInRect(point,_screen.cursorExclusion)) {
+        [_video setLoupePoint:CGPointZero displayedSize:CGSizeZero];
+        return;
+    }
+    CGPoint uv=CGPointMake((point.x-NSMinX(fit))/NSWidth(fit),1-(point.y-NSMinY(fit))/NSHeight(fit));
+    [_video setLoupePoint:uv displayedSize:fit.size];
+}
+- (void)trackStripPoint:(NSPoint)p time:(uint64_t)time fullscreen:(BOOL)full {
+    BOOL top=full && PZAtRevealEdge(p,_window.contentView.bounds);
+    if (top && !_nearEdge && !_stripVisible && !_showHUD && !_screen.typing) _hoverDue=time+260000;
+    if (!top) _hoverDue=0;
+    _nearEdge=top;
+    if (!_stripVisible || _stripPinned) return;
+    if (top || NSPointInRect(p,NSInsetRect(_strip.frame,-10,-14))) _hideDue=0;
+    else if (!_hideDue) _hideDue=time+1450000;
+}
+- (void)stripTick:(uint64_t)time {
+    if (!_hoverDue && !_hideDue) return;
+    if (!_transportReady || _management || _capture || _transitioning || _sleeping ||
+        _screen.typing || _showHUD || NSApp.modalWindow || NSEvent.pressedMouseButtons) {
+        _hoverDue=_hideDue=0;
+        return;
+    }
+    if (_hoverDue && time>=_hoverDue && _nearEdge) [self showStrip:YES pinned:NO];
+    else if (_hideDue && time>=_hideDue && !_stripPinned) [self showStrip:NO pinned:NO];
+}
+- (void)trackPointer:(NSEvent *)event {
+    if (event.window!=_window || !_window.keyWindow || !_transportReady || _capture || _management) return;
+    if (_lensOn) [self updateLens:event.locationInWindow];
+    if (_fullReady || _stripVisible) {
+        NSPoint p=[_window.contentView convertPoint:event.locationInWindow fromView:nil];
+        uint64_t before=_hoverDue ?: _hideDue;
+        [self trackStripPoint:p time:nowUS() fullscreen:_fullReady];
+        if (before!=(_hoverDue ?: _hideDue)) {
+            [_stripTimer invalidate];
+            [self scheduleStripTimer];
+        }
+    }
+}
+- (void)stripAction:(PZStripAction)action sender:(NSControl *)sender {
+    if (!_transportReady || !_stripVisible || _capture || _management || _transitioning || _sleeping || NSApp.modalWindow) return;
+    [_window makeFirstResponder:_screen];
+    switch (action) {
+        case PZInput: [self input:_menuInput]; break;
+        case PZRejoin:
+            if (!self.pendingStreamOptions) return;
+            [self showStrip:NO pinned:NO];
+            [self disconnect:nil];
+            _rejoinRequested=YES;
+            return;
+        case PZQuality: _noteUntil=0; [self selectQuality:_strip.quality.selectedTag]; break;
+        case PZLanguage: [self changeLanguage:sender]; break;
+        case PZMagnify: [self toggleLens:sender]; break;
+        case PZCopy: [self copyVideoText:sender]; break;
+        case PZPaste: [self pasteFromMac:_pasteMenu]; break;
+        case PZStats: [self panel:nil]; break;
+        case PZDevice: [self device:nil]; break;
+        case PZPin:
+            _stripPinned=!_stripPinned;
+            [_stripTimer invalidate];
+            _hideDue=_stripPinned ? 0 : nowUS()+1450000;
+            [self scheduleStripTimer];
+            break;
+        case PZClose: [self showStrip:NO pinned:NO]; break;
+        case PZFavorites:
+            [_screen releaseAll];
+            [_favoriteMenu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0,0) inView:sender];
+            break;
+        case PZSendFavorite: {
+            NSInteger tag=sender.tag;
+            if (![_strip.keys containsObject:(NSButton *)sender] || ![self.favoriteKeys containsObject:@(tag)] ||
+                !_screen.forwarding || _screen.typing || ![_screen active] ||
+                !PZFavoriteTitle(tag,_screen.shortcutRows)) return;
+            [_screen releaseAll];
+            BOOL ok=tag>=101 ? [_screen sendChord:RNRowChord(_screen.shortcutRows[tag-101])] :
+                               [_screen remoteCommand:tag];
+            if (!ok) NSBeep();
+            break;
+        }
+    }
+    [self syncStrip];
+}
+- (void)installStrip {
+    _strip=[[PZSessionStrip alloc] initWithFrame:NSMakeRect(0,0,704,124)];
+    [_container addSubview:_strip];
+    __weak App *owner=self;
+    _strip.action=^(PZStripAction action,NSControl *sender){ [owner stripAction:action sender:sender]; };
+    _mouseMonitor=[NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskMouseMoved|NSEventMaskLeftMouseDragged|
+        NSEventMaskRightMouseDragged|NSEventMaskOtherMouseDragged handler:^NSEvent *(NSEvent *event){
+        [owner trackPointer:event];
+        return event;
+    }];
+}
+- (void)scheduleStripTimer {
+    uint64_t due=_hoverDue ?: _hideDue;
+    if (!due || _stripTimer.valid) return;
+    uint64_t now=nowUS();
+    __weak App *owner=self;
+    _stripTimer=[NSTimer scheduledTimerWithTimeInterval:due>now ? (due-now)/1e6 : .001 repeats:NO block:^(NSTimer *timer){
+        App *app=owner;
+        if (!app) return;
+        app->_stripTimer=nil;
+        [app stripTick:nowUS()];
+        [app scheduleStripTimer];
+    }];
+}
 - (void)buildPanel {
     _hud=[[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0,0,620,298)];
     _hud.material=NSVisualEffectMaterialHUDWindow;
@@ -214,36 +478,27 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     _hudSource=fieldLabel(_hud,@"RM10 HDMI",NSMakeRect(52,112,323,22),15,YES);
     _hudColor=fieldLabel(_hud,@"",NSMakeRect(359,111,210,22),13,NO);
     _hudColor.alignment=NSTextAlignmentRight;
-    _hudColor.toolTip=@"Доля кадров, для которых применён дополнительный цветовой слой";
+    _hudColor.toolTip=@"Текущий профиль потока Prizma OS";
     symbolButton(_hud,self,@selector(panel:),@"xmark.circle.fill",@"Скрыть панель  ⌘I",NSMakeRect(577,110,29,27));
     _hudFPS=[self metric:@"Показ на Mac" x:22 help:@"Показанные кадры в секунду. Если меток показа нет, выводится частота завершения GPU."];
     _hudRate=[self metric:@"Поток H.265" x:166 help:@"Полученные видеоданные за последнюю секунду без сетевых заголовков"];
     _hudRTT=[self metric:@"Сеть · RTT" x:332 help:@"Оценка времени туда и обратно по каналу управления Moonlight"];
     _hudTime=[self metric:@"До показа" x:470 help:@"Среднее от поступления собранного кадра на Mac до показа Metal. Без захвата HDMI и сети."];
-    _hudLimit=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(17,10,111,32) pullsDown:NO];
+    _hudLimit=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(17,10,120,32) pullsDown:NO];
     _hudLimit.accessibilityLabel=_liveFPS.accessibilityLabel;
     for (NSMenuItem *item in _fps.itemArray) {
         [_hudLimit addItemWithTitle:item.title];
         _hudLimit.lastItem.tag=item.tag;
     }
     _hudLimit.target=self; _hudLimit.action=@selector(optionsChanged:);
-    _hudAdaptive=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(135,10,180,32) pullsDown:NO];
-    _hudAdaptive.autoenablesItems=NO;
-    for (NSMenuItem *option in _detail.itemArray) {
-        [_hudAdaptive addItemWithTitle:option.tag ? option.title : @"Цвет · авто"];
-        _hudAdaptive.lastItem.tag=option.tag;
-    }
-    _hudAdaptive.accessibilityLabel=@"Режим цвета";
-    _hudAdaptive.target=self; _hudAdaptive.action=@selector(optionsChanged:);
-    _hudAdaptive.toolTip=_detail.toolTip;
     _hudInput=[NSButton checkboxWithTitle:@"Ввод" target:self action:@selector(input:)];
-    _hudInput.frame=NSMakeRect(331,13,69,26);
+    _hudInput.frame=NSMakeRect(156,13,80,26);
     _hudInput.toolTip=@"Передавать клавиши и мышь  ⌘K";
     NSButton *leave=[NSButton buttonWithTitle:@"Отключиться" target:self action:@selector(disconnect:)];
     leave.frame=NSMakeRect(473,8,135,34);
     leave.toolTip=@"Завершить сеанс  ⌘D";
     symbolButton(_hud,self,@selector(fullscreen:),@"arrow.up.left.and.arrow.down.right",@"На весь экран или обратно  ⌃⌘F",NSMakeRect(413,11,33,30));
-    for (NSControl *item in @[_hudLimit,_hudAdaptive,_hudInput,leave]) [_hud addSubview:item];
+    for (NSControl *item in @[_hudLimit,_hudInput,leave]) [_hud addSubview:item];
     for (NSView *sub in _hud.subviews) [sub setFrameOrigin:NSMakePoint(sub.frame.origin.x,sub.frame.origin.y+42)];
     fieldLabel(_hud,@"Битрейт при следующем подключении",NSMakeRect(22,13,317,22),13,NO);
     _hudRateLimit=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(333,9,145,32) pullsDown:NO];
@@ -269,10 +524,11 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
 - (void)panel:(id)sender {
     if (!_transportReady) return;
     [_screen releaseAll];
+    if (_stripVisible) [self showStrip:NO pinned:NO];
     _showHUD=!_showHUD;
     _menuHUD.state=_showHUD;
     [self layout];
-    [_window makeFirstResponder:_screen];
+    if (!_management) [_window makeFirstResponder:_screen];
 }
 - (void)refreshColor {
     CAMetalLayer *layer=(CAMetalLayer *)_screen.layer;
@@ -375,7 +631,7 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
         App *app=owner;
         if (!app || session!=app->_video || !NSApp.active) return;
         [app->_window makeKeyAndOrderFront:nil];
-        if (app->_inSession) [app->_window makeFirstResponder:app->_screen];
+        if (app->_inSession && !app->_management && !app->_capture) [app->_window makeFirstResponder:app->_screen];
         if (item.menu && [app validateMenuItem:item]) [NSApp sendAction:item.action to:app from:item];
         else NSBeep();
     }];
@@ -402,7 +658,7 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     BOOL full=(_window.styleMask & NSWindowStyleMaskFullScreen)!=0 && _inSession;
     CGSize size=_screen.videoSize;
     if (!size.width) return;
-    BOOL solo=_scaleMode!=2 && full && _fullReady && _mode==RNSurface && !_showHUD;
+    BOOL solo=!_capture && !_management && _scaleMode!=2 && full && _fullReady && _mode==RNSurface && !_showHUD && !_stripVisible;
     if (solo!=(_window.contentView==_screen)) {
         _changingRoot=YES;
         [_screen releaseAll];
@@ -416,22 +672,34 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
             _screen.layer.backgroundColor=NULL;
             [_container addSubview:_screen positioned:NSWindowBelow relativeTo:_home];
         }
-        if (_inSession) [_window makeFirstResponder:_screen];
+        if (_inSession && !_management && !_capture) [_window makeFirstResponder:_screen];
         _changingRoot=NO;
     }
     NSSize s=_window.contentView.bounds.size;
-    _bar.hidden=!_inSession || full;
-    _hud.hidden=!_inSession || !_showHUD;
+    _capture.frame=_container.bounds;
+    _management.frame=_container.bounds;
+    [_management updateSession:_inSession pin:_pendingPIN];
+    _bar.hidden=_capture || _management || !_inSession || full;
+    _hud.hidden=_capture || _management || !_inSession || !_showHUD;
+    _strip.hidden=_capture || _management || !_inSession || !_stripVisible;
+    [_strip setFrameOrigin:NSMakePoint(round((s.width-704)/2),MAX(0,s.height-154))];
     [_hud setFrameOrigin:NSMakePoint(round((s.width-620)/2),MAX(4,s.height-330))];
-    _home.hidden=_inSession;
-    _sidebar.hidden=_inSession;
+    _home.hidden=_sidebar.hidden=_manage.hidden=_inSession || _management;
+    _start.keyEquivalent=(_management || _capture) ? @"" : @"\r";
     if (!solo) _window.backgroundColor=_inSession ? NSColor.blackColor : NSColor.windowBackgroundColor;
+    // Keep the Metal drawable live beneath the opaque device view.
     _screen.hidden=!_inSession;
     if (!solo) {
         CGFloat side=MIN(272,MAX(172,s.width-624));
         _sidebar.frame=NSMakeRect(0,0,side,s.height);
-        _home.frame=NSMakeRect(side+round((s.width-side-600)/2),round((s.height-512)/2),600,512);
+        _home.frame=NSMakeRect(side+round((s.width-side-600)/2),round((s.height-434)/2),600,434);
         _bar.frame=NSMakeRect(0,0,s.width,48);
+        CGFloat edge=MIN(635,s.width-322);
+        _stats.frame=NSMakeRect(76,12,edge-260,22);
+        _copyButton.frame=NSMakeRect(edge-180,10,29,28);
+        _pasteButton.frame=NSMakeRect(edge-147,10,29,28);
+        _languageButton.frame=NSMakeRect(edge-113,8,68,32);
+        _manageSession.frame=NSMakeRect(edge-37,10,29,28);
         CGFloat footer=full ? 0 : 48;
         NSRect bounds=NSMakeRect(0,footer,s.width,s.height-footer);
         NSRect fit=RNFitRect(bounds,size);
@@ -440,7 +708,9 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
         _fitsPixels=_scaleMode==2 && !NSIsEmptyRect(pixels);
         if (_fitsPixels) _screen.frame=pixels;
     }
-    _screen.cursorExclusion=_hud.hidden ? NSZeroRect : [_screen convertRect:_hud.bounds fromView:_hud];
+    NSView *overlay=!_strip.hidden ? _strip : (!_hud.hidden ? _hud : nil);
+    _screen.cursorExclusion=overlay ? [_screen convertRect:overlay.bounds fromView:overlay] : NSZeroRect;
+    if (_lensOn) [self updateLens:_window.mouseLocationOutsideOfEventStream];
     CGSize drawable=size;
     if (RNWantsSpatial(_scaleMode) && (_scaleMode==RNUltraHD || !_window.inLiveResize))
         drawable=RNOutputSize(size,_screen.bounds.size,_window.backingScaleFactor,_scaleMode);
@@ -450,6 +720,152 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
 - (void)windowDidChangeBackingProperties:(NSNotification *)n { [self layout]; }
 - (void)windowDidEndLiveResize:(NSNotification *)n { [self layout]; }
 - (void)windowDidResize:(NSNotification *)n { [self layout]; }
+- (RNLayoutSwitch)switchMethod {
+    NSInteger mode=[_profiles integerForKey:@"LayoutShortcut"];
+    if (!mode) mode=[_profiles integerForKey:@"TypingMethod"];
+    return RNLayoutChord(mode).vk ? mode : RNWinSpace;
+}
+- (void)refreshLanguage {
+    BOOL ru=[_profiles boolForKey:@"TypingRussian"];
+    NSString *language=ru ? @"RU" : @"EN";
+    RNLayoutSwitch method=self.switchMethod;
+    _languageButton.title=_languageUnknown ? [language stringByAppendingString:@"?"] : language;
+    _languageButton.toolTip=[NSString stringWithFormat:
+        @"Сменить раскладку ПК  ⌘L  ·  %@\nПоказан ожидаемый язык. В меню «Ввод» можно уточнить текущий.",
+        [_languageMenu itemWithTag:method].title];
+    _languageButton.accessibilityLabel=[@"Раскладка ПК, ожидается " stringByAppendingString:language];
+    for (NSMenuItem *item in _languageMenu.itemArray) {
+        if (item.action==@selector(setLayoutMethod:)) item.state=item.tag==method;
+        if (item.action==@selector(markLayout:)) item.state=!_languageUnknown && item.tag==(ru ? 11 : 10);
+    }
+    if (_stripVisible) [self syncStrip];
+    _followMac.state=[_profiles boolForKey:@"FollowMacLayout"];
+    _screen.followLanguage=_followMac.state==NSControlStateValueOn;
+    _quickPaste.state=[_profiles boolForKey:@"QuickPaste"];
+    _languageButton.enabled=_pasteButton.enabled=_screen.forwarding && !_screen.typing;
+    _copyButton.enabled=_transportReady && !_management && !_screen.typing;
+    _pasteButton.toolTip=_quickPaste.state ? @"Вставить строку с Mac  ⌘V   ·   С проверкой  ⇧⌘V" :
+        @"Ввести текст с Mac…  ⇧⌘V";
+    __weak App *owner=self;
+    _screen.requestQuickPaste=nil;
+    if (_quickPaste.state || !_screen.macShortcuts) {
+        NSMenuItem *source=_quickPaste;
+        _screen.requestQuickPaste=^{ [owner pasteFromMac:source]; };
+    }
+}
+- (void)markLayout:(NSMenuItem *)sender {
+    if (_screen.typing) return;
+    [_profiles update:@{@"TypingRussian":@(sender.tag==11)}];
+    _languageUnknown=NO;
+    [self refreshLanguage];
+}
+- (void)setLayoutMethod:(NSMenuItem *)sender {
+    if (_screen.typing || !RNLayoutChord(sender.tag).vk) return;
+    [_profiles update:@{@"LayoutShortcut":@(sender.tag),@"TypingMethod":@(sender.tag)}];
+    [self refreshLanguage];
+}
+- (void)changeLanguage:(id)sender {
+    if (!_transportReady || _management || _capture || _screen.typing || !_screen.forwarding || NSApp.modalWindow) return;
+    if (sender==_languageButton) [_window makeFirstResponder:_screen];
+    if (![_screen active]) return;
+    [_screen releaseAll];
+    if (![_screen sendChord:RNLayoutChord(self.switchMethod)]) {
+        _languageUnknown=YES;
+        [self refreshLanguage];
+        [_screen showBriefStatus:@"Не удалось сменить язык. Проверьте ПК"];
+        return;
+    }
+    BOOL ru=![_profiles boolForKey:@"TypingRussian"];
+    [_profiles update:@{@"TypingRussian":@(ru)}];
+    [self refreshLanguage];
+    [_screen showBriefStatus:[NSString stringWithFormat:@"Смена раскладки ПК   →   %@",
+        _languageButton.title]];
+}
+- (void)macLanguageChanged:(NSNotification *)note {
+    TISInputSourceRef source=TISCopyCurrentKeyboardInputSource();
+    if (!source) return;
+    NSArray *languages=(__bridge NSArray *)TISGetInputSourceProperty(source,kTISPropertyInputSourceLanguages);
+    NSString *code=[languages.firstObject copy];
+    CFRelease(source);
+    [self followLanguage:code];
+}
+- (void)followLanguage:(NSString *)language {
+    NSString *previous=_macLanguage;
+    _macLanguage=([language isEqual:@"ru"] || [language isEqual:@"en"]) ? language : nil;
+    if (!_macLanguage || !previous || [_macLanguage isEqual:previous] || !_followMac.state ||
+        !_transportReady || ![_screen active] || _capture || _management || NSApp.modalWindow) return;
+    if (_screen.typing) { [_screen cancelTyping]; return; }
+    if (_languageUnknown) {
+        [_screen showBriefStatus:@"Уточните язык ПК в меню «Ввод»"];
+        return;
+    }
+    if ([_profiles boolForKey:@"TypingRussian"]!=[_macLanguage isEqual:@"ru"]) [self changeLanguage:nil];
+}
+- (void)installTextCommands {
+    NSMenuItem *item=[_inputMenu addItemWithTitle:@"Скопировать текст с видео…" action:@selector(copyVideoText:) keyEquivalent:@"c"];
+    item.target=self;
+    item.keyEquivalentModifierMask=NSEventModifierFlagCommand|NSEventModifierFlagShift;
+    item.image=[NSImage imageWithSystemSymbolName:@"text.viewfinder" accessibilityDescription:nil];
+    _quickPaste=[_inputMenu addItemWithTitle:@"Быстрая вставка строки с Mac по ⌘V" action:@selector(sessionPreference:) keyEquivalent:@""];
+    _quickPaste.representedObject=@"QuickPaste";
+    _quickPaste.target=self;
+    _quickPaste.toolTip=@"Для одной строки без Enter. Сочетание заменяет удалённое Ctrl+V. Для подтверждения всегда доступно ⇧⌘V.";
+    [_inputMenu addItem:NSMenuItem.separatorItem];
+    item=[_inputMenu addItemWithTitle:@"Сменить раскладку ПК" action:@selector(changeLanguage:) keyEquivalent:@"l"];
+    item.target=self;
+    item.image=[NSImage imageWithSystemSymbolName:@"globe" accessibilityDescription:nil];
+    _languageMenu=[[NSMenu alloc] initWithTitle:@"Раскладка ПК"];
+    [_inputMenu addItemWithTitle:_languageMenu.title action:nil keyEquivalent:@""].submenu=_languageMenu;
+    [_languageMenu addItem:[NSMenuItem sectionHeaderWithTitle:@"Уточнить язык без нажатий"]];
+    for (NSInteger i=0;i<2;i++) {
+        item=[_languageMenu addItemWithTitle:i ? @"Сейчас русский" : @"Сейчас английский" action:@selector(markLayout:) keyEquivalent:@""];
+        item.tag=10+i;
+        item.target=self;
+    }
+    [_languageMenu addItem:NSMenuItem.separatorItem];
+    [_languageMenu addItem:[NSMenuItem sectionHeaderWithTitle:@"Сочетание для смены языка"]];
+    for (NSInteger method=RNWinSpace;method<=RNCtrlSpace;method++) {
+        item=[_languageMenu addItemWithTitle:@[@"Win + Пробел",@"Alt + Shift",@"Ctrl + Shift",@"Ctrl + Пробел"][method-1]
+                              action:@selector(setLayoutMethod:) keyEquivalent:@""];
+        item.tag=method;
+        item.target=self;
+    }
+    [_languageMenu addItem:NSMenuItem.separatorItem];
+    _followMac=[_languageMenu addItemWithTitle:@"Следовать за языком Mac" action:@selector(sessionPreference:) keyEquivalent:@""];
+    _followMac.representedObject=@"FollowMacLayout";
+    _followMac.target=self;
+    _followMac.toolTip=@"Только в активном сеансе с двумя раскладками. Сначала укажите текущий язык ПК.";
+    [_inputMenu addItem:NSMenuItem.separatorItem];
+    [self macLanguageChanged:nil];
+    [NSDistributedNotificationCenter.defaultCenter addObserver:self selector:@selector(macLanguageChanged:)
+        name:(__bridge NSString *)kTISNotifySelectedKeyboardInputSourceChanged object:nil];
+}
+- (void)endCapture:(BOOL)copied {
+    if (!_capture) return;
+    [_video requestTextFrame:nil];
+    [_capture invalidate];
+    _capture=nil;
+    BOOL resume=_captureInput && _transportReady && !_management && !_sleeping;
+    _captureInput=NO;
+    [self layout];
+    if (resume) [self input:nil];
+    if (_inSession && !_management && !_capture) [_window makeFirstResponder:_screen];
+    if (copied) [_screen showBriefStatus:@"Текст скопирован на Mac"];
+}
+- (void)copyVideoText:(id)sender {
+    if (_capture || _management || !_video || !_transportReady || !_inSession ||
+        _transitioning || _screen.typing || NSApp.modalWindow || !_window.keyWindow) return;
+    if (_stripVisible) [self showStrip:NO pinned:NO];
+    _captureInput=_screen.forwarding;
+    _screen.forwarding=NO;
+    __weak App *owner=self;
+    _capture=[[PZTextCapture alloc] initWithFrame:_container.bounds close:^(BOOL copied){ [owner endCapture:copied]; }];
+    [self layout];
+    [_container addSubview:_capture positioned:NSWindowAbove relativeTo:nil];
+    [_window makeFirstResponder:_capture];
+    __weak PZTextCapture *selection=_capture;
+    [_video requestTextFrame:^(CVPixelBufferRef image){ [selection acceptFrame:image]; }];
+}
 - (void)installKeyboardCommands {
     _pasteMenu=[_inputMenu addItemWithTitle:@"Ввести текст с Mac…" action:@selector(pasteFromMac:) keyEquivalent:@"v"];
     _pasteMenu.keyEquivalentModifierMask=NSEventModifierFlagCommand|NSEventModifierFlagShift;
@@ -458,6 +874,9 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     _pasteMenu.toolTip=@"Набрать текст из буфера Mac через клавиатуру RM10 после подтверждения.";
     [_inputMenu addItemWithTitle:@"Остановить ввод текста" action:@selector(stopTyping:) keyEquivalent:@""].target=self;
     [_inputMenu addItem:NSMenuItem.separatorItem];
+    [self installTextCommands];
+    _favoriteMenu=[[NSMenu alloc] initWithTitle:@"Избранные сочетания"];
+    [_inputMenu addItemWithTitle:_favoriteMenu.title action:nil keyEquivalent:@""].submenu=_favoriteMenu;
     _bindings=[[NSMenu alloc] initWithTitle:@"Сочетания"];
     _bindingsItem=[_inputMenu addItemWithTitle:@"Сочетания" action:nil keyEquivalent:@""];
     _bindingsItem.submenu=_bindings;
@@ -469,6 +888,7 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     RNKeySet set=stored==RNCitrixKeys ? RNCitrixKeys : stored==RNNoKeys ? RNNoKeys : RNAstraKeys;
     NSArray *names=@[@"Astra",@"Citrix",@"Выкл."];
     _screen.shortcutRows=RNRows(_profiles.settings,set);
+    [self reloadFavorites];
     [_bindings removeAllItems];
     _bindingsItem.title=[@"Сочетания · " stringByAppendingString:names[set]];
     for (NSInteger i=0;i<3;i++) {
@@ -510,7 +930,7 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
         [_profiles update:editor.preferences];
         [self loadKeyboardCommands];
     }
-    if (_transportReady) [_window makeFirstResponder:_screen];
+    if (_transportReady && !_management && !_capture) [_window makeFirstResponder:_screen];
 }
 - (void)stopTyping:(id)sender { [_screen cancelTyping]; }
 - (BOOL)restoreTypingFocus {
@@ -520,7 +940,9 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     return _window.keyWindow && [_window makeFirstResponder:_screen];
 }
 - (void)pasteFromMac:(id)sender {
-    if (!_video || !_transportReady || _screen.typing || ![_screen active] || NSApp.modalWindow) return;
+    if (sender==_pasteButton && _transportReady && _screen.forwarding && !_capture && !_management)
+        [_window makeFirstResponder:_screen];
+    if (_management || _capture || !_video || !_transportReady || _screen.typing || ![_screen active] || NSApp.modalWindow) return;
     Video *session=_video;
     [_screen releaseAll];
     // Never inspect the clipboard when validating a menu or monitoring input.
@@ -528,8 +950,24 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     NSInteger revision=board.changeCount;
     NSString *text=[board stringForType:NSPasteboardTypeString];
     if (session!=_video || !_transportReady || !_screen.forwarding || board.changeCount!=revision) return;
+    NSMutableDictionary *settings=[_profiles.settings mutableCopy];
+    if (!settings[@"TypingMethod"]) settings[@"TypingMethod"]=@(self.switchMethod);
+    BOOL quick=(sender==_quickPaste || sender==_pasteButton) && _quickPaste.state && !_languageUnknown;
+    if (quick && text.length && text.length<=RNTextLimit &&
+        [text rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location==NSNotFound &&
+        [text rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location==NSNotFound &&
+        ![board.types containsObject:@"org.nspasteboard.ConcealedType"] &&
+        ![board.types containsObject:@"org.nspasteboard.TransientType"]) {
+        RNTypingPlan *plan=[[RNTypingPlan alloc] initWithText:text russian:[settings[@"TypingRussian"] boolValue]
+            method:[settings[@"TypingMethod"] integerValue] multiline:NO];
+        if (plan.count && !plan.problem) {
+            if (board.changeCount!=revision || session!=_video || !_transportReady || !_screen.forwarding ||
+                ![_screen startTyping:plan rate:[settings[@"TypingRate"] integerValue]]) NSBeep();
+            return;
+        }
+    }
     RNTypingDialog *dialog=[[RNTypingDialog alloc] initWithText:text
-        host:[_profiles stringForKey:@"Host"] settings:_profiles.settings];
+        host:[_profiles stringForKey:@"Host"] settings:settings];
     if ([dialog.alert runModal]!=NSAlertFirstButtonReturn || !dialog.plan.count) return;
     if (revision!=board.changeCount || session!=_video || !_transportReady || !_screen.forwarding ||
         ![self restoreTypingFocus]) {
@@ -537,9 +975,12 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
         return;
     }
     NSDictionary *preferences=dialog.preferences;
-    if ([_screen startTyping:dialog.plan rate:[preferences[@"TypingRate"] integerValue]])
+    if ([_screen startTyping:dialog.plan rate:[preferences[@"TypingRate"] integerValue]]) {
         [_profiles update:preferences];
-    else NSBeep();
+        if ([preferences[@"TypingMethod"] integerValue]) [_profiles update:@{@"LayoutShortcut":preferences[@"TypingMethod"]}];
+        _languageUnknown=NO;
+        [self refreshLanguage];
+    } else NSBeep();
 }
 - (void)buildInputMenu:(NSMenu *)main {
     _inputMenu=[[NSMenu alloc] initWithTitle:@"Ввод"];
@@ -548,7 +989,7 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     _macMenu=[_inputMenu addItemWithTitle:@"Сочетания ⌘ как Ctrl" action:@selector(sessionPreference:) keyEquivalent:@""];
     _macMenu.target=self;
     _macMenu.representedObject=@"MacShortcuts";
-    _macMenu.toolTip=@"⌘A, C, V, X, Z, F и S · ⇧⌘Z для повтора. Буфер обмена остаётся на удалённом компьютере.";
+    _macMenu.toolTip=@"⌘A, C, V, X, Z, F и S · ⇧⌘Z для повтора. При быстрой вставке ⌘V использует текст с Mac.";
     _scrollMenu=[[NSMenu alloc] initWithTitle:@"Прокрутка"];
     [_inputMenu addItemWithTitle:_scrollMenu.title action:nil keyEquivalent:@""].submenu=_scrollMenu;
     for (NSNumber *n in @[@50,@100,@150,@200]) {
@@ -568,7 +1009,7 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     for (NSArray *entry in @[
         @[@(RNTaskSwitch),@"Alt + Tab"],@[@(RNTaskManager),@"Ctrl + Shift + Esc"],
         @[@(RNRemoteEnd),@"Ctrl + Alt + End"],@[@(RNRemoteDelete),@"Ctrl + Alt + Delete"],
-        @[@(RNRemoteBreak),@"Ctrl + Alt + Pause"],@[@(RNChangeLanguage),@"Win + Пробел"],
+        @[@(RNRemoteBreak),@"Ctrl + Alt + Pause"],
         @[@(RNShowDesktop),@"Win + D"],@[@(RNRemoteStart),@"Win"],
         @[@(RNLocalRelease),@"Отпустить клавиши и кнопки мыши"]]) {
         if ([entry[0] integerValue]==RNLocalRelease) [_inputMenu addItem:NSMenuItem.separatorItem];
@@ -580,6 +1021,7 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
 - (void)applyInputPreferences {
     RNProfiles *defaults=_profiles;
     _screen.macShortcuts=[defaults boolForKey:@"MacShortcuts"];
+    [self refreshLanguage];
     _screen.invertScroll=[defaults boolForKey:@"ReverseScroll"];
     _screen.noMomentum=[defaults boolForKey:@"NoMomentum"];
     _screen.scrollPercent=[defaults integerForKey:@"ScrollPercent"];
@@ -595,7 +1037,7 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
         if (item.action==@selector(scrollSpeed:)) item.state=item.tag==percent;
 }
 - (void)showInputMenu:(NSButton *)sender {
-    if (_transportReady) [_window makeFirstResponder:_screen];
+    if (_transportReady && !_management && !_capture) [_window makeFirstResponder:_screen];
     [_inputMenu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0,0) inView:sender];
 }
 - (void)observeProfileChanges {
@@ -653,8 +1095,8 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     BOOL automatic=_automatic.state==NSControlStateValueOn;
     _autoMenu.state=_quickAuto.state=automatic;
     _subtitle.stringValue=automatic && _autoReason.length ?
-        [@"RM10   ·   H.265   ·   " stringByAppendingString:_autoReason] :
-        @"RM10   ·   H.265   ·   Аппаратное декодирование";
+        [@"H.265   ·   " stringByAppendingString:_autoReason] :
+        @"H.265   ·   Аппаратное декодирование";
     for (NSMenuItem *item in _quickMenu.itemArray)
         if (item.action==@selector(changeProfile:)) item.state=item.tag==_profiles.active;
     [self updateStatusIcon];
@@ -676,8 +1118,8 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     [self setAutomaticSelection:!enabled];
 }
 - (BOOL)canChangeProfile {
-    return _profilePicker.enabled && !_working && !_inSession && !_transportReady && !_recovering &&
-        !_reconnect && !_movingDisplay && !_transitioning && !_quitting && !NSApp.modalWindow;
+    return !_management && _profilePicker.enabled && !_working && !_inSession && !_transportReady && !_recovering &&
+        !_movingDisplay && !_transitioning && !_quitting && !NSApp.modalWindow;
 }
 - (void)changeProfile:(id)sender {
     NSInteger next=sender==_profilePicker ? _profilePicker.selectedSegment : [sender tag];
@@ -702,6 +1144,7 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     [_window makeFirstResponder:_host.stringValue.length ? _start : _host];
 }
 - (void)loadProfile {
+    _languageUnknown=!_profiles.settings[@"TypingRussian"];
     _host.stringValue=[_profiles stringForKey:@"Host"] ?: @"";
     [self applyProfile];
 }
@@ -712,34 +1155,19 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     _sharpness=(unsigned)[_profiles integerForKey:@"Sharpness"];
     if (_sharpness>75 || _sharpness%25) _sharpness=0;
     _betterChroma.state=[_profiles boolForKey:@"BetterChroma"];
-    _rateMenu.state=[_profiles boolForKey:@"AdaptiveBitrate"];
     [self applyImage];
     _profilePicker.selectedSegment=_profiles.active;
     [self updateProfileLabels];
     for (NSMenuItem *item in _profileMenu.itemArray)
         if (item.action==@selector(changeProfile:)) item.state=item.tag==_profiles.active;
     [self refreshConnection];
-    _rgbApproved=NO;
-    _previousResolution=0;
-    NSInteger extra=(NSInteger)RNResolutions().count+2;
-    if (_resolution.numberOfItems>extra) [_resolution removeItemAtIndex:extra];
-    NSString *mode=[_profiles stringForKey:@"HDMIMode"];
-    NSString *saved=RNResolution(mode);
-    [_resolution selectItemAtIndex:[mode isEqual:@"display"] ? extra-1 :
-        [saved isEqual:@"auto"] ? 0 : (NSInteger)[RNResolutions() indexOfObject:saved]+1];
     [_fps selectItemWithTag:RNDisplayFPS([_profiles integerForKey:@"DisplayFPS"])];
-    [_bitrate selectItemWithTag:RNMbps([_profiles integerForKey:@"VideoMbps"])];
-    RNChroma preference=_profiles.settings[@"ChromaMode"] ?
-        RNChromaPref([_profiles integerForKey:@"ChromaMode"]) :
-        ([_profiles boolForKey:@"BaseOnly"] ? RNBase : RNChromaAuto);
-    [_detail selectItemWithTag:preference];
-    _preferredLayer=preference==RNBase ? RNChromaAuto : preference;
+    [self refreshRates];
     _fullscreen.state=[_profiles boolForKey:@"EnterFullscreen"];
     _input.state=![_profiles boolForKey:@"ViewOnly"];
     [self input:nil];
-    for (NSMenuItem *item in @[_recoveryMenu,_qualityMenu,_cursorMenu,_audioMenu,_macMenu])
+    for (NSMenuItem *item in @[_recoveryMenu,_qualityMenu,_cursorMenu,_macMenu])
         item.state=[_profiles boolForKey:item.representedObject];
-    _audio.state=_audioMenu.state;
     _screen.localCursor=_cursorMenu.state;
     [self applyInputPreferences];
     [self loadKeyboardCommands];
@@ -751,7 +1179,7 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     [self applyPacing:pacing ?: [_pacingMenu itemWithTag:RNImmediate]];
     [self displayLabel];
     [self updateOptions];
-    setAdaptive(_detail.selectedTag!=RNBase);
+    setAdaptive(false);
 }
 - (void)displayLabel {
     NSString *key=[_profiles stringForKey:@"SessionDisplay"];
@@ -830,7 +1258,7 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     [_screen releaseAll];
     [_window setFrame:RNFitWindow(_window.frame,display.visibleFrame) display:YES animate:NO];
     [self layout];
-    [_window makeFirstResponder:_screen];
+    if (!_management) [_window makeFirstResponder:_screen];
 }
 - (void)placeSession {
     if (!_transportReady || _movingDisplay || _transitioning) return;
@@ -856,7 +1284,7 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
 - (void)refreshScreen {
     if (!_window) return;
     [self refreshColor];
-    if (!_working && _resolution) [self updateMode];
+    if (!_working) [self updateMode];
     if (_inSession) {
         [_screen releaseAll];
         [_video refreshDisplay:_window.screen];
@@ -872,6 +1300,8 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
 - (void)windowWillExitFullScreen:(NSNotification *)n {
     _transitioning=YES;
     _fullReady=NO;
+    if (!_stripPinned) _stripVisible=NO;
+    _nearEdge=NO; _hoverDue=_hideDue=0;
     [self layout];
 }
 - (void)windowDidFailToEnterFullScreen:(NSWindow *)w {
@@ -900,164 +1330,77 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     });
 }
 - (void)windowDidBecomeKey:(NSNotification *)n {
-    if (n.object==_window && _screen) [_window invalidateCursorRectsForView:_screen];
+    if (n.object==_window && _screen) {
+        [_screen syncMouseCoalescing];
+        [_window invalidateCursorRectsForView:_screen];
+    }
 }
 - (void)windowDidResignKey:(NSNotification *)n {
+    _hoverDue=_hideDue=0;
+    _nearEdge=NO;
+    if (_lensOn) [_video setLoupePoint:CGPointZero displayedSize:CGSizeZero];
     [_screen releaseAll];
+    [NSEvent setMouseCoalescingEnabled:YES];
     if (_screen) [_window invalidateCursorRectsForView:_screen];
 }
-- (void)applicationDidResignActive:(NSNotification *)n { [_screen releaseAll]; }
-- (NSString *)resolution {
-    NSInteger selected=_resolution.indexOfSelectedItem;
-    if (selected==(NSInteger)RNResolutions().count+1) {
-        NSString *key=[_profiles stringForKey:@"SessionDisplay"];
-        NSScreen *screen=key.length ? RNFindDisplay(key) : (_window.screen ?: NSScreen.mainScreen);
-        return RNMatchDisplay(RNDisplayPixels(screen));
-    }
-    return selected>0 && selected<=(NSInteger)RNResolutions().count ? RNResolutions()[selected-1] : @"auto";
-}
-- (BOOL)canChoose:(RNChroma)mode size:(CGSize)size {
-    return mode==RNChromaAuto || mode==RNBase || (size.width!=3440 && RNChromaForSize(size,mode)==mode);
+- (void)applicationDidResignActive:(NSNotification *)n {
+    [_screen releaseAll];
+    [NSEvent setMouseCoalescingEnabled:YES];
 }
 - (void)updateMode {
-    RNChroma choice=RNChromaPref(_detail.selectedTag);
-    // Temporary RGB never writes a persistent 1080p EDID. Restore the
-    // saved display selection when leaving this mode on the home page.
-    BOOL temporary=RNRGB(choice);
-    NSInteger extra=(NSInteger)RNResolutions().count+2;
-    if (temporary && _resolution.numberOfItems==extra) {
-        _previousResolution=_resolution.indexOfSelectedItem;
-        [_resolution addItemWithTitle:@"1920 × 1080 · на сеанс"];
-        [_resolution selectItemAtIndex:extra];
-    } else if (!temporary && _resolution.numberOfItems==extra+1) {
-        [_resolution removeItemAtIndex:extra];
-        [_resolution selectItemAtIndex:_previousResolution];
-    }
-    if (temporary) [_resolution itemAtIndex:extra].title=choice==RNWide444 ?
-        @"2304 × 1440 · на сеанс" : @"1920 × 1080 · на сеанс";
-    _resolution.enabled=!_working && !temporary;
-    BOOL automatic=[self.resolution isEqual:@"auto"];
-    CGSize selected=RNSize(self.resolution);
-    if (!_inSession && selected.width==3440 && choice==RNAdaptive422) {
-        choice=RNChromaAuto;
-        [_detail selectItemWithTag:choice];
-    }
-    for (NSMenuItem *item in _detail.itemArray)
-        item.enabled=automatic || RNRGB(item.tag) || [self canChoose:item.tag size:selected];
-    for (NSMenuItem *item in _hudAdaptive.itemArray)
-        item.enabled=[self canChoose:item.tag size:_screen.videoSize] ||
-            (RNRGB(item.tag) && (RNCanColor(_screen.videoSize) || _rgbSession)) ||
-            (item.tag==RNAdaptive422 && _rgbSession);
-    [_hudAdaptive selectItemWithTag:[self canChoose:choice size:_screen.videoSize] ? choice : RNBase];
-    CGSize current=_inSession ? _screen.videoSize : selected;
-    RNChroma available=current.width==3440 ? RNBase : RNChromaForSize(current,RNChromaAuto);
-    BOOL supported=available!=RNBase || (!_inSession && automatic);
-    BOOL applying=choice!=RNBase && (choice==RNChromaAuto || (_inSession && [self canChoose:choice size:_screen.videoSize]) || choice==available || (!_inSession && automatic));
-    _adaptive.state=_menuMode.state=supported && applying;
-    _detail.enabled=!_working;
-    _adaptive.enabled=_hudAdaptive.enabled=supported;
-    _menuMode.enabled=supported;
-    if (!_inSession) {
-        if (choice==RNWide444)
-            _hint.stringValue=@"Экспериментальный RGB888 при 2304 × 1440. Нужна служба RGB Wide на RM10.";
-        else if (choice==RNAdaptive444)
-            _hint.stringValue=@"RGB888 на один сеанс. После отключения RM10 вернёт 2304 × 1440 и DVBM.";
-        else if (selected.width==3440)
-            _hint.stringValue=@"3440 × 1440 · 40 Гц. Полный кадр H.265 4:2:0 без DVBM.";
-        else if (_resolution.selectedTag==6 && automatic && [[_profiles stringForKey:@"SessionDisplay"] isEqual:RNAutoExternal])
-            _hint.stringValue=@"Выберите дисплей внизу окна или оставьте текущий сигнал HDMI.";
-        else if (_resolution.selectedTag==6)
-            _hint.stringValue=automatic ? @"Нет подходящего дисплея. Сохраним текущий сигнал HDMI." :
-                [NSString stringWithFormat:@"При подключении — %@ · 60 Гц. Перенос окна не меняет HDMI.", RNSizeTitle(selected)];
-        else if (choice==RNAdaptive422)
-            _hint.stringValue=@"Нужна поддержка DVBM 4:2:2 для этого разрешения на RM10.";
-        else if (automatic && _profiles.active==RNVPN)
-            _hint.stringValue=@"Профиль VPN сохраняет сигнал HDMI. Сетевое подключение управляется в macOS.";
-        else if (automatic)
-            _hint.stringValue=@"Авто оставляет текущий сигнал HDMI. Лимит FPS действует только на Mac.";
-        else if (available==RNAdaptive422 && choice!=RNBase)
-            _hint.stringValue=@"Смена HDMI через SSH. Наличие 4:2:2 зависит от прошивки RM10.";
+    if (!_inSession && _hint) {
+        if (RNDisplayFPS(_fps.selectedTag)==120)
+            _hint.stringValue=@"120 FPS запрашивает 1080p120 (профиль fhd120). Смена HDMI — в разделе «Устройство».";
+        else if (_profiles.active==RNVPN)
+            _hint.stringValue=@"Профиль VPN · используется текущий сигнал HDMI. Сетевое подключение управляется в macOS.";
         else
-            _hint.stringValue=@"Смена HDMI через SSH. Будет использован базовый цвет 4:2:0.";
+            _hint.stringValue=@"Используется текущий сигнал HDMI. Смена разрешения и режима — в разделе «Устройство».";
     }
 }
 - (void)updateOptions {
     unsigned fps=RNDisplayFPS(_fps.selectedTag), mbps=RNMbps(_bitrate.selectedTag);
-    NSInteger preset=fps==60 && mbps==60 ? 1 : fps==60 && mbps==30 ? 2 : fps==30 && mbps==10 ? 3 : 0;
+    NSInteger preset=fps==60 && mbps==[self presetRate:1] ? 1 :
+        fps==60 && mbps==[self presetRate:2] ? 2 : fps==30 && mbps==10 ? 3 :
+        fps==60 && mbps==25 ? 4 : fps==60 && mbps==100 ? 5 : 0;
     [_preset selectItemWithTag:preset];
+    [_strip.quality selectItemWithTag:preset];
+    for (NSMenuItem *item in _presetMenu.itemArray) item.state=item.tag==preset;
     [_liveFPS selectItemWithTag:fps];
     [_hudLimit selectItemWithTag:fps];
     for (NSMenuItem *item in _fpsMenu.itemArray) item.state=item.tag==fps ? NSControlStateValueOn : NSControlStateValueOff;
     [_hudRateLimit selectItemWithTag:mbps];
     [self updateMode];
 }
-- (BOOL)confirmSwitch:(RNChroma)target {
-    BOOL rgb=RNRGB(target);
-    NSAlert *a=[NSAlert new];
-    a.messageText=rgb ? @"Включить RGB888 и Adaptive 4:4:4?" : @"Вернуться к DVBM и Adaptive 4:2:2?";
-    a.informativeText=target==RNWide444 ?
-        @"Включится экспериментальный RGB888 при 2304 × 1440. Нужны служба RGB Wide, SSH и свободный выход HDMI. При смене режима экран погаснет, может потребоваться повторный вход в VDI. При отключении RM10 вернёт DVBM." : rgb ?
-        @"Для одного сеанса RM10 переключит HDMI на 1920 × 1080. Нужны RC2.5, SSH, профиль DVBM 2304 × 1440 с Adaptive 4:2:2 и свободный выход HDMI. При отключении исходный режим вернётся. Экран погаснет примерно на полминуты. Может потребоваться повторный вход в VDI." :
-        @"Приложение завершит RGB-сеанс, дождётся сигнала 2304 × 1440 и подключится заново. Экран ненадолго погаснет. Может потребоваться повторный вход в VDI.";
-    [a addButtonWithTitle:@"Отмена"];
-    [a addButtonWithTitle:@"Переключить"];
-    return [a runModal]==NSAlertSecondButtonReturn;
-}
 - (void)optionsChanged:(id)sender {
     if (sender==_preset) {
         NSInteger p=_preset.selectedTag;
         if (p>0) {
             [_fps selectItemWithTag:p==3?30:60];
-            [_bitrate selectItemWithTag:p==1?60:p==2?30:10];
+            [_bitrate selectItemWithTag:[self presetRate:p]];
+            _sharpness=(p==1 || p==5) ? 50 : (p==2 || p==4) ? 25 : 0;
+            _betterChroma.state=p!=3;
+            [_profiles update:@{@"Sharpness":@(_sharpness),@"BetterChroma":@(_betterChroma.state)}];
+            [self applyImage];
+            if (_transportReady) _network=(RNNetwork){0};
         }
     }
     if (sender==_liveFPS || sender==_hudLimit) [_fps selectItemWithTag:[sender selectedTag]];
     if ([sender isKindOfClass:NSMenuItem.class]) [_fps selectItemWithTag:[sender tag]];
     if (sender==_hudRateLimit) [_bitrate selectItemWithTag:_hudRateLimit.selectedTag];
-    if (sender==_hudAdaptive) {
-        RNChroma target=RNChromaPref(_hudAdaptive.selectedTag);
-        BOOL rgb=RNRGB(target);
-        if (!_transportReady || _reconnect) { [self updateMode]; return; }
-        if ((rgb && (!_rgbSession || (target==RNWide444)!=RNCanColor(_screen.videoSize))) || (target==RNAdaptive422 && _rgbSession)) {
-            // The modal loop can process a remote disconnect.
-            Video *current=_video;
-            if (![self confirmSwitch:target] || !_transportReady || _video!=current || _quitting) {
-                [self updateMode];
-                return;
-            }
-            _reconnect=YES;
-            _rgbApproved=rgb;
-            _previousResolution=0;
-            [_resolution selectItemAtIndex:0];
-            [_detail selectItemWithTag:target];
-            [self disconnect:nil];
-            return;
-        }
-        [_detail selectItemWithTag:target];
-    }
-    if (sender==_resolution && ![self.resolution isEqual:@"auto"] &&
-        ![self canChoose:_detail.selectedTag size:RNSize(self.resolution)])
-        [_detail selectItemWithTag:RNChromaAuto];
-    RNChroma choice=RNChromaPref(_detail.selectedTag);
-    if (choice!=RNBase) _preferredLayer=choice;
-    [_video setChroma:choice];
-    _quality=(RNQuality){0};
-    setAdaptive(choice!=RNBase);
+    [_video setChroma:RNBase];
+    setAdaptive(false);
     [_video setDisplayFPS:RNDisplayFPS(_fps.selectedTag)];
     [self updateMode];
-    NSMutableDictionary *changes=[@{@"ChromaMode":@(choice),@"BaseOnly":@(choice==RNBase),
-        @"DisplayFPS":@(RNDisplayFPS(_fps.selectedTag)),@"VideoMbps":@(RNMbps(_bitrate.selectedTag)),
-        @"EnterFullscreen":@(_fullscreen.state==NSControlStateValueOn)} mutableCopy];
-    if (!RNRGB(choice)) changes[@"HDMIMode"]=_resolution.selectedTag==6 ? @"display" : self.resolution;
-    [_profiles update:changes];
+    [_profiles update:@{@"DisplayFPS":@(RNDisplayFPS(_fps.selectedTag)),@"VideoMbps":@(RNMbps(_bitrate.selectedTag)),
+        @"EnterFullscreen":@(_fullscreen.state==NSControlStateValueOn)}];
     if (!_inSession) _status.stringValue=RNSessionTip;
     [self updateOptions];
-    if (_inSession) [_window makeFirstResponder:_screen];
+    if (_inSession && !_management && !_capture) [_window makeFirstResponder:_screen];
 }
 - (void)editingEnabled:(BOOL)enabled {
     _sidebar.enabled=enabled;
     [self refreshConnection];
-    for (NSControl *control in @[_automatic,_profilePicker,_host,_verify,_start,_preset,_resolution,_bitrate,_fps,_detail,_viewOnly,_fullscreen,_audio])
+    for (NSControl *control in @[_automatic,_profilePicker,_host,_verify,_start,_preset,_bitrate,_fps,_viewOnly,_fullscreen])
         control.enabled=enabled;
     [self observeProfileChanges];
     [self updateStatusIcon];
@@ -1074,13 +1417,27 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
         choice.state=choice==item ? NSControlStateValueOn : NSControlStateValueOff;
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (_capture) return item.action==@selector(disconnect:) || item.action==@selector(stopFromMenu:);
+    if (item.action==@selector(device:)) return !NSApp.modalWindow && !_transitioning && !_quitting &&
+        (_management || [Control valid:[self deviceHost]]);
+    if (_management) return item.action==@selector(showPrizma:) ||
+        ((item.action==@selector(disconnect:) || item.action==@selector(stopFromMenu:)) &&
+         (_inSession || _recovering) && !_window.attachedSheet);
+    if (item==_stripMenu || item==_lensMenu)
+        return _transportReady && !_transitioning && !NSApp.modalWindow && (item!=_lensMenu || _video.hasLoupe);
+    if (item.action==@selector(menuQuality:)) return _transportReady || [self canChangeProfile];
+    if (item.action==@selector(favoriteKey:)) return !_screen.typing &&
+        (!item.tag || item.state || self.favoriteKeys.count<3);
     if (item.action==@selector(addConnection:) || item.action==@selector(findConnection:))
         return [self canChangeProfile] && !_sleeping;
     if (item.action==@selector(commands:)) return _window.visible && !NSApp.modalWindow && !_transitioning;
     if (item.action==@selector(changeProfile:) || item.action==@selector(toggleAutomatic:)) return [self canChangeProfile];
     if (item.action==@selector(startFromMenu:)) return [self canChangeProfile] && _start.enabled && !_sleeping;
     if (item.action==@selector(stopFromMenu:)) return (_inSession || _recovering) && !NSApp.modalWindow;
-    if (item==_pasteMenu || item.action==@selector(runBinding:))
+    if (item.action==@selector(copyVideoText:)) return _inSession && _transportReady && !_screen.typing && !_transitioning;
+    if (item==_quickPaste || item==_followMac || item.action==@selector(setLayoutMethod:) || item.action==@selector(markLayout:))
+        return !_screen.typing && (!_working || _transportReady);
+    if (item==_pasteMenu || item.action==@selector(changeLanguage:) || item.action==@selector(runBinding:))
         return _transportReady && !_screen.typing && [_screen active];
     if (item.action==@selector(stopTyping:)) return _screen.typing;
     if (item.action==@selector(selectKeySet:) || item.action==@selector(editKeys:))
@@ -1091,20 +1448,10 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     if (item.action==@selector(nextDisplay:))
         return _transportReady && NSScreen.screens.count>1 && !_movingDisplay && !_transitioning;
     if (item.action==@selector(chooseDisplay:)) return !_movingDisplay && !_transitioning;
-    if (item==_audioMenu) return !_working;
     if (item==_menuHUD || item==_menuInput) return _transportReady;
-    if (item==_menuMode) return _adaptive.enabled && (!_working || _transportReady);
     if (item.menu==_fpsMenu) return !_working || _inSession;
     if (item.action==@selector(disconnect:)) return _inSession || _recovering;
     return item.menu!=_pacingMenu || !_working;
-}
-- (void)toggle:(id)sender {
-    RNChroma layer=_preferredLayer;
-    if ((_inSession && ![self canChoose:layer size:_screen.videoSize]) ||
-        (!_inSession && ![self.resolution isEqual:@"auto"] && ![self canChoose:layer size:RNSize(self.resolution)]))
-        layer=RNChromaAuto;
-    [_detail selectItemWithTag:_menuMode.state ? RNBase : layer];
-    [self optionsChanged:_detail];
 }
 - (void)input:(id)sender {
     if (sender==_menuInput) _input.state=!_input.state;
@@ -1112,40 +1459,37 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     if (sender==_viewOnly) _input.state=_viewOnly.state==NSControlStateValueOn ? NSControlStateValueOff : NSControlStateValueOn;
     _viewOnly.state=_input.state==NSControlStateValueOn ? NSControlStateValueOff : NSControlStateValueOn;
     if (sender) [_profiles update:@{@"ViewOnly":@(_viewOnly.state==NSControlStateValueOn)}];
+    if (sender && _transportReady && _input.state)
+        _window.title=@"Prizma   ·   Быстрая панель ⌘J   ·   Лупа ⌘G   ·   Статистика ⌘I";
     _menuInput.state=_hudInput.state=_input.state;
-    _screen.forwarding=_transportReady && _input.state==NSControlStateValueOn;
-    if (_inSession) [_window makeFirstResponder:_screen];
+    _screen.forwarding=!_capture && !_management && _transportReady && _input.state==NSControlStateValueOn;
+    [self refreshLanguage];
+    if (_inSession && !_management && !_capture) [_window makeFirstResponder:_screen];
 }
 static NSString *distribution(RNMetric *m) {
     if (!m->count) return @"—";
     return [NSString stringWithFormat:@"%.1f/%.1f",RNPercentile(m,50),RNPercentile(m,95)];
 }
-- (void)audioChanged:(NSButton *)sender {
-    if (!_working && sender.state!=_audioMenu.state) [self sessionPreference:_audioMenu];
-    sender.state=_audioMenu.state;
-}
 - (void)sessionPreference:(NSMenuItem *)sender {
     sender.state=!sender.state;
-    if (sender==_audioMenu) _audio.state=sender.state;
     [_profiles update:@{sender.representedObject:@(sender.state==NSControlStateValueOn)}];
     if (sender==_betterChroma) [self applyImage];
-    if (sender==_rateMenu && !sender.state) {
-        _rateMenu.title=@"Адаптивный битрейт DVBM";
-        [_rate sample:NO rtt:-1 variation:0 gaps:0 frames:0 traffic:(RNTraffic){0}];
-    }
     if (sender==_cursorMenu) _screen.localCursor=sender.state;
-    if (sender==_macMenu || sender.menu==_scrollMenu) [self applyInputPreferences];
-    if (sender==_qualityMenu && !sender.state) {
-        _network=(RNNetwork){0};
-        if (_quality.base && _transportReady) setAdaptive(_detail.selectedTag!=RNBase);
-        _quality=(RNQuality){0};
-    }
+    if (sender==_followMac) { _macLanguage=nil; [self macLanguageChanged:nil]; }
+    if (sender==_macMenu || sender==_quickPaste || sender==_followMac || sender.menu==_scrollMenu) [self applyInputPreferences];
+    if (sender==_qualityMenu && !sender.state) _network=(RNNetwork){0};
     if (sender==_recoveryMenu && !sender.state && _recovering) [self disconnect:nil];
 }
 - (void)powerChange:(NSNotification *)note {
     _sleeping=[note.name isEqual:NSWorkspaceWillSleepNotification];
     [self observeProfileChanges];
+    if (_sleeping && (_transportReady || _recovering) && _recoveryMenu.state && !_cancelled)
+        _wakePending=YES;
+    if (!_sleeping && _wakePending && _recovering && _retryDue && !_cancelled) _retryDue=nowUS();
+    if (_recovering) [self recoveryStatus];
     if (_sleeping && _transportReady) {
+        [self resetTools];
+        [self endCapture:NO];
         _wakeDisconnect=YES;
         _transportReady=NO;
         _screen.forwarding=NO;
@@ -1153,21 +1497,21 @@ static NSString *distribution(RNMetric *m) {
     }
 }
 - (BOOL)queueRecovery {
-    if (_cancelled || _quitting || _reconnect || !_recoveryMenu.state || !_didConnect) return NO;
+    if (_cancelled || _quitting || !_recoveryMenu.state || !_didConnect) return NO;
     unsigned delay=RNNextDelay(&_retry);
     if (!delay) return NO;
     _recovering=YES;
     [self updateStatusIcon];
     _retryDue=nowUS()+delay*1000000ull;
+    _resumeInput=NO;
     _screen.forwarding=NO;
-    _inSession=_transportReady=_showHUD=_rgbSession=NO;
+    _inSession=_transportReady=_showHUD=NO;
+    [self resetTools];
+    [self endCapture:NO];
     _menuHUD.state=NSControlStateValueOff;
     _movingDisplay=NO;
     [_palette.panel close];
-    _rate=nil;
     _control=nil;
-    _rateMenu.title=@"Адаптивный битрейт DVBM";
-    _rateMenu.toolTip=@"При перегрузке снижает битрейт. С обновлённым DVBM временно отключает дополнительный цвет и уменьшает ключевые кадры. Требуется SSH.";
     _history.status=@"Соединение прервано · ожидание восстановления";
     _imageStatus.title=@"Настройки сохраняются в профиле";
     _video=nil;
@@ -1175,7 +1519,7 @@ static NSString *distribution(RNMetric *m) {
     [self input:nil];
     _start.enabled=YES;
     _start.title=@"Отменить";
-    _status.stringValue=[NSString stringWithFormat:@"Связь прервалась. Повтор %u из %u через %u с · ⌘D для отмены",_retry.tries,RNMaxRetries,delay];
+    [self recoveryStatus];
     [self layout];
     return YES;
 }
@@ -1184,6 +1528,7 @@ static NSString *distribution(RNMetric *m) {
         if (_autoPending || !_routeWatch) [self resolveProfile];
         if (!_routeWatch) _autoDue=nowUS()+10000000; // route events unavailable
     }
+    if (_recovering && _retryDue) [self recoveryStatus];
     if (_retryDue && !_sleeping && nowUS()>=_retryDue) {
         _retryDue=0;
         _working=NO;
@@ -1200,23 +1545,24 @@ static NSString *distribution(RNMetric *m) {
         atomic_store(&stopping,true);
         return;
     }
-    unsigned frames=atomic_exchange(&presented,0),enh=atomic_exchange(&applied,0);
-    unsigned gpu=atomic_exchange(&completed,0),color=atomic_exchange(&colored,0);
+    unsigned frames=atomic_exchange(&presented,0);
+    unsigned gpu=atomic_exchange(&completed,0);
     BOOL shown=frames!=0;
-    if (!shown) { frames=gpu; enh=color; }
+    if (!shown) frames=gpu;
     double t=nowUS()/1e6,dt=MAX(.001,t-_last);
     double rate=[_video takeBytes]*8.0/1e6/dt;
     NSString *format=RNSizeTitle(_screen.videoSize);
-    RNChroma layer=RNChromaForSize(_screen.videoSize,RNChromaPref(_detail.selectedTag));
-    NSString *chroma=layer!=RNBase && frames && enh ?
-        [NSString stringWithFormat:@"%@ · %.0f%%",(RNRGB(layer) || _rgbSession) ? @"4:4:4" : @"4:2:2",100.*MIN(enh,frames)/frames] :
-        (frames ? @"4:2:0" : @"—");
-    _stats.stringValue=frames ? [NSString stringWithFormat:@"%@   %.1f %@   %.1f Мбит/с",
-        format,frames/dt,shown?@"FPS":@"GPU/с",rate] : @"HEVC   Ожидание кадра…";
-    _stats.toolTip=[NSString stringWithFormat:@"H.265 · %@ · %@ · Запрошено %ld Мбит/с",format,chroma,(long)_requestMbps];
-    _adaptive.title=_adaptive.enabled && !_adaptive.state ? @"Адаптивный" : chroma;
+    _stats.stringValue=frames ? [NSString stringWithFormat:@"%.1f %@   ·   %.1f Мбит/с",
+        frames/dt,shown?@"FPS":@"GPU/с",rate] : @"Ожидание кадра…";
+    if (frames && NSWidth(_stats.frame)<170)
+        _stats.stringValue=[NSString stringWithFormat:@"%.1f %@",frames/dt,shown?@"FPS":@"GPU/с"];
+    else if (frames && NSWidth(_stats.frame)>=265)
+        _stats.stringValue=[NSString stringWithFormat:@"%@   %@",format,_stats.stringValue];
+    _languageButton.enabled=_pasteButton.enabled=_screen.forwarding && !_screen.typing;
+    _copyButton.enabled=!_screen.typing;
+    _stats.toolTip=[NSString stringWithFormat:@"H.265 · %@ · %.1f Мбит/с · Запрошено %u Мбит/с",format,rate,_requestMbps];
     _hudSource.stringValue=[NSString stringWithFormat:@"RM10 HDMI   ·   %@",format];
-    _hudColor.stringValue=[NSString stringWithFormat:@"%u Мбит/с  ·  %@",_requestMbps,chroma];
+    _hudColor.stringValue=[NSString stringWithFormat:@"H.265 · до %u Мбит/с",_requestMbps ?: RNMbps(_bitrate.selectedTag)];
     _hudFPS.stringValue=frames ? [NSString stringWithFormat:@"%.1f %@",frames/dt,shown?@"FPS":@"GPU/с"] : @"—";
     _hudRate.stringValue=[NSString stringWithFormat:@"%.1f Мбит/с",rate];
     double delay=[_video takePresentationMS];
@@ -1227,18 +1573,8 @@ static NSString *distribution(RNMetric *m) {
     _hudRTT.stringValue=LiGetEstimatedRttInfo(&rtt,&variance) ? [NSString stringWithFormat:@"%u мс",rtt] : @"—";
     BOOL rttOK=![_hudRTT.stringValue isEqual:@"—"];
     double client=RNPercentile(&b.stages[RNClient],95);
-    BOOL supported=!_rgbSession && _screen.videoSize.width!=3440;
-    RNTraffic traffic=RNTakeTraffic();
-    if (supported)
-        [_rate sample:_rateMenu.state rtt:rttOK?(int)rtt:-1 variation:variance gaps:b.gaps
-                frames:b.arrived traffic:traffic];
-    NSString *rateStatus=_rateMenu.state && !supported ? @"Автобитрейт доступен в DVBM" : _rate.status;
-    _history.status=_rateMenu.state && supported ?
-        [NSString stringWithFormat:@"%@ · RTP %u пакетов, %.1f Мбит/с",rateStatus ?: @"",traffic.packets,traffic.bytes*8.0/1e6/dt] : (rateStatus ?: @"");
-    _rateMenu.toolTip=_rateMenu.state ? _history.status : @"При перегрузке снижает битрейт. С обновлённым DVBM временно отключает дополнительный цвет и уменьшает ключевые кадры. Требуется SSH.";
-    _rateMenu.title=_rateMenu.state && (!supported || _rate.unavailable) ?
-        @"Адаптивный битрейт DVBM · недоступен" : @"Адаптивный битрейт DVBM";
-    if (_rate.target) _hudColor.stringValue=[NSString stringWithFormat:@"%.1f Мбит/с · %@",_rate.target/1000.,chroma];
+    NSString *rateStatus=[NSString stringWithFormat:@"Prizma OS · запрос до %u Мбит/с",_requestMbps];
+    _history.status=rateStatus;
     CGSize output=((CAMetalLayer *)_screen.layer).drawableSize;
     NSString *detail=[NSString stringWithFormat:@"%@ · %.0f × %.0f",
         _video.spatialActive?@"MetalFX":@"Обычное увеличение",output.width,output.height];
@@ -1246,6 +1582,7 @@ static NSString *distribution(RNMetric *m) {
         RNWantsSpatial(_scaleMode) ? (_retina ? detail :
                         @"Вписано · увеличение не требуется") : @"По размеру окна";
     _stats.toolTip=[NSString stringWithFormat:@"%@\n%@\n%@",_stats.toolTip,_history.status,_imageStatus.title];
+    if (_stripVisible) [self syncStrip];
     [_history append:(RNSample){t,{rttOK?(double)rtt:-1,rttOK?(double)variance:-1,b.gaps,
         RNPercentile(&b.stages[RNDecode],95),RNPercentile(&b.stages[RNGPU],95),RNPercentile(&b.stages[RNShown],95),
         b.arrived/dt,shown?frames/dt:-1,rate}}];
@@ -1254,24 +1591,20 @@ static NSString *distribution(RNMetric *m) {
         if (!_rttFloor || rtt<_rttFloor) _rttFloor=rtt;
         rttExtra=rtt>_rttFloor ? rtt-_rttFloor : 0;
     }
-    BOOL rateManaged=_rateMenu.state && supported && !_rate.unavailable;
-    BOOL networkPressure=!rateManaged && (b.gaps>=2 || (rttOK && (rttExtra>=25 || variance>15)));
-    BOOL pressure=networkPressure || b.stalls>=8 || client>11;
+    BOOL networkPressure=b.gaps>=2 || (rttOK && (rttExtra>=25 || variance>15));
     BOOL healthy=b.arrived>0 && client>=0 && client<8 && !b.gaps && b.stalls<4 && (!rttOK || (rttExtra<10 && variance<10));
-    RNNetworkStep(&_network,_qualityMenu.state && !rateManaged,networkPressure,healthy,_requestMbps);
-    BOOL wasBase=_quality.base;
-    BOOL base=RNQualityStep(&_quality,_qualityMenu.state && !rateManaged && layer!=RNBase,pressure,healthy);
-    if (base!=wasBase) setAdaptive(!base && layer!=RNBase);
+    RNNetworkStep(&_network,_qualityMenu.state,networkPressure,healthy,_requestMbps);
     _pipeline[0].stringValue=[NSString stringWithFormat:@"мс · p50/p95     RM10 %@     Сборка пакетов %@",distribution(&b.stages[RNHost]),distribution(&b.stages[RNAssembly])];
     _pipeline[0].toolTip=@"RM10 от метки источника до пакетизации. Сборка от первого пакета кадра до готовности декодера. RTT измеряется отдельно.";
     _pipeline[1].stringValue=[NSString stringWithFormat:@"Декодер %@     Очередь Metal %@     GPU %@",distribution(&b.stages[RNDecode]),distribution(&b.stages[RNQueue]),distribution(&b.stages[RNGPU])];
     NSString *spread=rttOK ? [NSString stringWithFormat:@"%u мс",variance] : @"—";
     _pipeline[2].stringValue=[NSString stringWithFormat:@"Приём → GPU %@    Приём → показ %@    Разброс RTT %@",distribution(&b.stages[RNClient]),distribution(&b.stages[RNShown]),spread];
     _pipeline[3].stringValue=[NSString stringWithFormat:@"Вход %.1f FPS    Пропуски %u    Паузы >25 мс %u    %@",b.arrived/dt,b.gaps,b.stalls,
-        base?@"Авто · 4:2:0":_fallback?@"После обрыва · DVBM":_qualityMenu.state?@"Автокачество":@"Вручную"];
+        _qualityMenu.state?@"Автокачество":@"Вручную"];
     _last=t;
 }
 - (void)disconnect:(id)sender {
+    _rejoinRequested=NO;
     _cancelled=YES;
     if (_retryDue) {
         _retryDue=0;
@@ -1279,46 +1612,82 @@ static NSString *distribution(RNMetric *m) {
         return;
     }
     _transportReady=NO;
+    [self endCapture:NO];
     _screen.forwarding=NO;
     atomic_store(&stopping,true);
 }
 - (void)finish:(NSString *)text {
     _inSession=_working=_transportReady=_showHUD=NO;
-    _recovering=_didConnect=_fallback=_wakeDisconnect=_awaitDVBM=NO;
+    [self endCapture:NO];
+    _wakePending=_recovering=_didConnect=_wakeDisconnect=NO;
     _input.state=![_profiles boolForKey:@"ViewOnly"];
     [self input:nil];
     _retryDue=0;
     _menuHUD.state=NSControlStateValueOff;
     _window.title=@"Prizma";
+    [self resetTools];
     _screen.forwarding=NO;
     _movingDisplay=NO;
     [_palette.panel close];
-    _rate=nil;
     _control=nil;
-    _rateMenu.title=@"Адаптивный битрейт DVBM";
-    _rateMenu.toolTip=@"При перегрузке снижает битрейт. С обновлённым DVBM временно отключает дополнительный цвет и уменьшает ключевые кадры. Требуется SSH.";
     _history.status=@"Сеанс завершён · последние измерения";
     _imageStatus.title=@"Настройки сохраняются в профиле";
     _video=nil;
     [self editingEnabled:YES];
-    BOOL again=_reconnect && !_quitting;
-    _reconnect=_rgbSession=NO;
-    if (again) {
-        [self optionsChanged:_detail];
+    BOOL rejoin=_rejoinRequested && !_quitting && !_sleeping;
+    _rejoinRequested=NO;
+    if (rejoin) {
+        _network=(RNNetwork){0};
+        _retry=(RNReconnectState){0};
+        _recovering=_didConnect=YES;
+        _input.state=NSControlStateValueOff;
+        [self input:nil];
         [self connect:nil];
         return;
     }
-    _rgbApproved=NO;
     if (!_transitioning && _enteredForSession && (_window.styleMask & NSWindowStyleMaskFullScreen)) [_window toggleFullScreen:nil];
     _enteredForSession=NO;
     _start.title=@"Подключиться";
     _status.stringValue=text;
     [self layout];
-    [_window makeFirstResponder:_start];
+    if (!_management) [_window makeFirstResponder:_start];
     if (_quitting) [NSApp replyToApplicationShouldTerminate:YES];
+}
+- (NSString *)deviceHost {
+    return [_host.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+}
+- (void)device:(id)sender {
+    if (_capture || _quitting || NSApp.modalWindow || _window.attachedSheet) return;
+    if (!_window.visible || _window.miniaturized || NSApp.hidden || sender==_quickDevice) [self showPrizma:nil];
+    if (_management) {
+        [_management stop];
+        [_management removeFromSuperview];
+        _management=nil;
+        _deviceMenu.title=_quickDevice.title=@"Управление устройством";
+        [self layout];
+        if (_resumeInput && _transportReady && !_sleeping) [self input:nil];
+        _resumeInput=NO;
+        if (_inSession) [_window makeFirstResponder:_screen];
+        else if (_start.enabled) [_window makeFirstResponder:_start];
+        [self profileEnvironmentChanged];
+        return;
+    }
+    NSString *host=[self deviceHost];
+    if (![Control valid:host]) { [_window makeFirstResponder:_host]; return; }
+    if (_stripVisible) [self showStrip:NO pinned:NO];
+    _resumeInput=_transportReady && _screen.forwarding;
+    _screen.forwarding=NO;
+    [_window makeFirstResponder:nil];
+    __weak App *owner=self;
+    _management=[[PZDevicePane alloc] initWithFrame:_container.bounds host:host back:^{ [owner device:nil]; }];
+    _deviceMenu.title=_quickDevice.title=@"Вернуться из управления";
+    [self layout];
+    [_container addSubview:_management positioned:NSWindowAbove relativeTo:nil];
+    [_management start];
 }
 - (void)refreshConnection {
     NSString *host=[_profiles stringForKey:@"Host"];
+    _manage.enabled=[Control valid:host];
     PRConnection *item=[_profiles connectionForHost:host];
     [_sidebar highlight:host];
     _heading.stringValue=item.name.length ? item.name : @"Prizma";
@@ -1420,9 +1789,9 @@ static NSString *distribution(RNMetric *m) {
     [self profileEnvironmentChanged];
 }
 - (void)verify:(id)sender {
-    if (_working) return;
+    if (_working || _management) return;
     NSString *ip=[_host.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    Control *control=[[Control alloc] initWithHost:ip];
+    Control *control=PZControl(ip,NSUserDefaults.standardUserDefaults);
     if (!control) { _status.stringValue=@"Укажите локальный IPv4-адрес RM10"; return; }
     if (!control.paired) { _status.stringValue=@"Для этого адреса ещё нет сопряжения. Нажмите «Подключиться»."; return; }
     _working=YES;
@@ -1440,26 +1809,24 @@ static NSString *distribution(RNMetric *m) {
     });
 }
 - (void)quickConnect:(id)sender {
-    if (!_working && _start.enabled) [self connect:sender];
+    if (!_management && !_working && _start.enabled) [self connect:sender];
 }
 - (void)connect:(id)sender {
+    if (_management && !_recovering && sender) return;
     if (_working) { if (_recovering) [self disconnect:nil]; return; }
     BOOL resume=_recovering;
     if (!resume) {
         _retry=(RNReconnectState){0};
         _network=(RNNetwork){0};
-        _didConnect=_fallback=_awaitDVBM=NO;
+        _didConnect=NO;
     }
-    BOOL requireDVBM=resume && _awaitDVBM;
     _cancelled=_wakeDisconnect=NO;
-    _quality=(RNQuality){0};
-    BOOL approved=_rgbApproved;
-    _rgbApproved=NO;
     NSString *ip=[_host.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    Control *c=[[Control alloc] initWithHost:ip];
+    Control *c=PZControl(ip,NSUserDefaults.standardUserDefaults);
     if (!c) { _status.stringValue=@"Укажите локальный IPv4-адрес RM10"; return; }
     NSString *pin=nil;
-    c.wantsAudio=_audioMenu.state==NSControlStateValueOn;
+    BOOL openAccess=NO;
+    c.wantsAudio=NO;
     if (resume && !c.paired) { [self finish:@"Для восстановления требуется прежнее сопряжение"]; return; }
     if (!c.paired) {
         char *digits=LiGeneratePairingPin();
@@ -1468,29 +1835,24 @@ static NSString *distribution(RNMetric *m) {
         LiFreePairingPin(digits);
         NSAlert *a=[NSAlert new];
         a.messageText=[NSString stringWithFormat:@"Сопряжение с %@  ·  %@",ip,pin];
-        a.informativeText=@"Нажмите «Продолжить», затем введите PIN на экране RM10 и нажмите OK. На ввод есть 45 секунд.";
-        [a addButtonWithTitle:@"Продолжить"];
+        a.informativeText=@"Введите PIN на экране RM10 или в разделе «Доступ» панели устройства. На ввод есть 45 секунд.";
+        [a addButtonWithTitle:@"На экране RM10"];
         [a addButtonWithTitle:@"Отмена"];
-        if ([a runModal]!=NSAlertFirstButtonReturn) return;
+        [a addButtonWithTitle:@"В панели"];
+        NSModalResponse response=[a runModal];
+        if (response!=NSAlertFirstButtonReturn && response!=NSAlertThirdButtonReturn) return;
+        openAccess=response==NSAlertThirdButtonReturn;
     }
     [_profiles update:@{@"Host":ip}];
-    // A reconnect never requests an EDID change, new RGB lease or pairing.
-    NSString *mode=resume ? @"auto" : self.resolution;
+    // Always use the active HDMI signal reported by Prizma OS.
+    NSString *mode=@"auto";
     unsigned mbps=RNRecoveryRate(&_network,RNMbps(_bitrate.selectedTag),resume && _qualityMenu.state);
-    _requestMbps=mbps;
-    RNChroma choice=RNChromaPref(_detail.selectedTag);
-    if (resume && RNRGB(choice)) {
-        choice=RNChromaAuto;
-        [_detail selectItemWithTag:choice];
-        _fallback=YES;
-        [self updateMode];
+    for (NSNumber *value in @[@150,@120,@100,@80,@60,@50,@40,@30,@25,@20,@10]) {
+        if (value.unsignedIntValue<=mbps) { mbps=value.unsignedIntValue; break; }
     }
-    BOOL rgb=RNRGB(choice);
-    if (rgb && !approved && ![self confirmSwitch:choice]) return;
-    if (rgb) mode=choice==RNWide444 ? @"2304x1440" : @"1920x1080";
-    BOOL color=![mode isEqual:@"3440x1440"] && RNChromaForSize(RNSize(mode),choice)==RNAdaptive422;
-    _screen.videoSize=RNSize(mode);
-    _adaptive.title=@"Адаптивный";
+    _requestMbps=mbps;
+    unsigned reqFPS=RNDisplayFPS(_fps.selectedTag);
+    _screen.videoSize=reqFPS==120 ? CGSizeMake(1920,1080) : RNSize(mode);
     _screen.wantsLayer=NO;
     _screen.layer=[CAMetalLayer layer];
     _screen.wantsLayer=YES;
@@ -1501,8 +1863,8 @@ static NSString *distribution(RNMetric *m) {
     _video=v;
     [self applyImage];
     v.pointerScreen=_screen;
-    [v setChroma:choice];
-    [v setDisplayFPS:RNDisplayFPS(_fps.selectedTag)];
+    [v setChroma:RNBase];
+    [v setDisplayFPS:reqFPS];
     __weak Video *active=v;
     v.sizeChanged=^(CGSize size){
         if (!active || self->_video!=active) return;
@@ -1514,57 +1876,22 @@ static NSString *distribution(RNMetric *m) {
     [self editingEnabled:NO];
     _start.title=resume ? @"Отменить" : @"Подключение…";
     if (resume) _start.enabled=YES;
-    setAdaptive(choice!=RNBase);
-    _status.stringValue=rgb ? @"Переключаю HDMI на RGB888 · до 90 секунд…" : @"Проверяю RM10 HDMI";
-    if (pin) _status.stringValue=[NSString stringWithFormat:@"Введите PIN %@ на экране RM10 и нажмите OK.",pin];
+    setAdaptive(false);
+    _status.stringValue=@"Проверяю RM10 HDMI";
+    _pendingPIN=pin;
+    if (resume) [self recoveryStatus];
+    if (pin) _status.stringValue=[NSString stringWithFormat:@"Введите PIN %@ на экране RM10 или в разделе «Доступ».",pin];
+    if (openAccess) [self device:nil];
     atomic_store(&stopping,false);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
         @autoreleasepool {
             BOOL ready=c.paired || [c pair:pin];
             if (pin) dispatch_async(dispatch_get_main_queue(),^{
+                self->_pendingPIN=nil;
+                [self->_management updateSession:self->_inSession pin:nil];
                 self->_status.stringValue=ready ? @"Сопряжение сохранено" : @"Сопряжение не удалось";
             });
-            RNBoard *board=nil;
-            BOOL startedRGB=NO,waitingForBoard=NO;
-            // The original session may have disappeared while HDMI was
-            // switching back. Poll only, never acquire a new RGB lease.
-            if (ready && requireDVBM && !atomic_load(&stopping)) {
-                ready=[c check] && !c.occupied;
-                if (ready) {
-                    board=[[RNBoard alloc] initWithHost:ip control:c];
-                    ready=[board dvbmReady];
-                    waitingForBoard=!ready;
-                }
-            }
-            if (ready && rgb && !atomic_load(&stopping)) {
-                board=[[RNBoard alloc] initWithHost:ip control:c];
-                ready=[c check] && !c.occupied && [board beginRGBWide:choice==RNWide444];
-                startedRGB=ready;
-            } else if (ready && ![mode isEqual:@"auto"] && !atomic_load(&stopping)) {
-                board=[[RNBoard alloc] initWithHost:ip control:c];
-                ready=[c check] && [board prepare:mode color:color confirm:^BOOL(NSString *from,NSString *to,BOOL useColor) {
-                    __block BOOL ok=NO;
-                    dispatch_sync(dispatch_get_main_queue(),^{
-                        if (atomic_load(&stopping)) return;
-                        NSAlert *alert=[NSAlert new];
-                        if ([from isEqual:to]) {
-                            alert.messageText=@"Включить Adaptive 4:2:2 на RM10?";
-                            alert.informativeText=@"RM10 сохранит настройку цвета для всех клиентов. Разрешение HDMI останется прежним.";
-                        } else {
-                            alert.messageText=[NSString stringWithFormat:@"Сменить HDMI с %@ на %@?",RNSizeTitle(RNSize(from)),RNSizeTitle(RNSize(to))];
-                            alert.informativeText=[NSString stringWithFormat:
-                                @"RM10 (%@) сохранит новый режим для всех клиентов. Экран ненадолго погаснет. Возможно, понадобится переподключить VDI. %@",ip,
-                                useColor ? @"Будет запрошен Adaptive 4:2:2." : @"Дополнительный слой 4:2:2 будет выключен на RM10."];
-                        }
-                        [alert addButtonWithTitle:@"Отмена"];
-                        [alert addButtonWithTitle:@"Сменить и подключиться"];
-                        ok=[alert runModal]==NSAlertSecondButtonReturn;
-                        if (ok) self->_status.stringValue=@"Переключаю HDMI и проверяю сигнал…";
-                    });
-                    return ok;
-                }];
-            }
-            NSDictionary *cfg=ready && !atomic_load(&stopping) ? [c launchMode:mode mbps:mbps] : nil;
+            NSDictionary *cfg=ready && !atomic_load(&stopping) ? [c launchMode:mode mbps:mbps fps:reqFPS] : nil;
             if (cfg) {
                 NSMutableDictionary *m=[cfg mutableCopy];
                 m[@"vpn"]=@(_profiles.active==RNVPN);
@@ -1581,23 +1908,12 @@ static NSString *distribution(RNMetric *m) {
                 }
                 self->_recovering=NO;
                 self->_didConnect=YES;
-                self->_awaitDVBM=NO;
-                self->_rgbSession=startedRGB;
                 for (int i=0;i<4;i++) self->_pipeline[i].stringValue=@"—";
                 if (!resume) [self->_history reset];
                 self->_control=c;
-                __weak Control *ctl=c;
-                self->_rate=[[RNRate alloc] initWithIP:ip transport:^RNRateReply(uint64_t nonce,unsigned target,unsigned version,unsigned level,int rtt,unsigned jitter,unsigned gaps,unsigned frames,BOOL *fallbackSSH){
-                    Control *strong=ctl;
-                    if (!strong.paired) { if (fallbackSSH) *fallbackSSH=YES; return (RNRateReply){0}; }
-                    NSInteger code=0;
-                    NSDictionary *reply=[strong rateWithNonce:nonce kbps:target level:level rtt:rtt jitter:jitter gaps:gaps frames:frames httpStatus:&code];
-                    if (code==404) { if (fallbackSSH) *fallbackSSH=YES; return (RNRateReply){0}; }
-                    return RNRateReplyFromJSON(reply,nonce,target,level);
-                }];
                 self->_inSession=self->_transportReady=YES;
                 [self updateStatusIcon];
-                self->_window.title=@"Prizma   ·   RM10 HDMI   ·   Панель сеанса ⌘I";
+                self->_window.title=@"Prizma   ·   Быстрая панель ⌘J   ·   Лупа ⌘G   ·   Статистика ⌘I";
                 self->_hudSource.stringValue=@"RM10 HDMI";
                 self->_hudColor.stringValue=@"H.265";
                 self->_hudFPS.stringValue=self->_hudRate.stringValue=self->_hudRTT.stringValue=self->_hudTime.stringValue=@"—";
@@ -1610,9 +1926,14 @@ static NSString *distribution(RNMetric *m) {
                 self->_stats.stringValue=@"H.265    Ожидание кадра…";
                 [self updateMode];
                 [self layout];
+                if (self->_management) self->_resumeInput=!resume && self->_input.state==NSControlStateValueOn;
                 if (resume) {
                     self->_screen.forwarding=NO;
-                    self->_window.title=@"Prizma   ·   Связь восстановлена   ·   ⌘K для включения ввода";
+                    NSString *message=self->_wakePending ? @"После сна · видео восстановлено" : @"Связь восстановлена";
+                    self->_wakePending=NO;
+                    self->_window.title=[NSString stringWithFormat:@"Prizma   ·   %@   ·   ⌘K для включения ввода",message];
+                    [self->_screen showBriefStatus:@"Видео восстановлено   ·   ⌘K для ввода"];
+                    [self refreshLanguage];
                 } else [self input:nil];
                 if (!resume) [self placeSession];
                 if (!self->_transitioning && !self->_movingDisplay && self->_fullscreen.state==NSControlStateValueOn &&
@@ -1620,29 +1941,28 @@ static NSString *distribution(RNMetric *m) {
                     self->_enteredForSession=YES;
                     [self->_window toggleFullScreen:nil];
                 }
-            },^{ self->_transportReady=NO; self->_screen.forwarding=NO; self->_control=nil; }) : 21;
+            },^{ self->_transportReady=NO; [self endCapture:NO]; self->_screen.forwarding=NO; self->_control=nil; }) : 21;
             // /cancel on this server is global. After loss of ownership the
             // server expires the transport; never cancel a later viewer.
             __block BOOL interrupted=NO;
             dispatch_sync(dispatch_get_main_queue(),^{ interrupted=self->_wakeDisconnect || !self->_cancelled; });
             if (RNCanClose(cfg!=nil,online,interrupted,rc)) [c close];
-            if (startedRGB) {
-                dispatch_sync(dispatch_get_main_queue(),^{
-                    self->_inSession=NO;
-                    self->_status.stringValue=@"Жду возврата 2304 × 1440 и DVBM…";
-                    [self layout];
-                });
-            }
-            BOOL restored=!startedRGB || [board waitForDVBM];
             dispatch_async(dispatch_get_main_queue(),^{
-                if (!restored) { self->_reconnect=NO; self->_awaitDVBM=YES; }
-                BOOL lost=online || (resume && (waitingForBoard || c.transientFailure || rc==22));
+                BOOL lost=online || (resume && (c.transientFailure || rc==22));
+                if (resume && self->_wakePending && (self->_sleeping || c.occupied) && [self queueRecovery]) return;
                 if (lost && !c.occupied && [self queueRecovery]) return;
-                [self finish:board.problem ?: c.problem ?: (c.occupied ? @"RM10 занят другим сеансом" :
+                [self finish:c.problem ?: (c.occupied ? @"RM10 занят другим сеансом" :
                     rc ? @"Ошибка запуска или потеря соединения" : @"Сеанс завершён")];
             });
         }
     });
+}
+- (void)applicationWillTerminate:(NSNotification *)notification {
+    if (_mouseMonitor) [NSEvent removeMonitor:_mouseMonitor];
+    [_stripTimer invalidate];
+    [_management stop];
+    [_capture invalidate];
+    [NSDistributedNotificationCenter.defaultCenter removeObserver:self];
 }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
     if (!_working || _retryDue) { _retryDue=0; return NSTerminateNow; }
@@ -1659,6 +1979,9 @@ static NSString *distribution(RNMetric *m) {
     _quickAction.target=self;
     NSMenuItem *show=[_quickMenu addItemWithTitle:@"Показать Prizma" action:@selector(showPrizma:) keyEquivalent:@""];
     show.target=self;
+    _quickDevice=[_quickMenu addItemWithTitle:@"Управление устройством" action:@selector(device:) keyEquivalent:@""];
+    _quickDevice.target=self;
+    _quickDevice.image=[NSImage imageWithSystemSymbolName:@"slider.horizontal.3" accessibilityDescription:nil];
     show.image=[NSImage imageWithSystemSymbolName:@"macwindow" accessibilityDescription:nil];
     [_quickMenu addItem:NSMenuItem.separatorItem];
     _quickAuto=[_quickMenu addItemWithTitle:@"Автовыбор профиля" action:@selector(toggleAutomatic:) keyEquivalent:@""];
@@ -1726,7 +2049,7 @@ static NSString *distribution(RNMetric *m) {
     if (_window.miniaturized) [_window deminiaturize:nil];
     [NSApp activate];
     [_window makeKeyAndOrderFront:nil];
-    if (_transportReady) [_window makeFirstResponder:_screen];
+    if (_transportReady && !_management && !_capture) [_window makeFirstResponder:_screen];
 }
 - (void)startFromMenu:(id)sender {
     if (![self canChangeProfile] || !_start.enabled || _sleeping) return;
@@ -1749,6 +2072,8 @@ static NSString *distribution(RNMetric *m) {
     return NO;
 }
 - (BOOL)windowShouldClose:(NSWindow *)window {
+    if (_capture) { [self endCapture:NO]; return NO; }
+    if (_management) { [self device:nil]; return NO; }
     if (_statusItem && !_working && !_inSession) {
         [window makeFirstResponder:nil];
         [window orderOut:nil];
@@ -1763,6 +2088,9 @@ static NSString *distribution(RNMetric *m) {
     NSMenu *session=[[NSMenu alloc] initWithTitle:@"Сеанс"];
     [main addItemWithTitle:session.title action:nil keyEquivalent:@""].submenu=session;
     _sessionMenu=session;
+    _deviceMenu=[session addItemWithTitle:@"Управление устройством" action:@selector(device:) keyEquivalent:@"u"];
+    _deviceMenu.keyEquivalentModifierMask=NSEventModifierFlagCommand|NSEventModifierFlagShift;
+    _deviceMenu.target=self;
     [session addItemWithTitle:@"Новое подключение…" action:@selector(addConnection:) keyEquivalent:@"n"].target=self;
     [session addItemWithTitle:@"Найти подключение" action:@selector(findConnection:) keyEquivalent:@"f"].target=self;
     [session addItem:NSMenuItem.separatorItem];
@@ -1781,6 +2109,7 @@ static NSString *distribution(RNMetric *m) {
         [power addObserver:self selector:@selector(powerChange:) name:event object:nil];
     [NSUserDefaults.standardUserDefaults registerDefaults:@{@"PrizmaAutomaticProfile":@YES,@"PrizmaMenuBarIcon":@YES}];
     _profiles=[[RNProfiles alloc] initWithDefaults:NSUserDefaults.standardUserDefaults];
+    PZImportAdmin(_profiles,NSUserDefaults.standardUserDefaults,PZSupport());
     _iconMenu=[menu addItemWithTitle:@"Значок в строке меню" action:@selector(toggleMenuBarIcon:) keyEquivalent:@""];
     _iconMenu.target=self;
     [menu addItem:NSMenuItem.separatorItem];
@@ -1799,30 +2128,36 @@ static NSString *distribution(RNMetric *m) {
     _autoMenu=[_profileMenu addItemWithTitle:@"Автовыбор профиля" action:@selector(toggleAutomatic:) keyEquivalent:@""];
     _autoMenu.target=self;
     [session addItemWithTitle:@"Подключиться" action:@selector(quickConnect:) keyEquivalent:@"\r"].target=self;
+    _stripMenu=[session addItemWithTitle:@"Быстрая панель" action:@selector(toggleStrip:) keyEquivalent:@"j"];
+    _stripMenu.target=self;
+    _stripMenu.toolTip=@"На полном экране задержите указатель у середины верхнего края";
+    _lensMenu=[session addItemWithTitle:@"Лупа 2× под указателем" action:@selector(toggleLens:) keyEquivalent:@"g"];
+    _lensMenu.target=self;
+    _presetMenu=[[NSMenu alloc] initWithTitle:@"Качество"];
+    [session addItemWithTitle:_presetMenu.title action:nil keyEquivalent:@""].submenu=_presetMenu;
+    for (NSInteger i=1;i<(NSInteger)PZPresetNames().count;i++) {
+        NSMenuItem *item=[_presetMenu addItemWithTitle:PZPresetNames()[i] action:@selector(menuQuality:) keyEquivalent:@""];
+        item.tag=PZPresetTags()[i].integerValue;
+        item.target=self;
+    }
     _menuHUD=[session addItemWithTitle:@"Панель сеанса" action:@selector(panel:) keyEquivalent:@"i"];
     _menuHUD.target=self;
     _menuInput=[session addItemWithTitle:@"Передавать клавиатуру и мышь" action:@selector(input:) keyEquivalent:@"k"];
     _menuInput.target=self;
-    _menuMode=[session addItemWithTitle:@"Адаптивный цвет" action:@selector(toggle:) keyEquivalent:@"9"];
-    _menuMode.target=self;
-    for (NSArray *option in @[@[@"Reconnect",@"Восстанавливать соединение"],@[@"AutoQuality",@"Автокачество при нагрузке"],@[@"LocalCursor",@"Локальный курсор"],@[@"HDMIAudio",@"Звук HDMI при подключении"]]) {
+    for (NSArray *option in @[@[@"Reconnect",@"Восстанавливать соединение"],@[@"AutoQuality",@"Автокачество при нагрузке"],@[@"LocalCursor",@"Локальный курсор"]]) {
         NSMenuItem *item=[session addItemWithTitle:option[1] action:@selector(sessionPreference:) keyEquivalent:@""];
         item.target=self;
         item.representedObject=option[0];
         if ([option[0] isEqual:@"Reconnect"]) _recoveryMenu=item;
         else if ([option[0] isEqual:@"AutoQuality"]) _qualityMenu=item;
-        else if ([option[0] isEqual:@"HDMIAudio"]) _audioMenu=item;
         else {
             _cursorMenu=item;
             item.toolTip=@"Подменять распознанную стрелку, текстовый курсор и перекрестие. Остальные формы остаются в видео. Если выключить, виден только указатель HDMI.";
         }
     }
-    _rateMenu=[session addItemWithTitle:@"Адаптивный битрейт DVBM" action:@selector(sessionPreference:) keyEquivalent:@""];
-    _rateMenu.target=self; _rateMenu.representedObject=@"AdaptiveBitrate";
-    _rateMenu.toolTip=@"При перегрузке снижает битрейт. С обновлённым DVBM временно отключает дополнительный цвет и уменьшает ключевые кадры. Требуется SSH.";
     _fpsMenu=[[NSMenu alloc] initWithTitle:@"Показ на Mac"];
     [session addItemWithTitle:_fpsMenu.title action:nil keyEquivalent:@""].submenu=_fpsMenu;
-    for (NSNumber *n in @[@60,@30,@20,@15]) {
+    for (NSNumber *n in @[@120,@60,@30,@20,@15]) {
         NSMenuItem *item=[_fpsMenu addItemWithTitle:[NSString stringWithFormat:@"%@ FPS",n]
             action:@selector(optionsChanged:) keyEquivalent:[NSString stringWithFormat:@"%ld",(long)_fpsMenu.numberOfItems+1]];
         item.target=self; item.tag=n.integerValue;
@@ -1872,6 +2207,12 @@ static NSString *distribution(RNMetric *m) {
     _screen=[[Screen alloc] initWithFrame:NSMakeRect(0,0,960,600)];
     __weak App *inputOwner=self;
     _screen.requestTyping=^{ [inputOwner pasteFromMac:nil]; };
+    _screen.requestLanguage=^{ [inputOwner changeLanguage:nil]; };
+    _screen.requestCopyText=^{ [inputOwner copyVideoText:nil]; };
+    _screen.layoutUncertain=^{
+        App *owner=inputOwner;
+        if (owner) { owner->_languageUnknown=YES; [owner refreshLanguage]; }
+    };
     _screen.videoSize=RNSize(@"auto");
     _screen.layer=[CAMetalLayer layer]; _screen.wantsLayer=YES;
     _home=[NSView new]; _bar=[NSView new];
@@ -1879,23 +2220,28 @@ static NSString *distribution(RNMetric *m) {
     _sidebar.action=^(RNConnectionAction action,PRConnection *item) { [inputOwner connectionAction:action item:item]; };
     [_sidebar reload:_profiles.connections];
     for (NSView *v in @[_screen,_sidebar,_home,_bar]) [_window.contentView addSubview:v];
-    _home.frame=NSMakeRect(0,0,600,512);
+    _manage=[NSButton buttonWithTitle:@"Устройство"
+        image:[NSImage imageWithSystemSymbolName:@"slider.horizontal.3" accessibilityDescription:nil]
+        target:self action:@selector(device:)];
+    _manage.toolTip=@"Открыть управление выбранным RM10  ⇧⌘U";
+    _sidebar.deviceButton=_manage;
+    _home.frame=NSMakeRect(0,0,600,434);
     NSImageView *logo=[NSImageView imageViewWithImage:NSApp.applicationIconImage];
     logo.imageScaling=NSImageScaleProportionallyUpOrDown;
-    logo.frame=NSMakeRect(-3,442,68,68);
+    logo.frame=NSMakeRect(-3,364,68,68);
     [_home addSubview:logo];
-    _heading=fieldLabel(_home,@"Prizma",NSMakeRect(74,470,360,32),25,YES);
+    _heading=fieldLabel(_home,@"Prizma",NSMakeRect(74,392,380,32),25,YES);
     _heading.maximumNumberOfLines=1;
     _heading.lineBreakMode=NSLineBreakByTruncatingTail;
-    _subtitle=fieldLabel(_home,@"",NSMakeRect(75,449,366,20),13,NO);
+    _subtitle=fieldLabel(_home,@"",NSMakeRect(75,371,380,20),13,NO);
     _subtitle.maximumNumberOfLines=1;
     _subtitle.lineBreakMode=NSLineBreakByTruncatingTail;
     _verify=[NSButton buttonWithTitle:@"Проверить" image:[NSImage imageWithSystemSymbolName:@"antenna.radiowaves.left.and.right" accessibilityDescription:nil] target:self action:@selector(verify:)];
-    _verify.frame=NSMakeRect(449,455,150,34);
+    _verify.frame=NSMakeRect(468,377,131,34);
     _verify.toolTip=@"Проверить сопряжение и доступность RM10 без запуска видео";
     [_home addSubview:_verify];
     _automatic=[NSButton checkboxWithTitle:@"Авто" target:self action:@selector(toggleAutomatic:)];
-    _automatic.frame=NSMakeRect(6,403,78,28);
+    _automatic.frame=NSMakeRect(6,325,78,28);
     _automatic.accessibilityLabel=@"Автовыбор профиля";
     _automatic.toolTip=@"Приоритет у VPN к RM10, затем у внешнего монитора и домашней сети. Ручной выбор отключает автоматику.";
     _automatic.state=[NSUserDefaults.standardUserDefaults boolForKey:@"PrizmaAutomaticProfile"];
@@ -1908,8 +2254,8 @@ static NSString *distribution(RNMetric *m) {
     _profilePicker.accessibilityHelp=@"Настройки каждого профиля сохраняются автоматически.";
     [_profilePicker setToolTip:@"⌥⌘1 · Настройки сохраняются отдельно для каждого профиля." forSegment:RNHome];
     [_profilePicker setToolTip:@"⌥⌘2 · Параметры для VPN. Подключите VPN самостоятельно." forSegment:RNVPN];
-    [_profilePicker setToolTip:@"⌥⌘3 · Дисплей можно выбрать внизу окна. HDMI меняется только при подключении." forSegment:RNExternal];
-    _profilePicker.frame=NSMakeRect(87,400,509,34);
+    [_profilePicker setToolTip:@"⌥⌘3 · Дисплей можно выбрать внизу окна." forSegment:RNExternal];
+    _profilePicker.frame=NSMakeRect(87,322,509,34);
     [_home addSubview:_profilePicker];
     _host=[NSTextField textFieldWithString:@""];
     _host.delegate=self;
@@ -1920,22 +2266,22 @@ static NSString *distribution(RNMetric *m) {
     _host.font=[NSFont monospacedDigitSystemFontOfSize:16 weight:NSFontWeightRegular];
     _host.alignment=NSTextAlignmentCenter;
     _host.cell.usesSingleLineMode=YES;
-    _host.frame=NSMakeRect(4,354,251,31);
+    _host.frame=NSMakeRect(4,276,251,31);
     _host.target=self; _host.action=@selector(connect:);
     [(NSTextFieldCell *)_host.cell setSendsActionOnEndEditing:NO];
     [_home addSubview:_host];
-    _favorite=symbolButton(_home,self,@selector(changeConnection:),@"star",@"В избранное",NSMakeRect(275,350,42,38));
-    _editConnection=symbolButton(_home,self,@selector(changeConnection:),@"square.and.pencil",@"Изменить подключение",NSMakeRect(320,350,42,38));
+    _favorite=symbolButton(_home,self,@selector(changeConnection:),@"star",@"В избранное",NSMakeRect(275,272,42,38));
+    _editConnection=symbolButton(_home,self,@selector(changeConnection:),@"square.and.pencil",@"Изменить подключение",NSMakeRect(320,272,42,38));
     _favorite.symbolConfiguration=_editConnection.symbolConfiguration=
         [NSImageSymbolConfiguration configurationWithPointSize:18 weight:NSFontWeightMedium];
     _saveConnection=[NSButton buttonWithTitle:@"Сохранить…" target:self action:@selector(addConnection:)];
-    _saveConnection.frame=NSMakeRect(263,352,108,34);
+    _saveConnection.frame=NSMakeRect(263,274,108,34);
     [_home addSubview:_saveConnection];
     _start=[NSButton buttonWithTitle:@"Подключиться" target:self action:@selector(connect:)];
     _start.controlSize=NSControlSizeLarge;
     _start.bezelColor=NSColor.controlAccentColor;
     _start.keyEquivalent=@"\r";
-    _start.frame=NSMakeRect(378,349,222,44);
+    _start.frame=NSMakeRect(378,271,222,44);
     [_home addSubview:_start];
     NSBox *group=[NSBox new];
     group.boxType=NSBoxCustom;
@@ -1945,31 +2291,18 @@ static NSString *distribution(RNMetric *m) {
     group.fillColor=NSColor.controlBackgroundColor;
     group.borderColor=NSColor.separatorColor;
     group.contentViewMargins=NSZeroSize;
-    group.frame=NSMakeRect(4,116,592,221);
+    group.frame=NSMakeRect(4,116,592,143);
     [_home addSubview:group];
     NSView *body=group.contentView;
-    _preset=[self popup:body label:@"Качество" y:172 titles:@[@"Своё",@"Максимум",@"Баланс",@"Экономия"] tags:@[@0,@1,@2,@3]];
+    _preset=[self popup:body label:@"Качество" y:94 symbol:@"slider.horizontal.3" titles:PZPresetNames() tags:PZPresetTags()];
     [_preset itemAtIndex:0].enabled=NO;
     _preset.autoenablesItems=NO;
-    _preset.toolTip=@"Максимум — 60 FPS и 60 Мбит/с. Баланс — 60 и 30. Экономия — 30 и 10. HDMI не меняется.";
-    NSMutableArray *modes=[NSMutableArray arrayWithObject:@"Авто · текущий сигнал"];
-    for (NSString *token in RNResolutions()) {
-        CGSize size=RNSize(token);
-        [modes addObject:[NSString stringWithFormat:@"%@   ·   %@",RNSizeTitle(size),
-            size.width==3440 ? @"40 Гц" : (int)size.width*10==(int)size.height*16 ? @"16:10" : @"16:9"]];
-    }
-    [modes addObject:@"По дисплею"];
-    _resolution=[self popup:body label:@"Разрешение HDMI" y:133 titles:modes tags:@[@0,@1,@2,@3,@4,@5,@6]];
-    _fps=[self popup:body label:@"Показ на Mac" y:94 titles:@[@"60 FPS",@"30 FPS",@"20 FPS",@"15 FPS"] tags:@[@60,@30,@20,@15]];
-    _fps.toolTip=@"Лимит показа на Mac. Сервер передаёт поток с частотой до 60 FPS.";
-    _bitrate=[self popup:body label:@"Битрейт H.265" y:55 titles:@[@"60 Мбит/с",@"50 Мбит/с",@"40 Мбит/с",@"30 Мбит/с",@"20 Мбит/с",@"10 Мбит/с"] tags:@[@60,@50,@40,@30,@20,@10]];
+    _preset.toolTip=@"Запрос HEVC до 150 Мбит/с. Фактическая скорость зависит от прошивки, изображения и сети.";
+    _fps=[self popup:body label:@"Показ на Mac" y:55 symbol:@"speedometer" titles:@[@"120 FPS",@"60 FPS",@"30 FPS",@"20 FPS",@"15 FPS"] tags:@[@120,@60,@30,@20,@15]];
+    _fps.toolTip=@"Лимит показа на Mac. На Prizma OS 120 FPS запрашивает 1080p120 при профиле HDMI fhd120.";
+    _bitrate=[self popup:body label:@"Битрейт H.265" y:16 symbol:@"waveform.path.ecg" titles:@[@"150 Мбит/с",@"120 Мбит/с",@"100 Мбит/с",@"80 Мбит/с",@"60 Мбит/с",@"50 Мбит/с",@"40 Мбит/с",@"30 Мбит/с",@"25 Мбит/с",@"20 Мбит/с",@"10 Мбит/с"] tags:@[@150,@120,@100,@80,@60,@50,@40,@30,@25,@20,@10]];
     _bitrate.toolTip=@"Запрос к серверу при подключении. Фактический поток зависит от изображения и ограничений RM10.";
-    _detail=[self popup:body label:@"Режим цвета" y:16
-        titles:@[@"Авто · по потоку",@"4:2:0 · базовый",@"Adaptive 4:2:2",@"4:4:4 · 1080p RGB",@"4:4:4 · 1440p RGB"]
-        tags:@[@0,@420,@422,@444,@445]];
-    _detail.autoenablesItems=NO;
-    _detail.toolTip=@"Между 4:2:2 и 4:4:4 приложение переподключается. Авто и 4:2:0 меняют обработку только на Mac.";
-    for (int i=0;i<4;i++) {
+    for (int i=0;i<2;i++) {
         NSBox *rule=[NSBox new]; rule.boxType=NSBoxSeparator;
         rule.frame=NSMakeRect(18,51+39*i,554,1);
         [body addSubview:rule];
@@ -1977,45 +2310,49 @@ static NSString *distribution(RNMetric *m) {
     _hint=fieldLabel(_home,@"",NSMakeRect(7,74,587,36),13,NO);
     _viewOnly=[NSButton checkboxWithTitle:@"Только просмотр" target:self action:@selector(input:)];
     _fullscreen=[NSButton checkboxWithTitle:@"На весь экран" target:self action:@selector(optionsChanged:)];
-    _audio=[NSButton checkboxWithTitle:@"Звук HDMI" target:self action:@selector(audioChanged:)];
-    _audio.toolTip=@"Воспроизводить звук HDMI этого подключения на Mac";
     _viewOnly.frame=NSMakeRect(6,44,154,27);
-    _audio.frame=NSMakeRect(165,44,105,27);
     _fullscreen.frame=NSMakeRect(467,44,130,27);
     _displayButton=[NSButton buttonWithTitle:@"Текущий дисплей"
         image:[NSImage imageWithSystemSymbolName:@"display" accessibilityDescription:nil]
         target:self action:@selector(showDisplayMenu:)];
-    _displayButton.frame=NSMakeRect(267,40,190,33);
+    _displayButton.frame=NSMakeRect(196,40,224,33);
     _displayButton.accessibilityLabel=@"Дисплей для сеанса";
     _displayButton.cell.lineBreakMode=NSLineBreakByTruncatingTail;
-    for (NSButton *b in @[_viewOnly,_audio,_displayButton,_fullscreen]) [_home addSubview:b];
+    for (NSButton *b in @[_viewOnly,_displayButton,_fullscreen]) [_home addSubview:b];
     _status=label(RNSessionTip,13,NSFontWeightRegular,NSColor.secondaryLabelColor);
     _status.frame=NSMakeRect(0,0,600,38);
     [_home addSubview:_status];
     _bar.frame=NSMakeRect(0,0,780,48);
     _bar.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    symbolButton(_bar,self,@selector(toggleStrip:),@"rectangle.topthird.inset.filled",@"Быстрая панель  ⌘J",NSMakeRect(40,10,28,28));
     symbolButton(_bar,self,@selector(panel:),@"chart.bar.fill",@"Панель сеанса  ⌘I",NSMakeRect(8,10,28,28));
     _stats=label(@"",13,NSFontWeightMedium,NSColor.secondaryLabelColor);
     _stats.font=[NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightMedium];
     _stats.maximumNumberOfLines=1;
+    _stats.lineBreakMode=NSLineBreakByTruncatingTail;
     _stats.alignment=NSTextAlignmentLeft;
-    _stats.frame=NSMakeRect(43,12,286,22);
+    _stats.frame=NSMakeRect(43,12,250,22);
+    _copyButton=symbolButton(_bar,self,@selector(copyVideoText:),@"text.viewfinder",@"Скопировать текст с видео  ⇧⌘C",NSZeroRect);
+    _pasteButton=symbolButton(_bar,self,@selector(pasteFromMac:),@"doc.on.clipboard",@"Ввести текст с Mac  ⇧⌘V",NSZeroRect);
+    _languageButton=[NSButton buttonWithTitle:@"EN" image:[NSImage imageWithSystemSymbolName:@"globe" accessibilityDescription:nil]
+        target:self action:@selector(changeLanguage:)];
+    _languageButton.font=[NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
+    [_bar addSubview:_languageButton];
+    _manageSession=symbolButton(_bar,self,@selector(device:),@"slider.horizontal.3",@"Управление устройством  ⇧⌘U",NSMakeRect(296,10,28,28));
     [_bar addSubview:_stats];
-    _liveFPS=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(330,7,102,32) pullsDown:NO];
+    _liveFPS=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(462,7,102,32) pullsDown:NO];
     _liveFPS.accessibilityLabel=@"Лимит FPS на Mac";
     for (NSMenuItem *item in _fps.itemArray) {
         [_liveFPS addItemWithTitle:item.title]; _liveFPS.lastItem.tag=item.tag;
     }
     _liveFPS.target=self; _liveFPS.action=@selector(optionsChanged:);
-    _adaptive=[NSButton checkboxWithTitle:@"Адаптивный" target:self action:@selector(toggle:)];
-    _adaptive.toolTip=_detail.toolTip;
     _input=[NSButton checkboxWithTitle:@"Ввод" target:self action:@selector(input:)];
     NSButton *stop=[NSButton buttonWithTitle:@"Отключиться" target:self action:@selector(disconnect:)];
-    _adaptive.frame=NSMakeRect(446,11,127,26);
     _input.frame=NSMakeRect(576,11,63,26);
     stop.frame=NSMakeRect(641,7,133,34);
-    for (NSView *b in @[_liveFPS,_adaptive,_input,stop]) { b.autoresizingMask=NSViewMinXMargin; [_bar addSubview:b]; }
+    for (NSView *b in @[_liveFPS,_input,stop]) { b.autoresizingMask=NSViewMinXMargin; [_bar addSubview:b]; }
     [self buildPanel];
+    [self installStrip];
     [self loadProfile];
     [self observeProfileChanges];
     [self resolveProfile];
@@ -2047,10 +2384,14 @@ int main(int argc,const char **argv) {
         [NSApplication sharedApplication];
         if (argc==2 && !strcmp(argv[1],"--rm10-measure")) return measure(NO);
         if (argc==2 && !strcmp(argv[1],"--rm10-pipe")) return measure(YES);
-        if ([NSBundle.mainBundle.bundleIdentifier isEqual:@"local.mindw0rk.Prizma"]) importLegacySettings();
+        if ([NSBundle.mainBundle.bundleIdentifier isEqual:@"local.mindw0rk.Prizma.unified"]) {
+            NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+            PZImportClient(defaults,[defaults persistentDomainForName:@"local.mindw0rk.Prizma"]);
+            importLegacySettings();
+        }
         if (argc==2 && !strcmp(argv[1],"--check")) {
             RNProfiles *profiles=[[RNProfiles alloc] initWithDefaults:NSUserDefaults.standardUserDefaults];
-            Control *c=[[Control alloc] initWithHost:[profiles stringForKey:@"Host"]];
+            Control *c=PZControl([profiles stringForKey:@"Host"],NSUserDefaults.standardUserDefaults);
             if (!c.paired) return 3;
             [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
             [NSApp finishLaunching];

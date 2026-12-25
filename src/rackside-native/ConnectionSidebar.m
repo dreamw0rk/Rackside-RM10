@@ -140,7 +140,8 @@ static NSButton *glyph(NSString *symbol,NSString *title,CGFloat size,id target,S
     _heading.frame=NSMakeRect(17,24,w-60,26);
     _add.frame=NSMakeRect(w-46,16,38,38);
     _search.frame=NSMakeRect(13,61,w-26,32);
-    _scroll.frame=NSMakeRect(0,106,w-1,MAX(0,h-116));
+    _scroll.frame=NSMakeRect(0,106,w-1,MAX(0,h-116-(_deviceButton ? 50 : 0)));
+    _deviceButton.frame=NSMakeRect(10,h-44,w-20,34);
     _empty.frame=NSMakeRect(15,142,w-30,105);
     CGFloat y=0,width=_scroll.contentSize.width;
     for (NSView *view in _list.subviews) {
@@ -153,6 +154,12 @@ static NSButton *glyph(NSString *symbol,NSString *title,CGFloat size,id target,S
         }
     }
     _list.frame=NSMakeRect(0,0,width,MAX(y,_scroll.contentSize.height));
+}
+- (void)setDeviceButton:(NSButton *)button {
+    [_deviceButton removeFromSuperview];
+    _deviceButton=button;
+    if (button) [self addSubview:button];
+    self.needsLayout=YES;
 }
 - (void)reload:(NSArray<PRConnection *> *)items {
     _items=[items copy];

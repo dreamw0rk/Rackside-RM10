@@ -133,6 +133,8 @@ int main(void) {
         assert([PRBoardErrorMessage(409,@"Close web KVM and wait for HDMI capture to stop.",NO) containsString:@"веб-KVM"]);
         assert([PRBoardErrorMessage(500,nil,YES) containsString:@"RGB 4:4:4"]);
         assert([PRBoardErrorMessage(0,nil,NO) containsString:@"не ответил"]);
+        assert(RNMbps(150)==150 && RNMbps(120)==120 && RNDisplayFPS(120)==120);
+        assert(RNWireFPSFor(CGSizeMake(1920,1080),120)==120);
         puts("Offline probe, release, monitor route, XML bounds, color selection, board control, session ownership and frame gate OK");
     }
 }

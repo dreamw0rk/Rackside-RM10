@@ -44,10 +44,7 @@ static RNChord characterKey(unichar c,BOOL ru) {
     if (!text.length) { _problem=@"В буфере обмена нет текста."; return self; }
     if (text.length>RNTextLimit) { _problem=@"За один раз можно ввести до 4096 символов."; return self; }
     BOOL initial=ru;
-    RNChord toggle={0};
-    if (method==RNWinSpace) toggle=RNSystemChord(RNChangeLanguage);
-    if (method==RNAltShift) toggle=(RNChord){0xa0,MODIFIER_ALT};
-    if (method==RNCtrlShift) toggle=(RNChord){0xa0,MODIFIER_CTRL};
+    RNChord toggle=RNLayoutChord(method);
     // Allocate the entire plan up front so no reallocated buffer retains previous keys.
     _steps=[NSMutableData dataWithCapacity:(text.length*2+1)*sizeof(RNTypingStep)];
     for (NSUInteger i=0;i<text.length;i++) {

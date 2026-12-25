@@ -328,3 +328,22 @@ fragment float4 text444(Raster v [[stage_in]],texture2d<float,access::read> y [[
 fragment float4 presentScaled(Raster v [[stage_in]],texture2d<float> bgra [[texture(0)]]) {
     return bgra.sample(linearS,v.uv);
 }
+
+// Local 2x inspection lens. Uses the original decoded source even when
+// MetalFX or pixel-perfect presentation changes the output resolution.
+struct Lens { float4 rect, sampleBox; float2 points; };
+vertex Raster lensQuad(uint id [[vertex_id]],constant Lens& lens [[buffer(0)]]) {
+    float2 uv=float2(id&1,id>>1);
+    float2 p=lens.rect.xy+uv*lens.rect.zw;
+    return {float4(p*float2(2,-2)+float2(-1,1),0,1),uv};
+}
+fragment float4 lensColor(Raster v [[stage_in]],constant Lens& lens [[buffer(0)]],
+                          texture2d<float> y [[texture(0)]],texture2d<float> uv [[texture(1)]]) {
+    float2 d=abs(v.uv-.5)*lens.points-lens.points*.5+13.;
+    float edge=length(max(d,float2(0)))+min(max(d.x,d.y),0.f)-13.;
+    if (edge>0.) discard_fragment();
+    if (edge> -1.5) return float4(.10,.13,.17,1.);
+    if (edge> -3.) return float4(.36,.81,1.,1.);
+    float2 p=lens.sampleBox.xy+v.uv*lens.sampleBox.zw;
+    return rgb709(y.sample(linearS,p).r,uv.sample(linearS,p).rg);
+}

@@ -23,8 +23,8 @@
         windowNumber:_window.windowNumber context:nil characters:@"2" charactersIgnoringModifiers:@"2"
         isARepeat:NO keyCode:19];
     assert([_profileMenu performKeyEquivalent:key]);
-    assert(_profilePicker.selectedSegment==RNVPN && vpn.state && _preset.selectedTag==2);
-    assert(_fps.selectedTag==60 && _bitrate.selectedTag==30 && _resolution.selectedTag==0);
+    assert(_profilePicker.selectedSegment==RNVPN && vpn.state);
+    assert(_fps.selectedTag==60 && _bitrate.selectedTag==30);
     assert([_host.stringValue isEqual:@"192.168.1.36"]);
     _host.stringValue=@"arbitrary paste";
     [self controlTextDidChange:[NSNotification notificationWithName:NSControlTextDidChangeNotification object:_host]];
@@ -34,12 +34,7 @@
     assert([_hint.stringValue containsString:@"VPN"]);
     [_preset selectItemWithTag:3];
     [self optionsChanged:_preset];
-    [_resolution selectItemWithTag:2];
-    [self optionsChanged:_resolution];
-    [_detail selectItemWithTag:444];
-    [self optionsChanged:_detail];
     _viewOnly.state=YES; [self input:_viewOnly];
-    [self sessionPreference:_audioMenu];
     [self sessionPreference:_cursorMenu];
     [self sessionPreference:_macMenu];
     [self sessionPreference:_qualityMenu];
@@ -47,14 +42,12 @@
     [self scrollSpeed:[_scrollMenu itemWithTag:200]];
     [self sessionPreference:_scrollMenu.itemArray.lastObject];
     [self selectPacing:[_pacingMenu itemWithTag:RNPredict]];
-    assert(!_resolution.enabled && _resolution.indexOfSelectedItem==7);
     _profilePicker.selectedSegment=RNExternal;
     assert([_profilePicker sendAction:_profilePicker.action to:_profilePicker.target]);
-    assert(_profiles.active==RNExternal && _fullscreen.state && _resolution.selectedTag==6);
-    assert(_resolution.enabled && _resolution.numberOfItems==7 && _detail.selectedTag==0);
+    assert(_profiles.active==RNExternal && _fullscreen.state);
     assert(_bitrate.selectedTag==60 && _fps.selectedTag==60 && !_viewOnly.state);
     assert(_cursorMenu.state && !_screen.macShortcuts && _qualityMenu.state && _recoveryMenu.state);
-    assert(!_audioMenu.state && !_screen.noMomentum && _screen.scrollPercent==100);
+    assert(!_screen.noMomentum && _screen.scrollPercent==100);
     assert([[_profiles stringForKey:@"SessionDisplay"] isEqual:RNAutoExternal]);
     [self menuNeedsUpdate:_displayMenu];
     assert([_displayMenu itemAtIndex:1].state);
@@ -63,19 +56,16 @@
     assert([[_profiles stringForKey:@"SessionDisplay"] isEqual:monitor.representedObject]);
     [_profiles update:@{@"SessionDisplay":@"unplugged"}];
     [self loadProfile];
-    assert([self.resolution isEqual:@"auto"] && [_displayButton.title isEqual:@"Дисплей недоступен"]);
+    assert([_displayButton.title isEqual:@"Дисплей недоступен"]);
     [self chooseDisplay:monitor];
     [self changeProfile:vpn];
     _profiles=[[RNProfiles alloc] initWithDefaults:suite];
     [self loadProfile];
     assert(_profiles.active==RNVPN && _mode==RNPredict && _viewOnly.state);
-    assert(_resolution.indexOfSelectedItem==7 && _detail.selectedTag==444);
-    assert(_audioMenu.state && !_cursorMenu.state && _screen.macShortcuts && !_qualityMenu.state && !_recoveryMenu.state);
+    assert(!_cursorMenu.state && _screen.macShortcuts && !_qualityMenu.state && !_recoveryMenu.state);
     assert(_screen.noMomentum && _screen.scrollPercent==200 && [_scrollMenu itemWithTag:200].state);
     assert(_fps.selectedTag==30 && _bitrate.selectedTag==10 && _preset.selectedTag==3);
     assert([_host.stringValue isEqual:@"10.0.0.11"] && !_screen.forwarding);
-    [_detail selectItemWithTag:RNChromaAuto]; [self optionsChanged:_detail];
-    assert(_resolution.enabled && _resolution.selectedTag==2);
     [self changeProfile:[_profileMenu itemWithTag:RNExternal]];
     assert([[_profiles stringForKey:@"SessionDisplay"] isEqual:monitor.representedObject]);
     [self chooseDisplay:[_displayMenu itemAtIndex:1]];
@@ -85,4 +75,4 @@
     assert([suite integerForKey:@"VideoMbps"]==60 && [[suite stringForKey:@"Host"] isEqual:@"192.168.1.36"]);
     assert([[suite dictionaryForKey:@"PairedProfiles"][@"fixture"] isEqual:@"untouched"]);
     assert(![[suite dictionaryForKey:@"PrizmaProfilesV1"].description containsString:@"untouched"]);
-    puts("Profile migration, isolation, reload, busy guard, menus, RGB exit and display pin OK");
+    puts("Profile migration, isolation, reload, busy guard, menus and display pin OK");

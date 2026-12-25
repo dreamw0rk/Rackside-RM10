@@ -11,7 +11,7 @@ clang -fobjc-arc -Wall -Wextra -Werror -I. tests/profiles.m Profiles.m ../prizma
 "$S/ProfilesTest" "${S##*/}" read
 python3 -IB tests/ui.py "$S"
 adapters=../../research/rm10-612/dual422
-clang -fobjc-arc -fblocks -O2 -I. -I"$ML_CLIENT/src" -I"$OPENSSL_ROOT_DIR/include" -I"$adapters" -I"$adapters/enhanced" "$S/UI.m" ConnectionSidebar.m Profiles.m ../prizma-ios/Connections.m ProfileRoute.m Control.m HDMI.m Stream.m Video.m Chroma444.m Input.m KeyboardTools.m KeyboardPanels.m Workspace.m Rate.m "$OUT/quiet/libmoonlight-common-c.a" "$OUT/quiet/enet/libenet.a" "$OPENSSL_ROOT_DIR/lib/libcrypto.a" -lexpat -framework Cocoa -framework Security -framework VideoToolbox -framework CoreVideo -framework CoreMedia -framework Metal -framework MetalFX -framework QuartzCore -o "$S/UITest"
+clang -fobjc-arc -fblocks -O2 -I. -I"$ML_CLIENT/src" -I"$OPENSSL_ROOT_DIR/include" -I"$adapters" -I"$adapters/enhanced" "$S/UI.m" DevicePane.m TextCapture.m SessionStrip.m ConnectionSidebar.m Profiles.m ../prizma-ios/Connections.m ProfileRoute.m Control.m Stream.m Video.m Chroma444.m Input.m KeyboardTools.m KeyboardPanels.m Workspace.m "$OUT/quiet/libmoonlight-common-c.a" "$OUT/quiet/enet/libenet.a" "$OPENSSL_ROOT_DIR/lib/libcrypto.a" -lexpat -framework Cocoa -framework WebKit -framework Vision -framework CoreImage -framework Carbon -framework Security -framework VideoToolbox -framework CoreVideo -framework CoreMedia -framework Metal -framework MetalFX -framework QuartzCore -o "$S/UITest"
 cp Video.metal "$S/"
 cd "$S"
 ./UITest

@@ -1,16 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #import "Native.h"
 #include <arpa/inet.h>
+#include <pthread/qos.h>
 #include <unistd.h>
 #if TARGET_OS_IOS || RN_HDMI_AUDIO
 #include "Playback.h"
 #endif
 
+#if !TARGET_OS_IOS
+void PZSetAudioMuted(BOOL muted) {
+#if RN_HDMI_AUDIO
+    atomic_store(&pzAudioMuted,muted);
+#endif
+}
+BOOL PZAudioActive(void) {
+#if RN_HDMI_AUDIO
+    return atomic_load(&pzAudioActive);
+#else
+    return NO;
+#endif
+}
+#endif
 bool measuring,indicator;
 atomic_bool adaptive=true, stopping;
 atomic_uint presented,applied,completed,colored;
 static Video *sink; // LiStartConnection only permits one session per process.
 static atomic_int failure;
+static atomic_bool receiveQoS;
 
 void stamp(char phase,unsigned n,uint64_t t,unsigned value) {
     if (!measuring) return;
@@ -23,9 +39,15 @@ void setAdaptive(bool on) {
     stamp('S',0,nowUS(),on);
 }
 static int setup(int codec,int w,int h,int rate,void *ctx,int flags) {
-    return codec==VIDEO_FORMAT_H265 && RNKnownSize(w,h) && rate==RNWireFPS ? 0 : -1;
+    if (!(codec==VIDEO_FORMAT_H265 && RNKnownSize(w,h) && RNSupportedWireRate(w,h,rate))) return -1;
+    [sink setWireFPS:(unsigned)rate];
+    return 0;
 }
-static int receive(PDECODE_UNIT unit) { @autoreleasepool { return [sink receive:unit]; } }
+static int receive(PDECODE_UNIT unit) {
+    if (!atomic_exchange_explicit(&receiveQoS,true,memory_order_relaxed))
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0);
+    @autoreleasepool { return [sink receive:unit]; }
+}
 #if !(TARGET_OS_IOS || RN_HDMI_AUDIO)
 static int audioSetup(int c,const POPUS_MULTISTREAM_CONFIGURATION opus,void *ctx,int f) { return 0; }
 static void discard(char *data,int len) {}
@@ -84,13 +106,15 @@ static int connectToHost(NSDictionary *p, void (^connected)(void),void (^disconn
     c.width=p[@"width"] ? [p[@"width"] intValue] : 2304;
     c.height=p[@"height"] ? [p[@"height"] intValue] : 1440;
     if (!RNKnownSize(c.width,c.height)) return 21;
-    c.fps=RNWireFPS;
+    unsigned reqFPS=p[@"fps"] ? [p[@"fps"] unsignedIntValue] : RNWireFPS;
+    unsigned wireFPS=RNWireFPSFor(CGSizeMake(c.width,c.height),reqFPS);
+    c.fps=(int)wireFPS;
     c.bitrate=1000*RNMbps([p[@"mbps"] integerValue]);
     c.packetSize=[p[@"vpn"] boolValue] ? 1024 : 1200; c.supportedVideoFormats=VIDEO_FORMAT_H265;
     c.streamingRemotely=STREAM_CFG_LOCAL;
     c.audioConfiguration=AUDIO_CONFIGURATION_STEREO;
     c.encryptionFlags=ENCFLG_ALL;
-    c.clientRefreshRateX100=100*RNWireFPS;
+    c.clientRefreshRateX100=(int)(100*wireFPS);
     c.colorSpace=COLORSPACE_REC_709;
     memcpy(c.remoteInputAesKey,key.bytes,16);
     uint32_t kid=htonl([p[@"kid"] unsignedIntValue]);
@@ -111,6 +135,7 @@ static int connectToHost(NSDictionary *p, void (^connected)(void),void (^disconn
 #endif
     if (measuring) setAdaptive(true);
     if (atomic_load(&stopping)) return 0;
+    atomic_store(&receiveQoS,false);
     int rc=LiStartConnection(&s,&c,&cb,&video,&audio,NULL,0,NULL,0);
     if (rc) { stamp('E',0,nowUS(),rc); return 22; }
     if (connected) dispatch_sync(dispatch_get_main_queue(),connected);

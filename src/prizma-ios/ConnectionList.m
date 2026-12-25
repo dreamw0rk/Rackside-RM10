@@ -12,7 +12,7 @@ static void showMessage(UIViewController *owner,NSString *title,NSString *messag
 
 void PRShowHelp(UIViewController *owner) {
     showMessage(owner,@"Работа с RM10",
-        @"Добавьте плату кнопкой «+». Коснитесь названия для входа или кнопки ⓘ для настройки видео и звука. Смахните строку вправо, чтобы добавить её в избранное.\n\n"
+        @"Добавьте плату кнопкой «+». Коснитесь названия для входа или кнопки ⓘ для настройки видео. Смахните строку вправо, чтобы добавить её в избранное.\n\n"
         @"При первом входе нажмите «Продолжить» и в течение 45 секунд введите PIN на экране RM10.\n\n"
         @"Сеанс начинается в режиме просмотра. Для управления нажмите «Включить ввод». Разведите пальцы для увеличения, двумя пальцами перемещайте изображение.\n\n"
         @"Удерживайте палец для перетаскивания. Касание двумя пальцами вызывает правый щелчок. На экранной клавиатуре меню EN/RU меняет подписи клавиш.\n\n"
@@ -30,8 +30,8 @@ void PRPresentSession(UIViewController *owner, PRConnectionStore *store, PRConne
         showMessage(owner,@"Настройки изменились",@"Выберите подключение в списке ещё раз.");
         return;
     }
-    Session *session=[[Session alloc] initWithHost:item.host mode:item.mode rate:item.mbps fps:item.fps
-        color:item.adaptive ? RNChromaAuto : RNBase audio:item.audio];
+    Session *session=[[Session alloc] initWithHost:item.host mode:@"auto" rate:item.mbps fps:item.fps
+        color:RNBase audio:NO];
     if (!session) {
         showMessage(owner,@"Prizma занята",@"Завершите сеанс в другом окне.");
         return;
@@ -162,7 +162,7 @@ void PRRemoveConnection(UIViewController *owner, PRConnectionStore *store, PRCon
     cfg.textProperties.font=[UIFont preferredFontForTextStyle:UIFontTextStyleHeadline compatibleWithTraitCollection:table.traitCollection];
     cfg.textProperties.numberOfLines=0;
     NSString *detail=[_paired containsObject:item.host] ?
-        [item.mode stringByReplacingOccurrencesOfString:@"x" withString:@"×"] : (_paired ? @"Нужен PIN" : @"");
+        [NSString stringWithFormat:@"%u Мбит/с · %u FPS",item.mbps,item.fps] : (_paired ? @"Нужен PIN" : @"");
     cfg.secondaryText=detail.length ? [NSString stringWithFormat:@"%@  ·  %@",item.host,detail] : item.host;
     cfg.secondaryTextProperties.color=UIColor.secondaryLabelColor;
     cfg.secondaryTextProperties.numberOfLines=0;

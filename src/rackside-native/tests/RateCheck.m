@@ -78,6 +78,28 @@ static void policy(void) {
     [ib sample:YES rtt:5 variation:1 gaps:0 frames:60 traffic:ok];
     CFRunLoopRunInMode(kCFRunLoopDefaultMode,0.2,false);
     assert(calls==1 && ib.inband && ib.target==60000);
+    for (NSNumber *preset in @[@30000,@10000,@60000]) {
+        ib.presetKbps=preset.unsignedIntValue;
+        [ib sample:NO rtt:4 variation:0 gaps:0 frames:60 traffic:ok];
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode,.1,false);
+        assert(ib.target==preset.unsignedIntValue && ib.ceiling==60000);
+    }
+    ib.presetKbps=10000;
+    [ib sample:YES rtt:4 variation:0 gaps:0 frames:60 traffic:ok];
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode,.1,false);
+    for (int i=0;i<10;i++) [ib sample:YES rtt:4 variation:0 gaps:0 frames:60 traffic:ok];
+    assert(ib.target<=10000 && ib.ceiling==60000);
+    RNRate *low=[[RNRate alloc] initWithIP:@"fixture" transport:^RNRateReply(uint64_t n,unsigned rate,unsigned ver,unsigned lvl,int r,unsigned j,unsigned g,unsigned f,BOOL *fallback){
+        assert(!n || rate<=30000);
+        return (RNRateReply){7,30000,30000,2,0};
+    }];
+    low.presetKbps=60000;
+    for (int i=0;i<2;i++) {
+        [low sample:NO rtt:4 variation:0 gaps:0 frames:60 traffic:ok];
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode,.1,false);
+    }
+    assert(low.target==30000 && low.ceiling==30000);
+    puts("Live manual presets 30/10/60, adaptive limit and negotiated ceiling OK");
     puts("Rate ceiling, loss, RTT floor, jitter, recovery, disabled transport, in-band JSON OK");
 }
 int main(int argc,char **argv) {

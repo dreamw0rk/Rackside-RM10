@@ -54,5 +54,16 @@ int main(void) {
         assert(s.jitter<=8000 && s.recovery<=1 && s.deferred<=3 && s.backoff<=12);
         assert(!(f&RNAfterGPU) || (gap<=20683 && age<5000 && !(f&(RNUrgent|RNRestart))));
     }
-    puts("pacing: steady, burst, recovery, slow decode, pause, wrap, sustained backpressure and 50000 varied timings OK");
+    {
+        FramePacer p120={.frameUS=8333};
+        assert(step(&p120,1,8333,1200,false)==RNRestart);
+        for (unsigned n=2;n<=500;n++) {
+            unsigned f=step(&p120,n,8333+(n%2?40:-40),1200,false);
+            assert(f==0 && p120.jitter<200);
+        }
+        assert(step(&p120,501,8333,1200,true)==RNOutstanding);
+        assert((step(&p120,502,4000,1200,true)&(RNEarly|RNOutstanding|RNAfterGPU))==
+               (RNEarly|RNOutstanding|RNAfterGPU));
+    }
+    puts("pacing: steady, burst, recovery, slow decode, pause, wrap, sustained backpressure, 120Hz and 50000 varied timings OK");
 }

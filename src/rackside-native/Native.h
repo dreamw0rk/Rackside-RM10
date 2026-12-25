@@ -41,11 +41,15 @@ typedef NS_ENUM(NSInteger, RNDisplayPolicy) {
 #endif
 - (void)setChroma:(RNChroma)mode;
 - (void)setDisplayFPS:(unsigned)fps;
+- (void)setWireFPS:(unsigned)fps;
 - (uint64_t)takeBytes;
 - (double)takePresentationMS;
 - (void)takeBucket:(RNBucket *)bucket;
 #if !TARGET_OS_IOS
 @property(atomic,weak) Screen *pointerScreen;
+- (void)setLoupePoint:(CGPoint)uv displayedSize:(CGSize)size;
+- (BOOL)hasLoupe;
+- (void)requestTextFrame:(void (^)(CVPixelBufferRef))handler;
 - (void)refreshDisplay:(NSScreen *)screen;
 #endif
 - (int)receive:(PDECODE_UNIT)unit;
@@ -56,17 +60,25 @@ int play(Video *video, NSDictionary *config, void (^connected)(void), void (^dis
 void RNResumeAudioOutput(void);
 #endif
 #if !TARGET_OS_IOS
+void PZSetAudioMuted(BOOL muted);
+BOOL PZAudioActive(void);
 @interface Screen : NSView
 @property (nonatomic) BOOL forwarding;
 @property (nonatomic) BOOL localCursor;
 @property (nonatomic) NSRect cursorExclusion;
 @property (nonatomic) BOOL macShortcuts;
+@property (nonatomic) BOOL followLanguage;
 @property (nonatomic) BOOL invertScroll;
 @property (nonatomic) BOOL noMomentum;
 @property (nonatomic) NSInteger scrollPercent;
 - (BOOL)active;
 @property(nonatomic,copy) NSArray *shortcutRows;
 @property(nonatomic,copy) void (^requestTyping)(void);
+@property(nonatomic,copy) void (^requestQuickPaste)(void);
+@property(nonatomic,copy) void (^requestLanguage)(void);
+@property(nonatomic,copy) void (^requestCopyText)(void);
+@property(nonatomic,copy) void (^layoutUncertain)(void);
+- (void)showBriefStatus:(NSString *)message;
 @property(nonatomic,readonly,getter=isTyping) BOOL typing;
 - (BOOL)startTyping:(RNTypingPlan *)plan rate:(NSInteger)rate;
 - (void)cancelTyping;
@@ -74,6 +86,7 @@ void RNResumeAudioOutput(void);
 - (BOOL)remoteCommand:(RNRemoteCommand)action;
 @property (nonatomic) CGSize videoSize;
 - (void)releaseAll;
+- (void)syncMouseCoalescing;
 - (unsigned)pointerTargets:(RNPoint *)out size:(CGSize)size epoch:(uint64_t *)epoch;
 - (void)pointerMatch:(RNPointerKind)kind epoch:(uint64_t)epoch;
 @end
@@ -82,6 +95,9 @@ void RNResumeAudioOutput(void);
 @property(nonatomic,readonly) NSString *problem;
 + (BOOL)valid:(NSString *)ip;
 - (instancetype)initWithHost:(NSString *)ip;
+#if !TARGET_OS_IOS
+- (instancetype)initWithHost:(NSString *)ip identityDirectory:(NSString *)directory;
+#endif
 - (BOOL)paired;
 - (BOOL)check;
 @property(nonatomic,readonly) BOOL occupied;
@@ -89,6 +105,7 @@ void RNResumeAudioOutput(void);
 @property(nonatomic,readonly) BOOL transientFailure;
 - (BOOL)pair:(NSString *)pin;
 - (NSDictionary *)launchMode:(NSString *)mode mbps:(unsigned)rate;
+- (NSDictionary *)launchMode:(NSString *)mode mbps:(unsigned)rate fps:(unsigned)fps;
 - (NSDictionary *)rateWithNonce:(uint64_t)nonce kbps:(unsigned)target level:(unsigned)level
     rtt:(int)rtt jitter:(unsigned)jitter gaps:(unsigned)gaps frames:(unsigned)frames
     httpStatus:(NSInteger *)outStatus;

@@ -41,7 +41,7 @@ static void testTyping(void) {
         p=plan(text,NO,RNNoSwitch);
         assert(p.problem && !p.count);
     }
-    for (int method=RNWinSpace;method<=RNCtrlShift;method++) {
+    for (int method=RNWinSpace;method<=RNCtrlSpace;method++) {
         p=plan(@"AbЯ",NO,method);
         assert(p.count==5 && p.switches==2 && [p step:2].change && [p step:4].change);
         assert([p step:3].chord.vk=='Z');
@@ -69,6 +69,43 @@ static void testTyping(void) {
     assert(![s performKeyEquivalent:key(9,NSEventModifierFlagShift|NSEventModifierFlagCommand)]);
     assert(requests==1 && kcount==0);
     s.forwarding=YES;
+    __block int fast=0, layout=0, read=0, uncertain=0;
+    s.requestQuickPaste=^{ fast++; };
+    s.requestLanguage=^{ layout++; };
+    s.requestCopyText=^{ read++; };
+    s.layoutUncertain=^{ uncertain++; };
+    s.macShortcuts=YES;
+    assert([s performKeyEquivalent:key(9,NSEventModifierFlagCommand)]);
+    assert([s performKeyEquivalent:key(37,NSEventModifierFlagCommand)]);
+    assert([s performKeyEquivalent:key(8,NSEventModifierFlagCommand|NSEventModifierFlagShift)]);
+    assert(fast==1 && layout==1 && read==1 && !kcount);
+    assert([s sendChord:RNLayoutChord(RNAltShift)] && [s sendChord:RNLayoutChord(RNCtrlShift)]);
+    int langKeys[]={0xa4,0xa0,-0xa0,-0xa4,0xa2,0xa0,-0xa0,-0xa2};
+    assert(kcount==8 && !memcmp(keys,langKeys,sizeof langKeys));
+    s.macShortcuts=NO;
+    s.followLanguage=YES;
+    kcount=0;
+    [s flagsChanged:key(57,NSEventModifierFlagCapsLock)];
+    assert(!kcount);
+    s.followLanguage=NO;
+    __weak TestScreen *target=s;
+    s.requestQuickPaste=^{ assert([target startTyping:plan(@"A",NO,RNWinSpace) rate:25]); };
+    kcount=0;
+    [s flagsChanged:key(55,NSEventModifierFlagCommand)];
+    assert([s performKeyEquivalent:key(9,NSEventModifierFlagCommand)]);
+    [s keyUp:key(9,NSEventModifierFlagCommand)];
+    [s flagsChanged:key(55,0)];
+    assert(s.typing);
+    waitForTyping(s,.60);
+    assert(!s.typing && kcount==4 && keys[1]=='A');
+    puts("Quick paste survives Command release and sends one requested character OK");
+    s.requestQuickPaste=nil;
+    kcount=0;
+    assert([s startTyping:plan(@"Я",NO,RNWinSpace) rate:25]);
+    waitForTyping(s,.30);
+    [s cancelTyping];
+    assert(uncertain==1 && kcount==4);
+    kcount=0;
     s.shortcutRows=custom;
     NSEventModifierFlags flags=NSEventModifierFlagCommand|NSEventModifierFlagOption;
     assert([s performKeyEquivalent:key(38,flags)]);

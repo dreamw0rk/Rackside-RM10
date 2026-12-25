@@ -4,8 +4,17 @@
 
 enum { RNTextLimit=4096, RNShortcutCount=6 };
 typedef NS_ENUM(NSInteger, RNLayoutSwitch) {
-    RNNoSwitch, RNWinSpace, RNAltShift, RNCtrlShift
+    RNNoSwitch, RNWinSpace, RNAltShift, RNCtrlShift, RNCtrlSpace
 };
+static inline RNChord RNLayoutChord(RNLayoutSwitch method) {
+    switch (method) {
+        case RNWinSpace: return RNSystemChord(RNChangeLanguage);
+        case RNAltShift: return (RNChord){0xa0,MODIFIER_ALT};
+        case RNCtrlSpace: return (RNChord){0x20,MODIFIER_CTRL};
+        case RNCtrlShift: return (RNChord){0xa0,MODIFIER_CTRL};
+        default: return (RNChord){0};
+    }
+}
 typedef struct { RNChord chord; BOOL change; } RNTypingStep;
 typedef NS_ENUM(NSInteger,RNKeySet) { RNAstraKeys, RNCitrixKeys, RNNoKeys };
 

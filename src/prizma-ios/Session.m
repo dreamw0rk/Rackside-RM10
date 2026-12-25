@@ -3,7 +3,6 @@
 #import "RemoteInput.h"
 #import "KeyDeck.h"
 #import "DisplayColor.h"
-#import "Rate.h"
 #include "SessionPolicy.h"
 #import <AVFoundation/AVFoundation.h>
 #import <VideoToolbox/VideoToolbox.h>
@@ -140,9 +139,7 @@ static __weak UIView *monitor;
     UIButton *_exit,*_toggle;
     Video *_video;
     Control *_control;
-    RNRate *_rateControl;
-    NSTimer *_rateTimer;
-    BOOL _autoRate;
+    NSTimer *_statsTimer;
     id _accessory;
     UIBackgroundTaskIdentifier _background;
 }
@@ -327,8 +324,6 @@ static UILabel *label(UIFontTextStyle style) {
     self.view.backgroundColor=UIColor.blackColor;
     _canvas=[[Canvas alloc] initWithFrame:CGRectZero];
     _trackpad=[NSUserDefaults.standardUserDefaults boolForKey:@"PrizmaTrackpad"];
-    NSNumber *autoRate=[NSUserDefaults.standardUserDefaults objectForKey:@"PrizmaAutoRate"];
-    _autoRate=autoRate ? autoRate.boolValue : YES;
     NSNumber *saved=[NSUserDefaults.standardUserDefaults objectForKey:@"PrizmaScaleMode"];
     _scaleMode=saved && (saved.intValue==RNFitSource || saved.intValue==RNUltraHD)?
         saved.unsignedIntValue:RNRetinaAuto;
@@ -405,9 +400,8 @@ static UILabel *label(UIFontTextStyle style) {
     if (!_online || _ending) return;
     NSString *kind=!_input.enabled?@"Просмотр":_input.directTouch?@"Касание":@"Трекпад";
     NSString *target=_canvas.superview==_pad?@"":@" · Монитор";
-    NSString *rateNote=_autoRate && _rateControl.target ? [NSString stringWithFormat:@" · %.0f Мбит/с",_rateControl.target/1000.] : @"";
     NSString *latency=!_test && _latencyNote.length ? _latencyNote : @"";
-    _status.text=[NSString stringWithFormat:@"%@ · %@%@%@%@",_test?@"Без сети":_output ?: @"HEVC",kind,target,rateNote,latency];
+    _status.text=[NSString stringWithFormat:@"%@ · %@%@%@",_test?@"Без сети":_output ?: @"HEVC",kind,target,latency];
 }
 - (void)applyScale {
     _canvas.scaleMode=_scaleMode;
@@ -425,12 +419,6 @@ static UILabel *label(UIFontTextStyle style) {
     _trackpad=value;
     [NSUserDefaults.standardUserDefaults setBool:value forKey:@"PrizmaTrackpad"];
     _input.directTouch=!value;
-    [self refreshStatus];
-    [self rebuildOptions];
-}
-- (void)toggleAutoRate {
-    _autoRate=!_autoRate;
-    [NSUserDefaults.standardUserDefaults setBool:_autoRate forKey:@"PrizmaAutoRate"];
     [self refreshStatus];
     [self rebuildOptions];
 }
@@ -470,11 +458,6 @@ static UILabel *label(UIFontTextStyle style) {
         }
         [groups addObject:[UIMenu menuWithTitle:@"MetalFX Spatial" image:nil identifier:nil
             options:UIMenuOptionsDisplayInline children:modes]];
-        UIAction *adaptiveRate=[UIAction actionWithTitle:@"Автобитрейт DVBM"
-            image:[UIImage systemImageNamed:@"speedometer"] identifier:nil handler:^(UIAction *a){ [weak toggleAutoRate]; }];
-        adaptiveRate.state=_autoRate?UIMenuElementStateOn:UIMenuElementStateOff;
-        [groups addObject:[UIMenu menuWithTitle:@"" image:nil identifier:nil
-            options:UIMenuOptionsDisplayInline children:@[adaptiveRate]]];
     }
     _options.menu=[UIMenu menuWithChildren:groups];
     _options.accessibilityValue=_input.directTouch?@"Касание":@"Трекпад";
@@ -526,12 +509,6 @@ static UILabel *label(UIFontTextStyle style) {
     if ([note.name isEqual:UISceneDidEnterBackgroundNotification] ||
         [note.name isEqual:UISceneDidDisconnectNotification]) [self stop];
 }
-- (void)audioInterrupted:(NSNotification *)note {
-    if (!_audio || _ending || !_online) return;
-    NSNumber *kind=note.userInfo[AVAudioSessionInterruptionTypeKey];
-    if (kind.unsignedIntegerValue==AVAudioSessionInterruptionTypeEnded)
-        RNResumeAudioOutput();
-}
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     if (_started) return;
@@ -543,9 +520,6 @@ static UILabel *label(UIFontTextStyle style) {
     for (NSString *name in @[UISceneWillDeactivateNotification,UISceneDidActivateNotification,
                              UISceneDidEnterBackgroundNotification,UISceneDidDisconnectNotification])
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(focus:) name:name object:scene];
-    if (_audio && !_test)
-        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(audioInterrupted:)
-            name:AVAudioSessionInterruptionNotification object:AVAudioSession.sharedInstance];
 #if __IPHONE_OS_VERSION_MAX_ALLOWED >= 270000
     if (@available(iOS 27.0,*)) {
         UISceneConfiguration *config=[[UISceneConfiguration alloc] initWithName:@"MonitorScene"
@@ -565,7 +539,7 @@ static UILabel *label(UIFontTextStyle style) {
     _video=[[Video alloc] initWithLayer:_canvas.surface policy:RNImmediate];
     if (!_video) { [self complete:@"Не удалось запустить Metal"]; return; }
     [self applyScale];
-    _canvas.pixels=RNSize(_mode);
+    _canvas.pixels=_fps==120 ? CGSizeMake(1920,1080) : RNSize(_mode);
     [_canvas layoutIfNeeded];
     __weak Canvas *canvas=_canvas;
     _video.sizeChanged=^(CGSize size){ canvas.pixels=size; };
@@ -579,17 +553,17 @@ static UILabel *label(UIFontTextStyle style) {
         [s refreshStatus];
     };
     [_video setDisplayFPS:_fps];
-    [_video setChroma:_color];
-    setAdaptive(_color!=RNBase);
+    [_video setChroma:RNBase];
+    setAdaptive(false);
     atomic_store(&stopping,false);
     _keepAwake=UIApplication.sharedApplication.idleTimerDisabled;
     UIApplication.sharedApplication.idleTimerDisabled=YES;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
         @autoreleasepool {
             Control *c=[[Control alloc] initWithHost:self->_host];
-            c.wantsAudio=self->_audio;
+            c.wantsAudio=NO;
             NSDictionary *config=c.paired && !atomic_load(&stopping)?
-                [c launchMode:self->_mode mbps:self->_rate]:nil;
+                [c launchMode:@"auto" mbps:self->_rate fps:self->_fps]:nil;
             NSString *problem=config?nil:(c.problem ?: @"Проверьте сопряжение с RM10");
             if (config && !atomic_load(&stopping)) {
                 __block BOOL started=NO, requestedStop=NO;
@@ -600,21 +574,12 @@ static UILabel *label(UIFontTextStyle style) {
                     if (self.connected) self.connected();
                     self->_toggle.enabled=YES;
                     self->_control=c;
-                    __weak Control *ctl=c;
-                    self->_rateControl=[[RNRate alloc] initWithIP:self->_host transport:^RNRateReply(uint64_t nonce,unsigned target,unsigned version,unsigned level,int rtt,unsigned jitter,unsigned gaps,unsigned frames,BOOL *fallbackSSH){
-                        Control *strong=ctl;
-                        if (!strong.paired) return (RNRateReply){0};
-                        NSInteger code=0;
-                        NSDictionary *reply=[strong rateWithNonce:nonce kbps:target level:level rtt:rtt jitter:jitter gaps:gaps frames:frames httpStatus:&code];
-                        (void)fallbackSSH;
-                        return code==200 ? RNRateReplyFromJSON(reply,nonce,target,level) : (RNRateReply){0};
-                    }];
                     __weak Session *weakSelf=self;
                     dispatch_async(dispatch_get_main_queue(),^{
                         Session *s=weakSelf;
                         if (!s || s->_ending || !s->_online) return;
-                        [s->_rateTimer invalidate];
-                        s->_rateTimer=[NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer){
+                        [s->_statsTimer invalidate];
+                        s->_statsTimer=[NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer){
                             Session *cur=weakSelf;
                             if (!cur || !cur->_online || cur->_ending) { [timer invalidate]; return; }
                             unsigned frames=0,gaps=0;
@@ -629,10 +594,6 @@ static UILabel *label(UIFontTextStyle style) {
                                 p95=RNPercentile(&b.stages[RNClient],95);
                             }
                             cur->_latencyNote=p50>=0 ? [NSString stringWithFormat:@" · %.0f/%.0f мс",p50,p95] : nil;
-                            uint32_t rtt=0,variance=0;
-                            BOOL rttOK=LiGetEstimatedRttInfo(&rtt,&variance);
-                            RNTraffic traffic={.packets=frames,.bytes=(unsigned)MIN(bytes,(uint64_t)UINT32_MAX),.frames=frames};
-                            [cur->_rateControl sample:cur->_autoRate rtt:rttOK?(int)rtt:-1 variation:variance gaps:gaps frames:frames traffic:traffic];
                             [cur refreshStatus];
                         }];
                     });
@@ -643,11 +604,10 @@ static UILabel *label(UIFontTextStyle style) {
                     self->_online=NO;
                     self->_toggle.enabled=NO;
                     self->_control=nil;
-                    self->_rateControl=nil;
                     self->_latencyNote=nil;
                     dispatch_async(dispatch_get_main_queue(),^{
-                        [self->_rateTimer invalidate];
-                        self->_rateTimer=nil;
+                        [self->_statsTimer invalidate];
+                        self->_statsTimer=nil;
                     });
                 });
                 // /cancel is global. A late error must not stop a newer viewer.
@@ -686,9 +646,8 @@ static UILabel *label(UIFontTextStyle style) {
         _input.enabled=NO;
         if (_video) UIApplication.sharedApplication.idleTimerDisabled=_keepAwake;
         [_canvas removeFromSuperview];
-        [_rateTimer invalidate];
-        _rateTimer=nil;
-        _rateControl=nil;
+        [_statsTimer invalidate];
+        _statsTimer=nil;
         _control=nil;
         _video=nil;
         active=nil;
