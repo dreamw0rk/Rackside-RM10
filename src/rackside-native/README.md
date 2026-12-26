@@ -2,6 +2,12 @@
 
 [Native 0.3 on live HDMI](PACING.md) · [Native 0.2 benchmark and validation](METAL.md) · [Native 0.1 direct UDP and pointer latency](DIRECT.md)
 
+## Prizma 0.32 (34) · Adaptive 4:2:2
+
+Open **Изображение → Уточнение текста 4:2:2** before connecting. The option is off by default and stored with the selected connection and network profile. A change to the server request during a session is pending until the next connection. Use **Переподключиться** in the session strip to apply it. Turning the option off immediately stops local compositing. Input is never enabled by the colour setting.
+
+The primary stream remains HEVC 4:2:0. A compatible Prizma OS 2Q.18 hw18 rev 3 server adds colour on stable tiles in fhd120 or qft60 at a target of at least 25 Mbit/s. Use **Пиксель в пиксель · 1:1** for a direct comparison. The menu and **⌘I** show the measured state. Only a displayed frame with at least one accepted tile counts as enhanced. Older firmware and DVBM continue to display the base.
+
 ## Prizma 0.31 (33) · Prizma OS 2Q.18 rev 2
 
 The Mac app combines HDMI video, keyboard and pointer control, local text selection with OCR, and the owner panel. The client can request up to 150 Mbit/s. On the tested RM10, the fast profile is 1920 × 1080 at 120 Hz. For 2304 × 1440 use 60 Hz (QFT) or 59.94 Hz (DVBM). Selecting 120 FPS in Auto requests 1080p120. An explicit wide mode keeps 60 FPS on the wire. Display refresh and HDMI timing are separate.

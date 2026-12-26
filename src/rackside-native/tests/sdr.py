@@ -207,7 +207,8 @@ def check(name, root, charts, adapter):
                 check=True,
             )
     y, uv = samples(rgb)
-    base = ((uv[::2] + uv[1::2] + 1) // 2).astype(np.uint8)
+    # Direct UYVY on VEPU511 floors the vertical average, including odd sums.
+    base = ((uv[::2] + uv[1::2]) // 2).astype(np.uint8)
     primary = root / (name + ".hevc")
     encode(y.tobytes() + base.tobytes(), primary, w, h, fps)
     args = [root / "sdr", str(w), str(h), primary]

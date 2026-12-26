@@ -23,6 +23,8 @@ static void checkConnections(void) {
     PRConnection *c=[[PRConnection alloc] initWithHost:@"  10.0.0.17\n"];
     c.name=@"  Серверная 🖥  ";
     c.favorite=YES;
+    assert(!a.detail422 && !b.detail422 && !c.detail422);
+    c.detail422=YES;
     c.audio=YES;
     assert(![store save:c replacing:nil]);
     assert([c.title isEqual:@"Серверная 🖥"] && [c.host isEqual:spare]);
@@ -32,6 +34,8 @@ static void checkConnections(void) {
     assert(store.connections.count==3);
     PRConnectionStore *other=[[PRConnectionStore alloc] initWithDefaults:defaults];
     assert([other isCurrent:c] && other.connections.firstObject.favorite);
+    assert([other connectionForHost:spare].detail422 && ![other connectionForHost:office].detail422);
+    assert([[c copy] detail422]);
     assert([other isCurrent:a] && [other isCurrent:b]);
     PRConnection *edit=[b copy];
     edit.name=@"Офис";
@@ -58,11 +62,15 @@ static void checkConnections(void) {
     assert(![again save:a replacing:nil]);
     assert([again isCurrent:a]);
     NSArray *saved=[defaults arrayForKey:@"PrizmaConnections.v1"];
-    assert(saved.count==1 && [saved.firstObject count]==8 && !saved.firstObject[@"Other"]);
+    NSSet *allowed=[NSSet setWithArray:@[@"Host",@"Name",@"Resolution",@"Rate",@"FPS",
+                                        @"BaseOnly",@"HDMIAudio",@"Favorite",@"Detail422"]];
+    assert(saved.count==1 && [[NSSet setWithArray:[saved.firstObject allKeys]] isEqual:allowed]);
+    assert([saved.firstObject[@"Detail422"] isEqual:@NO]);
     [defaults setObject:@[NSNull.null.description,@{},
-        @{@"Host":home,@"Rate":@"bad",@"Resolution":@123,@"HDMIAudio":@"bad"},
+        @{@"Host":home,@"Rate":@"bad",@"Resolution":@123,@"HDMIAudio":@"bad",@"Detail422":@"1"},
         @{@"Host":home},@{@"Host":@"8.8.8.8"}] forKey:@"PrizmaConnections.v1"];
     assert(again.connections.count==1 && again.connections.firstObject.mbps==60 && !again.connections.firstObject.audio);
+    assert(!again.connections.firstObject.detail422);
     [defaults removePersistentDomainForName:suite];
     PRConnectionStore *empty=[[PRConnectionStore alloc] initWithDefaults:defaults];
     assert(!empty.connections.count);

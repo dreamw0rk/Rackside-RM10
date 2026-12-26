@@ -7,7 +7,7 @@ static NSString *const playbackKey=@"PrizmaPlaybackByHostV1";
 static NSString *const selectionKey=@"PrizmaSelectedHostV1";
 static NSArray<NSString *> *profileKeys(void) { return @[@"home",@"vpn",@"external"]; }
 static NSArray<NSString *> *playbackKeys(void) {
-    return @[@"HDMIMode",@"DisplayFPS",@"VideoMbps",@"ChromaMode",@"BaseOnly",@"HDMIAudio"];
+    return @[@"HDMIMode",@"DisplayFPS",@"VideoMbps",@"ChromaMode",@"Detail422",@"BaseOnly",@"HDMIAudio"];
 }
 static NSDictionary *defaultPlayback(NSString *key) {
     return @{@"HDMIMode":[key isEqual:@"external"] ? @"display" : @"auto",
@@ -26,7 +26,7 @@ static NSDictionary *preferences(id source) {
         id value=[source objectForKey:key];
         if ([value isKindOfClass:NSString.class]) result[key]=value;
     }
-    for (NSString *key in @[@"DisplayFPS",@"VideoMbps",@"ChromaMode",@"BaseOnly",
+    for (NSString *key in @[@"DisplayFPS",@"VideoMbps",@"ChromaMode",@"Detail422",@"BaseOnly",
             @"EnterFullscreen",@"ViewOnly",@"Reconnect",@"AutoQuality",@"LocalCursor",
             @"HDMIAudio",@"MacShortcuts",@"ReverseScroll",@"NoMomentum",@"ScrollPercent",@"Pacing",
             @"SourceColor",@"ScaleMode",@"Sharpness",@"BetterChroma",@"AdaptiveBitrate",

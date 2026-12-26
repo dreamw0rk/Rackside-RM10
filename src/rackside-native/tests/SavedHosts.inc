@@ -33,18 +33,22 @@ static void checkSavedHosts(void) {
     assert([p saveConnection:[[PRConnection alloc] initWithHost:@"8.8.8.8"] replacing:nil]);
     assert([p selectConnection:[p connectionForHost:b]]);
     assert(![p boolForKey:@"HDMIAudio"] && ![p integerForKey:@"ChromaMode"] && [p boolForKey:@"ViewOnly"]);
-    [p update:@{@"Host":b,@"VideoMbps":@20,@"HDMIMode":@"2560x1440",@"DisplayFPS":@15,@"ChromaMode":@422}];
+    assert(![p boolForKey:@"Detail422"]);
+    [p update:@{@"Host":b,@"VideoMbps":@20,@"HDMIMode":@"2560x1440",@"DisplayFPS":@15,@"ChromaMode":@422,@"Detail422":@YES}];
     [p select:RNVPN];
+    assert(![p boolForKey:@"Detail422"]);
     assert([[p stringForKey:@"Host"] isEqual:b] && [p integerForKey:@"VideoMbps"]==10);
     assert([p selectConnection:favorite] && [p integerForKey:@"VideoMbps"]==30);
     assert([[p settingsForProfile:RNExternal][@"HDMIMode"] isEqual:@"1920x1200"]);
     [p select:RNHome];
     assert([p integerForKey:@"VideoMbps"]==50 && [p integerForKey:@"ChromaMode"]==444 && [p boolForKey:@"HDMIAudio"]);
+    assert(![p boolForKey:@"Detail422"]);
     assert([p selectConnection:[p connectionForHost:b]]);
     assert(![p.connections.firstObject.host isEqual:b]); // Inspection is not a successful connection.
     [p didConnect:b];
     p=[[RNProfiles alloc] initWithDefaults:defaults supportRoot:root];
     assert([[p stringForKey:@"Host"] isEqual:b] && [p.connections.firstObject.host isEqual:b]);
+    assert([p boolForKey:@"Detail422"]);
     assert([p integerForKey:@"VideoMbps"]==20 && [p integerForKey:@"DisplayFPS"]==15);
     assert([[p stringForKey:@"HDMIMode"] isEqual:@"2560x1440"] && [p integerForKey:@"ChromaMode"]==422);
     assert([p connectionForHost:a].favorite && [[p connectionForHost:a].title isEqual:@"Рабочий ПК"]);

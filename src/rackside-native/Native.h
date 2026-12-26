@@ -102,6 +102,7 @@ BOOL PZAudioActive(void);
 - (BOOL)check;
 @property(nonatomic,readonly) BOOL occupied;
 @property(nonatomic) BOOL wantsAudio;
+@property(nonatomic) BOOL wantsDetail422;
 @property(nonatomic,readonly) BOOL transientFailure;
 - (BOOL)pair:(NSString *)pin;
 - (NSDictionary *)launchMode:(NSString *)mode mbps:(unsigned)rate;

@@ -138,14 +138,14 @@
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)v { return 4; }
 - (NSInteger)tableView:(UITableView *)v numberOfRowsInSection:(NSInteger)s {
-    return s==0 || s==1 || s==3 ? 2 : 1;
+    return s==1 ? 3 : (s==0 || s==3 ? 2 : 1);
 }
 - (NSString *)tableView:(UITableView *)v titleForHeaderInSection:(NSInteger)s {
     return s==0?@"Подключение":s==1?@"Видео":s==2?@"Перед подключением":nil;
 }
 - (NSString *)tableView:(UITableView *)v titleForFooterInSection:(NSInteger)s {
     if (!s) return _message ?: @"Коснитесь имени, чтобы изменить название или IP-адрес.";
-    if (s==1) return @"Используется текущий сигнал HDMI на RM10. При 120 кадров/с запрашивается поток 1080p120 (профиль fhd120).";
+    if (s==1) return @"При 120 кадрах/с запрашивается 1080p120. Для уточнения текста нужны совместимая Prizma OS, профиль fhd120 или qft60 и битрейт от 25 Мбит/с. Без уточнения видео остаётся 4:2:0.";
     if (s==2) return @"Проверка монитора, мыши и клавиатуры на этом устройстве. Данные не передаются на RM10.";
     return nil;
 }
@@ -158,6 +158,17 @@
         cfg.image=[UIImage systemImageNamed:@"pencil"];
         cell.accessibilityIdentifier=@"connection.edit";
         cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
+    } else if (p.section==1 && p.row==2) {
+        cfg.text=@"Уточнение текста 4:2:2";
+        cfg.image=[UIImage systemImageNamed:@"textformat"];
+        UISwitch *toggle=[UISwitch new];
+        toggle.accessibilityLabel=cfg.text;
+        toggle.accessibilityIdentifier=@"connection.detail422";
+        toggle.on=_item.detail422;
+        toggle.enabled=!_pairing;
+        [toggle addTarget:self action:@selector(toggleDetail:) forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView=toggle;
+        cell.selectionStyle=UITableViewCellSelectionStyleNone;
     } else if (p.section==1) {
         cfg.text=@[@"Битрейт",@"Частота показа"][p.row];
         cfg.secondaryText=@[[NSString stringWithFormat:@"%u Мбит/с",_item.mbps],
@@ -175,14 +186,22 @@
         cfg.textProperties.color=p.section?UIColor.systemRedColor:self.view.tintColor;
         cfg.textProperties.alignment=UIListContentTextAlignmentCenter;
     }
-    cell.accessibilityTraits|=UIAccessibilityTraitButton;
+    if (!cell.accessoryView) cell.accessibilityTraits|=UIAccessibilityTraitButton;
     cfg.textProperties.numberOfLines=0;
     cfg.secondaryTextProperties.numberOfLines=0;
     cell.contentConfiguration=cfg;
     return cell;
 }
+- (void)toggleDetail:(UISwitch *)toggle {
+    if (_pairing || ![self checkCurrent]) { toggle.on=_item.detail422; return; }
+    PRConnection *changed=[_item copy];
+    changed.detail422=toggle.on;
+    [self save:changed];
+    toggle.on=_item.detail422;
+}
 - (void)tableView:(UITableView *)v didSelectRowAtIndexPath:(NSIndexPath *)p {
     [v deselectRowAtIndexPath:p animated:YES];
+    if (p.section==1 && p.row==2) return;
     if (_pairing || ![self checkCurrent]) return;
     if (!p.section && !p.row) { [self editConnection]; return; }
     if (!p.section) { [self start]; return; }

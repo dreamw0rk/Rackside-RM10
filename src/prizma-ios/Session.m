@@ -121,6 +121,7 @@ static __weak UIView *monitor;
     NSString *_host,*_mode;
     unsigned _rate,_fps;
     RNChroma _color;
+    BOOL _showingDetail;
     BOOL _audio,_started,_online,_focused,_ending,_keepAwake;
     BOOL _test,_preferLocal,_trackpad;
     unsigned _scaleMode;
@@ -401,7 +402,8 @@ static UILabel *label(UIFontTextStyle style) {
     NSString *kind=!_input.enabled?@"Просмотр":_input.directTouch?@"Касание":@"Трекпад";
     NSString *target=_canvas.superview==_pad?@"":@" · Монитор";
     NSString *latency=!_test && _latencyNote.length ? _latencyNote : @"";
-    _status.text=[NSString stringWithFormat:@"%@ · %@%@%@",_test?@"Без сети":_output ?: @"HEVC",kind,target,latency];
+    NSString *detail=(!_test && _color==RNAdaptive422) ? (_showingDetail ? @" · +4:2:2" : @" · 4:2:0") : @"";
+    _status.text=[NSString stringWithFormat:@"%@%@ · %@%@%@",_test?@"Без сети":_output ?: @"HEVC",detail,kind,target,latency];
 }
 - (void)applyScale {
     _canvas.scaleMode=_scaleMode;
@@ -553,8 +555,9 @@ static UILabel *label(UIFontTextStyle style) {
         [s refreshStatus];
     };
     [_video setDisplayFPS:_fps];
-    [_video setChroma:RNBase];
-    setAdaptive(false);
+    BOOL detail=_color==RNAdaptive422 && !_test;
+    [_video setChroma:detail ? RNAdaptive422 : RNBase];
+    setAdaptive(detail);
     atomic_store(&stopping,false);
     _keepAwake=UIApplication.sharedApplication.idleTimerDisabled;
     UIApplication.sharedApplication.idleTimerDisabled=YES;
@@ -562,6 +565,7 @@ static UILabel *label(UIFontTextStyle style) {
         @autoreleasepool {
             Control *c=[[Control alloc] initWithHost:self->_host];
             c.wantsAudio=NO;
+            c.wantsDetail422=detail;
             NSDictionary *config=c.paired && !atomic_load(&stopping)?
                 [c launchMode:@"auto" mbps:self->_rate fps:self->_fps]:nil;
             NSString *problem=config?nil:(c.problem ?: @"Проверьте сопряжение с RM10");
@@ -587,6 +591,7 @@ static UILabel *label(UIFontTextStyle style) {
                             [cur->_video takeMobileFrames:&frames gaps:&gaps bytes:&bytes];
                             RNBucket b={0};
                             [cur->_video takeBucket:&b];
+                            cur->_showingDetail=b.detailed>0;
                             double p50=RNPercentile(&b.stages[RNShown],50);
                             double p95=RNPercentile(&b.stages[RNShown],95);
                             if (p50<0) {

@@ -46,6 +46,7 @@ class Server(BaseHTTPRequestHandler):
         if route == "/launch":
             query = parse_qs(url.query)
             assert query.get("prizmaaudio") == (["1"] if mode == "audio" else None)
+            assert query.get("prizma422") == (["1"] if mode == "fhd120" else None)
             expected_mode = "1920x1080x120" if mode in ("fhd120", "auto120") else "2304x1440x60"
             assert query["appid"] == ["73"] and query["mode"] == [expected_mode]
         body = ('<root status_code="200">' + bodies[route] + '</root>').encode()

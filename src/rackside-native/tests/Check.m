@@ -189,6 +189,7 @@ int main(int argc,const char **argv) {
                     exit(0);
                 }
                 c.wantsAudio=[mode isEqual:@"audio"];
+                c.wantsDetail422=[mode isEqual:@"fhd120"];
                 BOOL highRate=[mode hasSuffix:@"120"];
                 NSString *resolution=[mode isEqual:@"auto120"] ? @"auto" :
                     [mode isEqual:@"fhd120"] ? @"1920x1080" : @"2304x1440";

@@ -31,7 +31,7 @@ void PRPresentSession(UIViewController *owner, PRConnectionStore *store, PRConne
         return;
     }
     Session *session=[[Session alloc] initWithHost:item.host mode:@"auto" rate:item.mbps fps:item.fps
-        color:RNBase audio:NO];
+        color:item.detail422 ? RNAdaptive422 : RNBase audio:NO];
     if (!session) {
         showMessage(owner,@"Prizma занята",@"Завершите сеанс в другом окне.");
         return;

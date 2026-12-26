@@ -58,8 +58,14 @@ static int measure(BOOL pipeMode) {
     [panel setFrameOrigin:NSScreen.mainScreen.frame.origin];
     panel.level=NSFloatingWindowLevel;
     [panel orderFrontRegardless];
-    Video *video=[[Video alloc] initWithLayer:layer];
+    // Preserve the historical benchmark by default. An explicit local
+    // experiment can reproduce the policy of a normal Mac session.
+    RNDisplayPolicy policy=[config[@"pacing"] integerValue];
+    if (policy<RNBaseline || policy>RNPredict) policy=RNAdaptive;
+    Video *video=[[Video alloc] initWithLayer:layer policy:policy];
     if (!video) return 25;
+    if (!pipeMode && [config[@"drawables"] integerValue]==3 && (policy==RNImmediate || policy==RNAdaptive))
+        layer.maximumDrawableCount=3;
     NSInteger limit=pipeMode ? [NSProcessInfo.processInfo.environment[@"RM10_TEST_FPS"] integerValue] :
         [config[@"displayFPS"] integerValue];
     [video setDisplayFPS:RNDisplayFPS(limit)];
@@ -149,7 +155,8 @@ static int measure(BOOL pipeMode) {
     NSMenu *_sessionMenu,*_imageMenu;
     RNSourceColor _sourceColor;
     NSMenuItem *_iccStatus;
-    NSMenuItem *_betterChroma,*_imageStatus;
+    NSMenuItem *_betterChroma,*_imageStatus,*_detail422,*_detailStatus;
+    BOOL _asked422;
     unsigned _sharpness,_scaleMode;
     BOOL _fitsPixels,_retina;
     BOOL _cancelled,_recovering,_sleeping,_didConnect,_wakeDisconnect;
@@ -234,7 +241,7 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
 - (BOOL)pendingStreamOptions {
     if (!_transportReady || _screen.typing) return NO;
     unsigned requested=RNMbps(_bitrate.selectedTag);
-    return _requestMbps && requested!=_requestMbps;
+    return (_requestMbps && requested!=_requestMbps) || (_detail422.state==NSControlStateValueOn)!=_asked422;
 }
 - (void)selectQuality:(NSInteger)tag {
     if (tag<1 || tag>5 || _management || _capture || (_working && !_transportReady)) return;
@@ -248,6 +255,8 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     NSString *rate=_requestMbps && requested!=_requestMbps ?
         [NSString stringWithFormat:@"%u → %u Мбит/с при новом сеансе",_requestMbps,requested] :
         [NSString stringWithFormat:@"Запрос до %u Мбит/с",requested];
+    if ((_detail422.state==NSControlStateValueOn)!=_asked422)
+        rate=_asked422 ? @"Остановить передачу 4:2:2 при новом сеансе" : @"Запросить 4:2:2 при новом сеансе";
     _strip.note=[NSString stringWithFormat:@"%u FPS на Mac   ·   %@   ·   %@",fps,rate,
         _screen.forwarding ? @"Управление" : @"Только просмотр"];
 }
@@ -586,6 +595,10 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
         i.toolTip=@"Adaptive Sharpening · локальный контраст";
     }
     [_imageMenu addItem:NSMenuItem.separatorItem];
+    _detail422=[_imageMenu addItemWithTitle:@"Уточнение текста 4:2:2" action:@selector(sessionPreference:) keyEquivalent:@""];
+    _detail422.representedObject=@"Detail422"; _detail422.target=self;
+    _detail422.toolTip=@"При подключении запросить цветные детали неподвижных участков. Нужна поддержка Prizma OS, прямой захват и масштаб 1:1.";
+    _detailStatus=[_imageMenu addItemWithTitle:@"Основной поток 4:2:0" action:nil keyEquivalent:@""];
     _betterChroma=[_imageMenu addItemWithTitle:@"Восстановление цветовых границ" action:@selector(sessionPreference:) keyEquivalent:@""];
     _betterChroma.representedObject=@"BetterChroma"; _betterChroma.target=self;
     _betterChroma.toolTip=@"Chroma Upsampling · для 4:2:0 и 4:2:2";
@@ -1154,6 +1167,7 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     if (_scaleMode>RNUltraHD) _scaleMode=RNRetinaAuto;
     _sharpness=(unsigned)[_profiles integerForKey:@"Sharpness"];
     if (_sharpness>75 || _sharpness%25) _sharpness=0;
+    _detail422.state=[_profiles boolForKey:@"Detail422"];
     _betterChroma.state=[_profiles boolForKey:@"BetterChroma"];
     [self applyImage];
     _profilePicker.selectedSegment=_profiles.active;
@@ -1179,7 +1193,7 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     [self applyPacing:pacing ?: [_pacingMenu itemWithTag:RNImmediate]];
     [self displayLabel];
     [self updateOptions];
-    setAdaptive(false);
+    [self resetDetail];
 }
 - (void)displayLabel {
     NSString *key=[_profiles stringForKey:@"SessionDisplay"];
@@ -1387,8 +1401,7 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     if (sender==_liveFPS || sender==_hudLimit) [_fps selectItemWithTag:[sender selectedTag]];
     if ([sender isKindOfClass:NSMenuItem.class]) [_fps selectItemWithTag:[sender tag]];
     if (sender==_hudRateLimit) [_bitrate selectItemWithTag:_hudRateLimit.selectedTag];
-    [_video setChroma:RNBase];
-    setAdaptive(false);
+    [self applyDetail];
     [_video setDisplayFPS:RNDisplayFPS(_fps.selectedTag)];
     [self updateMode];
     [_profiles update:@{@"DisplayFPS":@(RNDisplayFPS(_fps.selectedTag)),@"VideoMbps":@(RNMbps(_bitrate.selectedTag)),
@@ -1423,6 +1436,7 @@ static NSButton *symbolButton(NSView *parent,id owner,SEL action,NSString *symbo
     if (_management) return item.action==@selector(showPrizma:) ||
         ((item.action==@selector(disconnect:) || item.action==@selector(stopFromMenu:)) &&
          (_inSession || _recovering) && !_window.attachedSheet);
+    if (item==_detail422) return !_transitioning && !_screen.typing && (_transportReady || [self canChangeProfile]);
     if (item==_stripMenu || item==_lensMenu)
         return _transportReady && !_transitioning && !NSApp.modalWindow && (item!=_lensMenu || _video.hasLoupe);
     if (item.action==@selector(menuQuality:)) return _transportReady || [self canChangeProfile];
@@ -1470,9 +1484,44 @@ static NSString *distribution(RNMetric *m) {
     if (!m->count) return @"—";
     return [NSString stringWithFormat:@"%.1f/%.1f",RNPercentile(m,50),RNPercentile(m,95)];
 }
+- (void)resetDetail {
+    _asked422=NO;
+    setAdaptive(false);
+    _detailStatus.title=_detail422.state ? @"Запрос при подключении" : @"Основной поток 4:2:0";
+}
+- (void)applyDetail {
+    BOOL use=_asked422 && _detail422.state==NSControlStateValueOn;
+    [_video setChroma:use ? RNAdaptive422 : RNBase];
+    setAdaptive(use);
+}
+- (void)detailStats:(unsigned)enhanced shown:(unsigned)shown {
+    BOOL wants=_detail422.state==NSControlStateValueOn;
+    _hudColor.stringValue=@"HEVC · 4:2:0";
+    if (!wants) {
+        _detailStatus.title=_asked422 ? @"4:2:0 · уточнение выключено на Mac" : @"Основной поток 4:2:0";
+    } else if (!_asked422) {
+        _detailStatus.title=@"Запрос при переподключении";
+    } else if (shown && enhanced) {
+        _hudColor.stringValue=@"4:2:0 + детали 4:2:2";
+        _detailStatus.title=[NSString stringWithFormat:@"Детали 4:2:2 · %u из %u кадров",MIN(shown,enhanced),shown];
+    } else if (_requestMbps && _requestMbps<25) {
+        _detailStatus.title=@"4:2:0 · для деталей нужно от 25 Мбит/с";
+    } else {
+        _detailStatus.title=@"4:2:0 · нет уточнённых участков";
+    }
+    _hudColor.toolTip=_detailStatus.title;
+}
 - (void)sessionPreference:(NSMenuItem *)sender {
     sender.state=!sender.state;
     [_profiles update:@{sender.representedObject:@(sender.state==NSControlStateValueOn)}];
+    if (sender==_detail422) {
+        if (_transportReady) {
+            [self applyDetail];
+            [self detailStats:0 shown:0];
+            _noteUntil=0;
+            [self syncStrip];
+        } else [self resetDetail];
+    }
     if (sender==_betterChroma) [self applyImage];
     if (sender==_cursorMenu) _screen.localCursor=sender.state;
     if (sender==_followMac) { _macLanguage=nil; [self macLanguageChanged:nil]; }
@@ -1514,6 +1563,7 @@ static NSString *distribution(RNMetric *m) {
     _control=nil;
     _history.status=@"Соединение прервано · ожидание восстановления";
     _imageStatus.title=@"Настройки сохраняются в профиле";
+    [self resetDetail];
     _video=nil;
     _input.state=NSControlStateValueOff;
     [self input:nil];
@@ -1545,7 +1595,8 @@ static NSString *distribution(RNMetric *m) {
         atomic_store(&stopping,true);
         return;
     }
-    unsigned frames=atomic_exchange(&presented,0);
+    unsigned frames=b.shown;
+    [self detailStats:b.detailed shown:b.shown];
     unsigned gpu=atomic_exchange(&completed,0);
     BOOL shown=frames!=0;
     if (!shown) frames=gpu;
@@ -1562,7 +1613,6 @@ static NSString *distribution(RNMetric *m) {
     _copyButton.enabled=!_screen.typing;
     _stats.toolTip=[NSString stringWithFormat:@"H.265 · %@ · %.1f Мбит/с · Запрошено %u Мбит/с",format,rate,_requestMbps];
     _hudSource.stringValue=[NSString stringWithFormat:@"RM10 HDMI   ·   %@",format];
-    _hudColor.stringValue=[NSString stringWithFormat:@"H.265 · до %u Мбит/с",_requestMbps ?: RNMbps(_bitrate.selectedTag)];
     _hudFPS.stringValue=frames ? [NSString stringWithFormat:@"%.1f %@",frames/dt,shown?@"FPS":@"GPU/с"] : @"—";
     _hudRate.stringValue=[NSString stringWithFormat:@"%.1f Мбит/с",rate];
     double delay=[_video takePresentationMS];
@@ -1581,7 +1631,7 @@ static NSString *distribution(RNMetric *m) {
     _imageStatus.title=_scaleMode==2 ? (_fitsPixels?@"Масштаб 1:1":@"Вписано · увеличьте окно для 1:1") :
         RNWantsSpatial(_scaleMode) ? (_retina ? detail :
                         @"Вписано · увеличение не требуется") : @"По размеру окна";
-    _stats.toolTip=[NSString stringWithFormat:@"%@\n%@\n%@",_stats.toolTip,_history.status,_imageStatus.title];
+    _stats.toolTip=[NSString stringWithFormat:@"%@\n%@\n%@\n%@",_stats.toolTip,_history.status,_imageStatus.title,_detailStatus.title];
     if (_stripVisible) [self syncStrip];
     [_history append:(RNSample){t,{rttOK?(double)rtt:-1,rttOK?(double)variance:-1,b.gaps,
         RNPercentile(&b.stages[RNDecode],95),RNPercentile(&b.stages[RNGPU],95),RNPercentile(&b.stages[RNShown],95),
@@ -1632,6 +1682,7 @@ static NSString *distribution(RNMetric *m) {
     _control=nil;
     _history.status=@"Сеанс завершён · последние измерения";
     _imageStatus.title=@"Настройки сохраняются в профиле";
+    [self resetDetail];
     _video=nil;
     [self editingEnabled:YES];
     BOOL rejoin=_rejoinRequested && !_quitting && !_sleeping;
@@ -1863,7 +1914,8 @@ static NSString *distribution(RNMetric *m) {
     _video=v;
     [self applyImage];
     v.pointerScreen=_screen;
-    [v setChroma:RNBase];
+    c.wantsDetail422=_asked422=(_detail422.state==NSControlStateValueOn);
+    [self applyDetail];
     [v setDisplayFPS:reqFPS];
     __weak Video *active=v;
     v.sizeChanged=^(CGSize size){
@@ -1876,7 +1928,6 @@ static NSString *distribution(RNMetric *m) {
     [self editingEnabled:NO];
     _start.title=resume ? @"Отменить" : @"Подключение…";
     if (resume) _start.enabled=YES;
-    setAdaptive(false);
     _status.stringValue=@"Проверяю RM10 HDMI";
     _pendingPIN=pin;
     if (resume) [self recoveryStatus];
@@ -1915,7 +1966,7 @@ static NSString *distribution(RNMetric *m) {
                 [self updateStatusIcon];
                 self->_window.title=@"Prizma   ·   Быстрая панель ⌘J   ·   Лупа ⌘G   ·   Статистика ⌘I";
                 self->_hudSource.stringValue=@"RM10 HDMI";
-                self->_hudColor.stringValue=@"H.265";
+                [self detailStats:0 shown:0];
                 self->_hudFPS.stringValue=self->_hudRate.stringValue=self->_hudRTT.stringValue=self->_hudTime.stringValue=@"—";
                 [v takePresentationMS];
                 self->_last=nowUS()/1e6;

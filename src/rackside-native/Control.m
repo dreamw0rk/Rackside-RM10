@@ -410,6 +410,7 @@ static NSString *value(PRNode *elem,NSString *name) {
     if (RAND_bytes(key,sizeof(key))!=1) return nil;
     unsigned kid=arc4random_uniform(1u<<30);
     NSString *params=[NSString stringWithFormat:@"&appid=%d&mode=%dx%dx%d&additionalStates=1&sops=0&rikey=%@&rikeyid=%u&localAudioPlayMode=0&surroundAudioInfo=196610&corever=1",app,(int)requested.width,(int)requested.height,wireFPS,hex(key,16),kid];
+    if (self.wantsDetail422) params=[params stringByAppendingString:@"&prizma422=1"];
     if (self.wantsAudio) params=[params stringByAppendingString:@"&prizmaaudio=1"];
     PRNode *reply=[self call:@"launch" extra:params];
     if (!reply) return nil;

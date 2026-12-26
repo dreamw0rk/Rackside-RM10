@@ -70,5 +70,22 @@
         _requestMbps=150;
         [self syncStrip];
         assert(_strip.rejoin.hidden && [_strip.note containsString:@"150"]);
+        assert(!_detail422.state && !_asked422 && !self.pendingStreamOptions);
+        [self sessionPreference:_detail422];
+        assert(_detail422.state && self.pendingStreamOptions && !_strip.rejoin.hidden && !atomic_load(&adaptive));
+        assert([_profiles boolForKey:@"Detail422"] && [_detailStatus.title containsString:@"переподключении"]);
+        _asked422=YES;
+        [self applyDetail];
+        assert(atomic_load(&adaptive) && !self.pendingStreamOptions);
+        [self detailStats:0 shown:120];
+        assert(![_hudColor.stringValue containsString:@"4:2:2"]);
+        [self detailStats:85 shown:120];
+        assert([_hudColor.stringValue containsString:@"4:2:2"] && [_detailStatus.title containsString:@"85 из 120"]);
+        [self sessionPreference:_detail422];
+        assert(!atomic_load(&adaptive) && self.pendingStreamOptions && ![_hudColor.stringValue containsString:@"4:2:2"]);
+        [self resetDetail];
+        [self syncStrip];
+        assert(!self.pendingStreamOptions && _strip.rejoin.hidden);
+        puts("4:2:2 opt-in, reconnect, base fallback and measured presentation status OK");
         puts("Strip, safety guards, favorites and five OS quality presets OK");
     }

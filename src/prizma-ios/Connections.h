@@ -6,7 +6,7 @@
 @interface PRConnection : NSObject <NSCopying>
 @property(nonatomic,copy) NSString *host, *name, *mode;
 @property(nonatomic) unsigned mbps, fps;
-@property(nonatomic) BOOL adaptive, audio, favorite;
+@property(nonatomic) BOOL adaptive, audio, favorite, detail422;
 @property(nonatomic,readonly) NSString *title;
 - (instancetype)initWithHost:(NSString *)host;
 @end

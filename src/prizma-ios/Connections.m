@@ -32,6 +32,8 @@ static NSInteger number(id value) {
     _mbps=RNMbps(number(values[@"Rate"]));
     _fps=RNDisplayFPS(number(values[@"FPS"]));
     _adaptive=!number(values[@"BaseOnly"]);
+    // Never inherit the legacy adaptive default as a server opt-in.
+    _detail422=number(values[@"Detail422"])==1;
     _audio=number(values[@"HDMIAudio"])!=0;
     _favorite=number(values[@"Favorite"])!=0;
     return self;
@@ -40,7 +42,7 @@ static NSInteger number(id value) {
 - (NSDictionary *)values {
     return @{@"Host":trim(_host), @"Name":trim(_name), @"Resolution":_mode ?: @"",
              @"Rate":@(_mbps), @"FPS":@(_fps), @"BaseOnly":@(!_adaptive),
-             @"HDMIAudio":@(_audio), @"Favorite":@(_favorite)};
+             @"HDMIAudio":@(_audio), @"Favorite":@(_favorite), @"Detail422":@(_detail422)};
 }
 - (id)copyWithZone:(NSZone *)zone {
     return [[PRConnection allocWithZone:zone] initWithValues:self.values];

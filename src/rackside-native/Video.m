@@ -577,7 +577,7 @@ static CVMetalTextureRef texture(CVMetalTextureCacheRef cache,CVPixelBufferRef i
             extern void rnTestHold(CAMetalLayer *,unsigned);
             rnTestHold(self->_layer,testNumber);
 #endif
-            BOOL timed=self->_offline || self->_reserve;
+            BOOL timed=measuring || self->_reserve;
             unsigned depth=timed ? atomic_load(&self->_depth) : 2;
             BOOL pending=self->_reserve && self->_lastSubmitted>atomic_load(&self->_feedback->lastShown);
             uint64_t before=timed?nowUS():0;
@@ -588,10 +588,10 @@ static CVMetalTextureRef texture(CVMetalTextureCacheRef cache,CVPixelBufferRef i
                 frame=self->_pending;
                 self->_pending=nil;
             }
-            if (self->_offline && frame) {
+            if (measuring && frame) {
                 stamp('A',frame->number,before,0);
                 stamp('a',frame->number,acquired,drawable!=nil);
-                stamp('d',frame->number,before,depth|(pending<<4));
+                stamp('d',frame->number,before,(unsigned)self->_layer.maximumDrawableCount|(pending<<4));
             }
             if (drawable && frame) {
                 [self draw:frame drawable:drawable];
@@ -780,7 +780,7 @@ static BOOL hasMatchedTile(id<MTLBuffer> buffer) {
         if (measuring) {
             double delta=b.GPUEndTime>0 ? (b.GPUEndTime-CACurrentMediaTime())*1e6 : 0;
             uint64_t t=(uint64_t)(nowUS()+delta);
-            if (offline && b.GPUStartTime>0 && b.GPUEndTime>=b.GPUStartTime)
+            if (b.GPUStartTime>0 && b.GPUEndTime>=b.GPUStartTime)
                 stamp('K',n,t-(uint64_t)lrint(1e6*(b.GPUEndTime-b.GPUStartTime)),0);
             stamp('B',n,t,good);
             stamp('G',n,t,good>0);
@@ -827,7 +827,7 @@ static BOOL hasMatchedTile(id<MTLBuffer> buffer) {
 #if TARGET_OS_SIMULATOR
     // Simulator drawables have no presentation timestamps. GPU completion
     // still owns frame resources, so do not invent a display timestamp.
-    (void)feedback; (void)lease; (void)tiles; (void)samples;
+    (void)feedback; (void)lease; (void)tiles; (void)samples; (void)offline;
 #else
     [drawable addPresentedHandler:^(id<MTLDrawable> shown) {
         if (prediction) {
@@ -847,6 +847,10 @@ static BOOL hasMatchedTile(id<MTLBuffer> buffer) {
             uint64_t when=(uint64_t)(nowUS()+delta);
             stamp('P',n,when,enhanced);
             if (samples) @synchronized(samples) {
+                // Presentation callbacks may outlive a connection. Keep both
+                // counts on the same per-video snapshot as its timestamps.
+                ++samples->bucket.shown;
+                if (enhanced) ++samples->bucket.detailed;
                 RNPush(&samples->bucket.stages[RNShown],arrival,when);
             }
             if (samples && when>=arrival)

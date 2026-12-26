@@ -57,7 +57,7 @@ static inline bool RNQualityStep(RNQuality *q,bool enabled,bool overloaded,bool 
 
 enum { RNHost, RNAssembly, RNDecode, RNQueue, RNGPU, RNClient, RNShown, RNStages };
 typedef struct { uint32_t us[128]; unsigned count; } RNMetric;
-typedef struct { RNMetric stages[RNStages]; unsigned arrived, gaps, stalls; } RNBucket;
+typedef struct { RNMetric stages[RNStages]; unsigned arrived, gaps, stalls, shown, detailed; } RNBucket;
 static inline void RNPush(RNMetric *s,uint64_t start,uint64_t end) {
     if (end<start || end-start>5000000 || s->count>=128) return;
     s->us[s->count++]=(uint32_t)(end-start);
