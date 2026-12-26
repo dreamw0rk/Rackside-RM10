@@ -596,8 +596,10 @@ static CVMetalTextureRef texture(CVMetalTextureCacheRef cache,CVPixelBufferRef i
             if (drawable && frame) {
                 [self draw:frame drawable:drawable];
                 if (self->_reserve) {
-                    unsigned limit=rnDrawableLimit(&self->_budget,depth,frame->arrival,acquired-before,pending);
-                    if (self->_offline) stamp('r',frame->number,nowUS(),limit);
+                    BOOL fast=atomic_load(&self->_wireFPS)==120 && atomic_load(&self->_displayLimit)==120;
+                    unsigned limit=rnSelectDrawableLimit(&self->_budget,depth,frame->arrival,acquired-before,
+                        atomic_load(&self->_feedback->lastShown),pending,fast);
+                    if (measuring) stamp('r',frame->number,nowUS(),limit);
                     if (limit) {
                         // The layer is hosted by AppKit. No main-thread waits on the decoder
                         // or renderer, and no synchronous hop in the opposite direction.

@@ -3,6 +3,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import "RM10Color.h"
+#import "../Chroma444.h"
 #include "../Annex.h"
 #include <assert.h>
 
@@ -21,7 +22,8 @@ static void render(id<MTLDevice> device,id<MTLLibrary> lib,CVPixelBufferRef pic,
     size_t w=CVPixelBufferGetWidth(pic),h=CVPixelBufferGetHeight(pic);
     MTLRenderPipelineDescriptor *p=[MTLRenderPipelineDescriptor new];
     p.vertexFunction=[lib newFunctionWithName:@"plane"];
-    p.fragmentFunction=[lib newFunctionWithName:side ? @"composite422" : @"convert709"];
+    BOOL rgb=side && CVPixelBufferGetHeight(side)==h;
+    p.fragmentFunction=[lib newFunctionWithName:rgb ? @"composite444" : side ? @"composite422" : @"convert709"];
     p.colorAttachments[0].pixelFormat=MTLPixelFormatBGRA8Unorm;
     NSError *err=nil;
     id<MTLRenderPipelineState> pipeline=[device newRenderPipelineStateWithDescriptor:p error:&err];
@@ -45,7 +47,10 @@ static void render(id<MTLDevice> device,id<MTLLibrary> lib,CVPixelBufferRef pic,
     CVMetalTextureRef refs[4]={0};
     for (unsigned i=0;i<(side ? 4u : 2u);i++)
         [enc setFragmentTexture:map(cache,i<2 ? pic : side,i%2,&refs[i]) atIndex:i];
-    if (side) {
+    if (rgb) {
+        assert(mask && CVPixelBufferGetWidth(side)==w);
+        [enc setFragmentBytes:mask length:RN444MaskBytes atIndex:0];
+    } else if (side) {
         size_t count=((w+63)/64)*((h+31)/32);
         uint8_t valid[RM10MaxTiles]={0};
         assert(count<=sizeof(valid) && mask);
@@ -66,7 +71,8 @@ static void render(id<MTLDevice> device,id<MTLLibrary> lib,CVPixelBufferRef pic,
 
 int main(int argc,const char **argv) {
     @autoreleasepool {
-        assert(argc==4 || argc==6);
+        BOOL rgb=argc==7 && !strcmp(argv[6],"444");
+        assert(argc==4 || argc==6 || rgb);
         int w=atoi(argv[1]),h=atoi(argv[2]);
         assert((w==1920 && h==1080) || (w==2304 && h==1440));
         NSData *au=[NSData dataWithContentsOfFile:@(argv[3])];
@@ -89,7 +95,28 @@ int main(int argc,const char **argv) {
         if (!lib) NSLog(@"%@",err);
         assert(lib);
         render(device,lib,pic,NULL,NULL,[@(argv[3]) stringByAppendingString:@".bgra"]);
-        if (argc==6) {
+        if (rgb) {
+            NSData *au444=[NSData dataWithContentsOfFile:@(argv[4])];
+            NSData *next=[NSData dataWithContentsOfFile:@(argv[5])];
+            assert(au444.length>au.length && !memcmp(au444.bytes,au.bytes,au.length));
+            assert(inspectAU(au444.bytes,au444.length,&n) && n.suffix);
+            RNChroma444 *bridge=[[RNChroma444 alloc] initWithWide:w==2304];
+            assert(![bridge parse:au444.bytes length:au444.length-1].generation);
+            RN444Tag start=[bridge parse:au444.bytes length:au444.length];
+            RN444Tag refresh=[bridge parse:next.bytes length:next.length];
+            assert(start.generation && refresh.generation==start.generation);
+            assert(start.tiles && refresh.tiles+1==start.tiles);
+            assert([bridge parse:au444.bytes length:au444.length].generation==start.generation);
+            CVPixelBufferRef side=NULL;
+            for (int i=0;!side && i<200;i++) {
+                [NSThread sleepForTimeInterval:.005];
+                side=[bridge copyDetail:start.generation];
+            }
+            assert(side && ![bridge copyDetail:start.generation+1]);
+            assert(CVPixelBufferGetWidth(side)==(size_t)w && CVPixelBufferGetHeight(side)==(size_t)h);
+            render(device,lib,pic,side,refresh.mask,[@(argv[4]) stringByAppendingString:@".bgra"]);
+            CVPixelBufferRelease(side);
+        } else if (argc==6) {
             NSData *packet=[NSData dataWithContentsOfFile:@(argv[4])];
             NSData *refresh=[NSData dataWithContentsOfFile:@(argv[5])];
             assert(packet.length>au.length && !memcmp(packet.bytes,au.bytes,au.length));
@@ -118,6 +145,6 @@ int main(int argc,const char **argv) {
         }
         release_decoder(decoder);
         free(decoder);
-        printf("HEVC hardware decode, 420v, BT.709, %s %dx%d OK\n",argc==6 ? "convert709 + composite422" : "convert709",w,h);
+        printf("HEVC hardware decode, 420v, BT.709, %s %dx%d OK\n",rgb ? "convert709 + composite444" : argc==6 ? "convert709 + composite422" : "convert709",w,h);
     }
 }

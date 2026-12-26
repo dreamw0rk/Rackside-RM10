@@ -2,6 +2,12 @@
 
 [Native 0.3 on live HDMI](PACING.md) · [Native 0.2 benchmark and validation](METAL.md) · [Native 0.1 direct UDP and pointer latency](DIRECT.md)
 
+## Prizma 0.33 (35) · Mac presentation under load
+
+Before connecting, choose **Prizma → Показ кадров → Резервный буфер · 60/120 FPS**. This preference is saved per profile. In a 120 FPS session with a 120 FPS display limit, the renderer tracks repeated waits for a drawable. It opens a third slot temporarily and returns to two when waits subside, the presentation feedback stays late or the window expires. It still keeps only the latest decoded frame. The 60 FPS policy and the separate immediate mode are unchanged.
+
+Run the standalone test in `tests/drawable.c` with address and undefined-behavior sanitizers. The optional `tests/rgb444.py` fixture evaluates real Metal output from synthetic RGB3 and version-3 suffixes. An accepted V4L2 TRY request is insufficient for a live RGB stream.
+
 ## Prizma 0.32 (34) · Adaptive 4:2:2
 
 Open **Изображение → Уточнение текста 4:2:2** before connecting. The option is off by default and stored with the selected connection and network profile. A change to the server request during a session is pending until the next connection. Use **Переподключиться** in the session strip to apply it. Turning the option off immediately stops local compositing. Input is never enabled by the colour setting.

@@ -2215,11 +2215,13 @@ static NSString *distribution(RNMetric *m) {
     }
     _pacingMenu=[[NSMenu alloc] initWithTitle:@"Показ кадров"];
     [menu addItemWithTitle:_pacingMenu.title action:nil keyEquivalent:@""].submenu=_pacingMenu;
-    NSArray *names=@[@"Прогноз Metal · 0.10",@"Резервный буфер · 0.8",@"Полный экран Metal · 0.7",@"Display Link + VSync · 0.6",@"Display Link · 0.6",@"Адаптивный · 0.5",@"Сразу · 0.4",@"Базовый · 0.3"];
+    NSArray *names=@[@"Прогноз Metal · 0.10",@"Резервный буфер · 60/120 FPS",@"Полный экран Metal · 0.7",@"Display Link + VSync · 0.6",@"Display Link · 0.6",@"Адаптивный · 0.5",@"Сразу · 0.4",@"Базовый · 0.3"];
     for (NSInteger i=0;i<(NSInteger)names.count;++i) {
         NSMenuItem *item=[_pacingMenu addItemWithTitle:names[i] action:@selector(selectPacing:) keyEquivalent:@""];
         item.target=self;
         item.tag=RNPredict-i;
+        if (item.tag==RNReserve)
+            item.toolTip=@"При долгом ожидании кадра Metal временно использует третий буфер. Возвращается к двум, когда задержка проходит.";
     }
     [session addItem:NSMenuItem.separatorItem];
     [session addItemWithTitle:@"Завершить сеанс" action:@selector(disconnect:) keyEquivalent:@"d"].target=self;

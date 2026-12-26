@@ -15,7 +15,39 @@ static RNDrawableBudget openReserve(void) {
     return b;
 }
 
+static unsigned fastStep(RNDrawableBudget *b,unsigned depth,unsigned delta,unsigned wait,unsigned age) {
+    uint64_t arrival=b->previous+delta;
+    return rnSelectDrawableLimit(b,depth,arrival,wait,arrival>age?arrival-age:0,true,true);
+}
+static void testHighRefresh(void) {
+    RNDrawableBudget b={0};
+    for (unsigned i=0;i<480;++i)
+        assert(!fastStep(&b,2,8333,i%12 ? 100 : 13000,16666));
+    for (unsigned i=0;i<120;++i) {
+        assert(!fastStep(&b,2,1800,10000,8333));
+        assert(!fastStep(&b,2,14866,10000,8333));
+    }
+    assert(!fastStep(&b,2,100000,0,0));
+    assert(!fastStep(&b,2,8333,8900,20000));
+    assert(!fastStep(&b,2,16666,13000,20000)); // superseded arrival
+    assert(fastStep(&b,2,8333,8300,20000)==3);
+    assert(!fastStep(&b,2,8333,8200,20000)); // awaiting AppKit
+    for (unsigned i=1;i<=6;++i)
+        assert(fastStep(&b,3,8333,2200,60000)==(i==6 ? 2u : 0u));
+    for (unsigned i=0;i<18;++i) assert(!fastStep(&b,2,8333,16000,18000));
+    for (unsigned i=1;i<=6;++i)
+        assert(fastStep(&b,2,8333,6800,18000)==(i==6 ? 3u : 0u));
+    for (unsigned i=1;i<=12;++i)
+        assert(fastStep(&b,3,8333,0,12000)==(i==12 ? 2u : 0u));
+    for (unsigned i=0;i<7;++i) assert(!fastStep(&b,2,8333,8500,13000));
+    assert(fastStep(&b,2,8333,8500,13000)==3);
+    assert(!rnSelectDrawableLimit(&b,2,b.previous+16667,0,0,false,false));
+    assert(rnSelectDrawableLimit(&b,3,b.previous+16667,0,0,false,false)==2);
+    assert(!b.fast && !b.pressure);
+}
+
 int main(void) {
+    testHighRefresh();
     RNDrawableBudget b={0};
     for(int i=0;i<500;i++){
         assert(!step(&b,2,16683,12000,true));

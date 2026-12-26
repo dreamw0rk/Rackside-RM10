@@ -162,6 +162,7 @@ def compile_probe(out):
             "-I",
             ADAPTER / "enhanced",
             ROOT / "tests/SDR.m",
+            ROOT / "Chroma444.m",
             "-framework",
             "Metal",
             "-framework",
