@@ -12,6 +12,10 @@ The streaming core is moonlight-common-c at revision 268247a0165e806bfd842b4adb2
 
 The main decoder requests hardware VideoToolbox, passes NV12 via CoreVideo textures to Metal and keeps only the latest pending picture. The common four-byte Annex B slice layout is repacked in place after fragment assembly. Three-byte prefixes and discontinuous slices have a separate conversion path. Native 0.2 compares decoded blocks on the GPU and reconstructs chroma while rendering. Both VideoToolbox surfaces remain GPU inputs. The default shader uses a vertex-only prepass with no rasterization. A compute pipeline and the CPU reference are fallbacks. See the shared [Adaptive 4:2:2 adapter](../../research/rm10-612/dual422/enhanced/RM10Color.h). A delayed residual is only applied to matching 64 × 32 blocks of consecutive frames. Generation mismatch, missing detail or a malformed grid leaves the base picture available.
 
+### SDR and detail regression
+
+Run `python3 -IB tests/sdr.py` on Apple Silicon with Xcode, NumPy and FFmpeg (libx265 and ffprobe). Add `--stream ../../../Prizma-Stream` to test the Rust worker, HEVC suffix, actual RM10Color decoder and Metal compositor together. The optional `--charts /path/to/output` exports the synthetic 1:1 PNGs and measured samples. The test runs offscreen without a board or user profile. It does not enable colour refinement on the device.
+
 ## Previous builds and lab notes
 
 ## Prizma 0.30 for Mac
