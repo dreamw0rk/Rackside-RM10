@@ -1,0 +1,41 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!doctype html><html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#122e36">
+<link rel="icon" type="image/svg+xml" href="/mark.svg"><link rel="stylesheet" href="/style.css">
+<title>Prizma Admin · GL-RM10</title><script src="/app.js" defer></script>
+</head><body>
+<aside>
+ <div class="brand"><img src="/mark.svg" width="37" height="37" alt="">Prizma <span>Admin</span></div>
+ <div class="navlabel">Управление</div>
+ <nav id="nav" aria-label="Разделы панели"></nav>
+ <div class="spacer"></div>
+ <section class="side_device"><div class="overline">Устройство</div><strong><i id="dot"></i> GL-RM10</strong><div id="addr" class="mono">Подключение…</div><div id="platform"></div></section>
+ <button class="external" id="external" hidden>Открыть в браузере</button>
+ <div class="side_local" id="local"></div>
+</aside>
+<main>
+ <header>
+  <div class="heading"><span class="mini"><img src="/mark.svg" width="23" height="23" alt="">Prizma Admin</span><h1 id="title">Обзор</h1><span id="status" class="badge">Подключение</span></div>
+  <div class="tools">
+   <label class="period"><span>Обновление</span><select id="interval" aria-label="Частота обновления"><option value="5">5 с</option><option value="10">10 с</option><option value="30">30 с</option><option value="0">Вручную</option></select></label>
+   <button id="refresh" class="icon" title="Обновить данные" aria-label="Обновить данные"></button>
+   <button id="theme" class="icon" title="Сменить тему" aria-label="Сменить тему"></button>
+  </div>
+ </header>
+ <div id="warn" role="alert" hidden></div>
+ <section id="view" aria-label="Данные устройства">
+   <div class="skeleton"><div></div><div></div><div></div></div><p>Запрашиваю данные GL-RM10…</p>
+ </section>
+ <footer><span id="stamp"></span><button class="text" id="logout" hidden>Завершить сеанс</button></footer>
+</main>
+<div role="status" id="toast" hidden></div>
+<dialog id="modal" aria-labelledby="prompt"><form id="confirm">
+ <h2 id="prompt">Подтверждение</h2><p id="reason"></p>
+ <div id="pair" hidden><label for="pin">PIN из приложения клиента</label>
+ <input id="pin" name="pin" inputmode="numeric" autocomplete="off" type="password" pattern="[0-9]{4}" maxlength="4" placeholder="4 цифры"></div>
+ <div class="buttons"><button type="button" id="dismiss">Отмена</button><button type="submit" class="primary" id="submit">Применить</button></div>
+</form></dialog>
+<noscript>Для панели требуется JavaScript.</noscript>
+</body></html>

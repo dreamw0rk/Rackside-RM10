@@ -10,6 +10,7 @@
 - (instancetype)initWithDevice:(id<MTLDevice>)device library:(id<MTLLibrary>)lib;
 - (id<MTLTexture>)prepare:(id<MTLTexture>)output source:(CGSize)size;
 - (void)encode:(id<MTLCommandBuffer>)buf to:(id<MTLTexture>)output;
+- (void)encode:(id<MTLCommandBuffer>)buf to:(id<MTLTexture>)output interactive:(BOOL)interactive;
 @end
 @implementation RNSpatial {
     id<MTLFXSpatialScaler> _fx;
@@ -58,14 +59,19 @@
     return _input;
 }
 - (void)encode:(id<MTLCommandBuffer>)buf to:(id<MTLTexture>)output {
-    [_fx encodeToCommandBuffer:buf];
+    [self encode:buf to:output interactive:NO];
+}
+- (void)encode:(id<MTLCommandBuffer>)buf to:(id<MTLTexture>)output interactive:(BOOL)interactive {
+    // Both paths sample this frame. Keep the MetalFX scaler and its
+    // allocations warm, but skip its pass during a burst of input.
+    if (!interactive) [_fx encodeToCommandBuffer:buf];
     MTLRenderPassDescriptor *pass=[MTLRenderPassDescriptor renderPassDescriptor];
     pass.colorAttachments[0].texture=output;
     pass.colorAttachments[0].loadAction=MTLLoadActionDontCare;
     pass.colorAttachments[0].storeAction=MTLStoreActionStore;
     id<MTLRenderCommandEncoder> enc=[buf renderCommandEncoderWithDescriptor:pass];
     [enc setRenderPipelineState:_copy];
-    [enc setFragmentTexture:_scaled ?: _input atIndex:0];
+    [enc setFragmentTexture:interactive ? _input : (_scaled ?: _input) atIndex:0];
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [enc endEncoding];
 }

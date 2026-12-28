@@ -7,7 +7,7 @@ This repository holds code under more than one licence. Each file's licence is l
 | :--- | :--- |
 | Our own code and documents except the components listed below: `src/`, `scripts/`, `config/`, `docs/`, `transition/`, `research/`, the board files in `os/board/` | [PolyForm Shield 1.0.0](LICENSES/LicenseRef-PolyForm-Shield-1.0.0.md) |
 | Prizma Apple clients (`src/rackside-native`, `src/prizma-ios`), except the Prizma Admin bridge | [GPL-3.0-or-later](LICENSES/GPL-3.0-or-later.txt) |
-| Prizma Admin helper (`src/rackside-native/device_bridge.py`) | [AGPL-3.0-or-later](LICENSES/AGPL-3.0-or-later.txt) |
+| Prizma Admin panel (`src/prizma-admin`) and helper (`src/rackside-native/device_bridge.py`) | [AGPL-3.0-or-later](LICENSES/AGPL-3.0-or-later.txt) |
 | Five shared colour headers in `research/rm10-612` (`dual422/{extension,residual,vt422}.h` and `dual444/{planes,wire}.h`) | [GPL-2.0-only](LICENSES/GPL-2.0-only.txt) OR [GPL-3.0-or-later](LICENSES/GPL-3.0-or-later.txt) |
 | Version 2 lab files and patches individually listed in REUSE.toml | [GPL-2.0-only](LICENSES/GPL-2.0-only.txt) |
 | Changes to the Linux kernel and its drivers: `patches/kernel`, `patches/linux`, `patches/aic8800` | [GPL-2.0-only](LICENSES/GPL-2.0-only.txt), as the kernel |

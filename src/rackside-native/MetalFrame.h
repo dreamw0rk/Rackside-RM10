@@ -38,6 +38,9 @@
     uint8_t mask[RM10MaxMask];
     uint32_t number, generation;
     uint64_t arrival;
+#if !TARGET_OS_IOS
+    uint64_t flowID;
+#endif
     unsigned matched;
     BOOL chroma444;
     id<MTLBuffer> valid;

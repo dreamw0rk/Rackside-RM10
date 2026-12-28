@@ -7,7 +7,10 @@ static NSString *const playbackKey=@"PrizmaPlaybackByHostV1";
 static NSString *const selectionKey=@"PrizmaSelectedHostV1";
 static NSArray<NSString *> *profileKeys(void) { return @[@"home",@"vpn",@"external"]; }
 static NSArray<NSString *> *playbackKeys(void) {
-    return @[@"HDMIMode",@"DisplayFPS",@"VideoMbps",@"ChromaMode",@"Detail422",@"BaseOnly",@"HDMIAudio"];
+    // An expected PC layout belongs to the destination, unlike the Mac's
+    // preferred shortcut and paste behavior. Unknown is distinct from EN.
+    return @[@"HDMIMode",@"DisplayFPS",@"VideoMbps",@"ChromaMode",@"Detail422",@"BaseOnly",@"HDMIAudio",
+             @"TypingRussian",@"LayoutUncertain"];
 }
 static NSDictionary *defaultPlayback(NSString *key) {
     return @{@"HDMIMode":[key isEqual:@"external"] ? @"display" : @"auto",
@@ -27,10 +30,10 @@ static NSDictionary *preferences(id source) {
         if ([value isKindOfClass:NSString.class]) result[key]=value;
     }
     for (NSString *key in @[@"DisplayFPS",@"VideoMbps",@"ChromaMode",@"Detail422",@"BaseOnly",
-            @"EnterFullscreen",@"ViewOnly",@"Reconnect",@"AutoQuality",@"LocalCursor",
+            @"EnterFullscreen",@"ViewOnly",@"Reconnect",@"AutoQuality",@"LocalCursor",@"FastPointer",
             @"HDMIAudio",@"MacShortcuts",@"ReverseScroll",@"NoMomentum",@"ScrollPercent",@"Pacing",
-            @"SourceColor",@"ScaleMode",@"Sharpness",@"BetterChroma",@"AdaptiveBitrate",
-            @"KeySet",@"TypingRussian",@"TypingMethod",@"TypingRate",
+            @"SourceColor",@"ScaleMode",@"Sharpness",@"BetterChroma",@"TextColor",@"FastMotion",@"AdaptiveBitrate",
+            @"KeySet",@"TypingRussian",@"LayoutUncertain",@"TypingMethod",@"TypingRate",
             @"LayoutShortcut",@"FollowMacLayout",@"QuickPaste"]) {
         id value=[source objectForKey:key];
         if ([value isKindOfClass:NSNumber.class]) result[key]=value;
@@ -141,6 +144,13 @@ static NSDictionary *preferences(id source) {
         NSDictionary *values=preferences(source);
         NSMutableDictionary *settings=[defaultPlayback(key) mutableCopy];
         for (NSString *field in playbackKeys()) if (values[field]) settings[field]=values[field];
+        // Older versions stored one expectation per profile. Do not assign
+        // this guess to multiple saved computers during the first load.
+        if (!settings[@"TypingRussian"] && [host isEqual:_profiles[key][@"Host"]] &&
+            _store.connections.count==1 && _profiles[key][@"TypingRussian"]) {
+            settings[@"TypingRussian"]=_profiles[key][@"TypingRussian"];
+            settings[@"LayoutUncertain"]=_profiles[key][@"LayoutUncertain"] ?: @NO;
+        }
         result[key]=[settings copy];
     }
     return [result copy];
@@ -167,7 +177,15 @@ static NSDictionary *preferences(id source) {
             if (host) [_defaults setObject:host forKey:selectionKey];
             else [_defaults removeObjectForKey:selectionKey];
         }
-        if (host) _playback[host]=_playback[old];
+        if (host) {
+            NSMutableDictionary *moved=[_playback[old] mutableCopy];
+            for (NSString *key in profileKeys()) {
+                NSMutableDictionary *values=[moved[key] mutableCopy];
+                if (values[@"TypingRussian"]) values[@"LayoutUncertain"]=@YES;
+                if (values) moved[key]=[values copy];
+            }
+            if (moved) _playback[host]=[moved copy];
+        }
         [_playback removeObjectForKey:old];
         [self save];
     }

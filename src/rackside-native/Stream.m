@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #import "Native.h"
 #include <arpa/inet.h>
+#include <errno.h>
 #include <pthread/qos.h>
 #include <unistd.h>
 #if TARGET_OS_IOS || RN_HDMI_AUDIO
@@ -8,6 +9,18 @@
 #endif
 
 #if !TARGET_OS_IOS
+#include "VideoIngress.h"
+#include "DecodeQueue.h"
+static void ingressTime(unsigned n,uint64_t when,unsigned us) {
+    stamp('u',n,when,us);
+}
+// LiStartConnection is serialized. Remember the stage without storing
+// the RTSP URL, request, response, or pairing details.
+static atomic_bool rtspTimeout;
+static void failedStage(int stage, int code) {
+    atomic_store(&rtspTimeout,stage==STAGE_RTSP_HANDSHAKE && code==ETIMEDOUT);
+}
+BOOL PZRTSPTimeout(void) { return atomic_load(&rtspTimeout); }
 void PZSetAudioMuted(BOOL muted) {
 #if RN_HDMI_AUDIO
     atomic_store(&pzAudioMuted,muted);
@@ -46,6 +59,13 @@ static int setup(int codec,int w,int h,int rate,void *ctx,int flags) {
 static int receive(PDECODE_UNIT unit) {
     if (!atomic_exchange_explicit(&receiveQoS,true,memory_order_relaxed))
         pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0);
+#if !TARGET_OS_IOS
+    if (measuring && unit->enqueueTimeUs) {
+        uint64_t now=LiGetMicroseconds();
+        if (now>=unit->enqueueTimeUs && now-unit->enqueueTimeUs<UINT32_MAX)
+            stamp('q',unit->frameNumber,nowUS(),(unsigned)(now-unit->enqueueTimeUs));
+    }
+#endif
     @autoreleasepool { return [sink receive:unit]; }
 }
 #if !(TARGET_OS_IOS || RN_HDMI_AUDIO)
@@ -86,7 +106,12 @@ static int connectToHost(NSDictionary *p, void (^connected)(void),void (^disconn
         if (![p[key] isKindOfClass:NSString.class]) return 21;
     NSData *key=[[NSData alloc] initWithBase64EncodedString:p[@"key"] options:0];
     int seconds=[p[@"seconds"] intValue];
-    if (key.length!=16 || ![p[@"url"] hasPrefix:@"rtsp"] || (measuring && (seconds<3 || seconds>90)))
+#ifdef PRIZMA_RGB_SOAK
+    const int measurementLimit=700;
+#else
+    const int measurementLimit=90;
+#endif
+    if (key.length!=16 || ![p[@"url"] hasPrefix:@"rtsp"] || (measuring && (seconds<3 || seconds>measurementLimit)))
         return 21;
     STREAM_CONFIGURATION c;
     SERVER_INFORMATION s;
@@ -121,9 +146,23 @@ static int connectToHost(NSDictionary *p, void (^connected)(void),void (^disconn
     memcpy(c.remoteInputAesIv,&kid,4);
     cb.connectionTerminated=ended;
     cb.stageStarting=starting;
+#if !TARGET_OS_IOS
+    cb.stageFailed=failedStage;
+#endif
     video.setup=setup;
     video.submitDecodeUnit=receive;
-    video.capabilities=CAPABILITY_DIRECT_SUBMIT|CAPABILITY_REFERENCE_FRAME_INVALIDATION_HEVC;
+    video.capabilities=CAPABILITY_REFERENCE_FRAME_INVALIDATION_HEVC;
+#if TARGET_OS_IOS
+    video.capabilities|=CAPABILITY_DIRECT_SUBMIT;
+#else
+    // Let Moonlight's bounded decoder thread own VideoToolbox setup.
+    // Never stall the RTP reader while creating the first decode session.
+    RNSetIngressObserver(measuring ? ingressTime : NULL);
+    RNConfigureDecoderBurst(c.fps==120 && [sink usesBurstQueue]);
+#ifdef PRIZMA_RGB_SOAK
+    if (measuring && getenv("PRIZMA_TEST_DIRECT")) video.capabilities|=CAPABILITY_DIRECT_SUBMIT;
+#endif
+#endif
 #if TARGET_OS_IOS || RN_HDMI_AUDIO
     audioRequested=!measuring && [p[@"audio"] boolValue];
     audio.init=RNAudioSetup;
@@ -151,10 +190,20 @@ static int connectToHost(NSDictionary *p, void (^connected)(void),void (^disconn
     }
     if (disconnecting) dispatch_sync(dispatch_get_main_queue(),disconnecting);
     LiStopConnection();
+#if !TARGET_OS_IOS
+    if (measuring) {
+        RNQueueCounts report=RNTakeQueueCounts();
+        stamp('j',0,nowUS(),report.admitted);
+        stamp('j',1,nowUS(),report.refused);
+    }
+#endif
     return atomic_load(&failure) ? 28 : 0;
 }
 int play(Video *video,NSDictionary *params,void (^connected)(void),void (^disconnecting)(void)) {
     atomic_store(&failure,0);
+#if !TARGET_OS_IOS
+    atomic_store(&rtspTimeout,false);
+#endif
     sink=video;
     int rc=measuring && params[@"pipe"] ? pipeStream() : measuring && params[@"sample"] ? sample(params[@"sample"]) :
         connectToHost(params,connected,disconnecting);

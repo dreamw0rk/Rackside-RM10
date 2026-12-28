@@ -9,7 +9,7 @@ typedef NS_ENUM(NSInteger,RNConnectionAction) {
 
 @interface RNConnectionSidebar : NSView <NSSearchFieldDelegate>
 @property(nonatomic,copy) void (^action)(RNConnectionAction,PRConnection *);
-@property(nonatomic,strong) NSButton *deviceButton;
+@property(nonatomic,strong) NSButton *deviceButton,*commandsButton;
 @property(nonatomic,getter=isEnabled) BOOL enabled;
 - (void)reload:(NSArray<PRConnection *> *)items;
 - (void)highlight:(NSString *)host;

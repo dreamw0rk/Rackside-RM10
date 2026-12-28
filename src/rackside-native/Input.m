@@ -2,6 +2,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import "Native.h"
 #import "Surface.h"
+#import "agent/Input.h"
 #include <Carbon/Carbon.h>
 #include <IOKit/hidsystem/IOLLEvent.h>
 
@@ -36,12 +37,16 @@ static BOOL sendVK(unsigned code,bool down,char flags) {
 static BOOL releaseVK(unsigned code,char flags) {
     return sendVK(code,false,flags) || sendVK(code,false,flags);
 }
-static void sendKey(unsigned k,bool down,char flags) {
-    if (down) sendVK(vk[k],true,flags);
-    else releaseVK(vk[k],flags);
+static BOOL sendKey(unsigned k,bool down,char flags) {
+    return down ? sendVK(vk[k],true,flags) : releaseVK(vk[k],flags);
+}
+static BOOL sendButton(int button,BOOL down) {
+    if (down) return LiSendMouseButtonEvent(BUTTON_ACTION_PRESS,button)==0;
+    return LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE,button)==0 ||
+           LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE,button)==0;
 }
 @implementation Screen {
-    BOOL _keys[128], _buttons[6];
+    BOOL _keys[128], _buttons[6], _maybeLayout;
     RNTypingPlan *_typingPlan;
     NSTimer *_typingTimer;
     CATextLayer *_typingBadge;
@@ -50,8 +55,12 @@ static void sendKey(unsigned k,bool down,char flags) {
     BOOL _changedLayout;
     NSTimeInterval _typingInterval;
     double _dx,_dy;
+    RNPoint _lastSent;
+    uint64_t _sentAt;
     RNPointerTrail _trail;
-    RNPointerKind _pointerKind;
+    RNMotionHistory _motion;
+    RNArrowHistory _arrow;
+    uint64_t _lastHover;
     NSTrackingArea *_pointerArea;
 }
 - (void)updateTrackingAreas {
@@ -76,50 +85,116 @@ static void sendKey(unsigned k,bool down,char flags) {
 }
 - (BOOL)resignFirstResponder { [self releaseAll]; [self syncMouseCoalescing]; return YES; }
 - (void)setForwarding:(BOOL)forwarding {
-    if (!forwarding) [self releaseAll];
+    if (!forwarding) {
+        [self releaseAll];
+        self.measurePointer=NO;
+    }
     _forwarding=forwarding;
     [self syncMouseCoalescing];
     [self.window invalidateCursorRectsForView:self];
 }
 - (void)clearPointer {
-    @synchronized(self) { RNResetTrail(&_trail); }
-    if (_pointerKind) {
-        _pointerKind=RNRemotePointer;
-        [self.window invalidateCursorRectsForView:self];
+    _sentAt=0;
+    @synchronized(self) {
+        RNResetTrail(&_trail);
+        _arrow=(RNArrowHistory){0};
+        _lastHover=0;
     }
 }
 - (void)setVideoSize:(CGSize)size {
-    if (!CGSizeEqualToSize(size,_videoSize)) { [self cancelTyping]; [self clearPointer]; }
+    if (!CGSizeEqualToSize(size,_videoSize)) {
+        [self cancelTyping]; [self clearPointer];
+        @synchronized(self) { _motion=(RNMotionHistory){0}; }
+    }
     _videoSize=size;
     [self.window invalidateCursorRectsForView:self];
 }
-// Called on the render queue. Only plain data is accessed under the lock.
-- (unsigned)pointerTargets:(RNPoint *)out size:(CGSize)size epoch:(uint64_t *)epoch {
+- (void)setFastPointer:(BOOL)enabled {
+    if (_fastPointer==enabled) return;
+    // Start a fresh comparison without synthesizing input or dropping
+    // held buttons. Clear the epoch first so old callbacks cannot leak in.
+    [self clearPointer];
     @synchronized(self) {
-        *epoch=_trail.epoch;
-        return RNReadTrail(&_trail,out,size.width,size.height,nowUS());
+        _fastPointer=enabled;
+        _motion=(RNMotionHistory){0};
     }
 }
-- (void)pointerMatch:(RNPointerKind)kind epoch:(uint64_t)epoch {
-    NSAssert(NSThread.isMainThread,@"AppKit thread");
-    if (_trail.epoch!=epoch || !_trail.count || !_localCursor || !_forwarding ||
-        kind==_pointerKind) return;
-    _pointerKind=kind;
-    [self.window invalidateCursorRectsForView:self];
+- (void)cursorProbe:(RNArrowLocation)location kind:(RNPointerKind)kind local:(BOOL)local tracking:(BOOL)tracking
+             epoch:(uint64_t)epoch arrival:(uint64_t)arrival {
+    @synchronized(self) {
+        if (_trail.epoch!=epoch || arrival<=_arrow.received || !_localCursor || _agentHasPointer) return;
+        RNObservePointer(&_arrow,location,kind,arrival);
+        if (tracking && _measurePointer && _motion.checked<UINT_MAX) {
+            ++_motion.checked;
+            if (local) ++_motion.local;
+        }
+    }
+}
+- (void)setMeasurePointer:(BOOL)enabled {
+    enabled=enabled && _forwarding && !_agentHasPointer;
+    if (_measurePointer==enabled) return;
+    @synchronized(self) {
+        _measurePointer=enabled;
+        _motion=(RNMotionHistory){0};
+    }
+    [self clearPointer];
+}
+- (void)setAgentHasPointer:(BOOL)agent {
+    if (agent && !_agentHasPointer) self.measurePointer=NO;
+    if (_agentHasPointer!=agent) [self clearPointer];
+    @synchronized(self) { _agentHasPointer=agent; }
+}
+- (RNMotionReading)motionReading {
+    RNMotionHistory copy;
+    @synchronized(self) { copy=_motion; }
+    return RNMotionRead(&copy,nowUS());
+}
+// Called on Metal queues. Do not touch AppKit or retain an image in these methods.
+- (void)recordTrip:(RNPointerTrip)trip epoch:(uint64_t)epoch {
+    @synchronized(self) {
+        if (_measurePointer && _trail.epoch==epoch) RNMotionCommit(&_motion,trip);
+    }
+}
+- (unsigned)pointerTargets:(RNPoint *)out size:(CGSize)size epoch:(uint64_t *)epoch
+                   arrival:(uint64_t)arrival timing:(RNPointerBatch *)timing {
+    @synchronized(self) {
+        *epoch=_trail.epoch;
+        uint64_t now=nowUS();
+        unsigned count=RNReadTrail(&_trail,out,size.width,size.height,now);
+        *timing=(RNPointerBatch){0};
+        // Only free manual motion is eligible. Do not relocate during a
+        // click, scroll, drag, agent operation, stale frame or idle period.
+        timing->cover=count && _localCursor && !_agentHasPointer && _lastHover &&
+            now>=_lastHover && now-_lastHover<=130000 &&
+            now>=arrival && now-arrival<=130000;
+        timing->fast=timing->cover && _fastPointer;
+        if (timing->cover && now>=_arrow.received && now-_arrow.received<=RNArrowLifeUS) {
+            timing->signature=RNArrowSignature(&_arrow,now);
+            timing->priorKind=_arrow.kind;
+            timing->reference=_arrow.sample;
+        }
+        if (_measurePointer) {
+            timing->track=count && _motion.lastMotion && now>=_motion.lastMotion &&
+                now-_motion.lastMotion<=RNMotionDeadlineUS;
+            RNPrepareMotion(timing,&_trail,count,arrival,now);
+            if (timing->enabled && _motion.probed<UINT_MAX) _motion.probed++;
+        }
+        return timing->cover || timing->enabled ? count : 0;
+    }
+}
+- (unsigned)pointerTargets:(RNPoint *)out size:(CGSize)size epoch:(uint64_t *)epoch {
+    RNPointerBatch batch;
+    return [self pointerTargets:out size:size epoch:epoch arrival:nowUS() timing:&batch];
 }
 - (void)setLocalCursor:(BOOL)enabled {
     [self clearPointer];
-    _localCursor=enabled;
+    @synchronized(self) { _localCursor=enabled; }
     [self.window invalidateCursorRectsForView:self];
 }
 - (NSCursor *)videoCursor {
-    if (_localCursor) {
-        if (_pointerKind==RNArrow) return NSCursor.arrowCursor;
-        if (_pointerKind==RNBeam) return NSCursor.IBeamCursor;
-        if (_pointerKind==RNCross) return NSCursor.crosshairCursor;
-    }
-    // HDMI still contains its own pointer on a miss. Scope the transparent
-    // cursor to this view only. Never hide the pointer process-wide.
+    // A single video frame owns both the original and any relocated
+    // silhouette. Never toggle a second AppKit pointer from GPU callbacks.
+    // This transparency is scoped to active video cursor rects only.
     static NSCursor *remote;
     static dispatch_once_t once;
     dispatch_once(&once,^{
@@ -133,6 +208,7 @@ static void sendKey(unsigned k,bool down,char flags) {
 }
 - (void)setCursorExclusion:(NSRect)rect {
     if (NSEqualRects(rect,_cursorExclusion)) return;
+    [self clearPointer];
     _cursorExclusion=rect;
     [self.window invalidateCursorRectsForView:self];
 }
@@ -189,7 +265,11 @@ static void sendKey(unsigned k,bool down,char flags) {
     if (timer!=_typingTimer || !_typingPlan) return;
     if (![self active] || atomic_load(&stopping)) { [self cancelTyping]; return; }
     RNTypingStep step=[_typingPlan step:_stepIndex];
-    if (![self sendChord:step.chord]) { [self cancelTyping]; return; }
+    if (![self sendChord:step.chord]) {
+        // A refused key-up cannot tell us whether the OS already toggled.
+        if (step.change) _changedLayout=YES;
+        [self cancelTyping]; return;
+    }
     if (step.change) _changedLayout=!_changedLayout;
     else _typed++;
     if (++_stepIndex==_typingPlan.count) { [self endTyping:YES]; return; }
@@ -220,10 +300,11 @@ static void sendKey(unsigned k,bool down,char flags) {
 }
 - (void)releaseAll {
     [self cancelTyping];
+    _maybeLayout=NO;
     [self clearPointer];
     for (unsigned i=0;i<128;i++) if (_keys[i]) { sendKey(i,false,0); _keys[i]=NO; }
     for (unsigned i=1;i<=5;i++) if (_buttons[i]) {
-        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE,i); _buttons[i]=NO;
+        sendButton(i,NO); _buttons[i]=NO;
     }
     _dx=_dy=0;
 }
@@ -258,10 +339,19 @@ static void sendKey(unsigned k,bool down,char flags) {
     }
     return ok;
 }
+// Unlike the explicit layout command or a typing plan, customizable
+// shortcuts do not establish the resulting language on the remote PC.
+- (BOOL)sendShortcut:(RNChord)chord {
+    BOOL sent=[self sendChord:chord];
+    if (chord.vk==32 && (chord.modifiers==MODIFIER_META ||
+        (_layoutShortcut==RNCtrlSpace && chord.modifiers==MODIFIER_CTRL)) && _layoutUncertain)
+        _layoutUncertain();
+    return sent;
+}
 - (BOOL)remoteCommand:(RNRemoteCommand)action {
     if (![self active]) return NO;
     if (action==RNLocalRelease) { [self releaseAll]; return YES; }
-    return !_typingPlan && [self sendChord:RNSystemChord(action)];
+    return !_typingPlan && [self sendShortcut:RNSystemChord(action)];
 }
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     if (event.type==NSEventTypeKeyDown && [self active]) {
@@ -293,7 +383,7 @@ static void sendKey(unsigned k,bool down,char flags) {
         if (flags==(NSEventModifierFlagOption|NSEventModifierFlagCommand) && event.keyCode<128 && vk[event.keyCode]) {
             // Match the physical key even when the Mac itself uses Cyrillic.
             for (NSArray *row in _shortcutRows) if ([row[0] intValue]==vk[event.keyCode]) {
-                if (!event.isARepeat && ![self sendChord:RNRowChord(row)]) NSBeep();
+                if (!event.isARepeat && ![self sendShortcut:RNRowChord(row)]) NSBeep();
                 return YES;
             }
         }
@@ -307,15 +397,18 @@ static void sendKey(unsigned k,bool down,char flags) {
     return [super performKeyEquivalent:event];
 }
 - (void)keyDown:(NSEvent *)e {
+    _maybeLayout=NO;
     if (_typingPlan) { [self cancelTyping]; return; }
     unsigned k=e.keyCode;
     if (![self active] || e.isARepeat || (e.modifierFlags&NSEventModifierFlagCommand) ||
         k>=128 || !vk[k] || _keys[k]) return;
-    sendKey(k,true,modifiers(e.modifierFlags)); _keys[k]=YES;
+    _keys[k]=sendKey(k,true,modifiers(e.modifierFlags));
+    if (_keys[k] && k==49 && _layoutShortcut==RNCtrlSpace &&
+        modifiers(e.modifierFlags)==MODIFIER_CTRL && _layoutUncertain) _layoutUncertain();
 }
 - (void)keyUp:(NSEvent *)e {
     unsigned k=e.keyCode;
-    if (k<128 && _keys[k]) { sendKey(k,false,modifiers(e.modifierFlags)); _keys[k]=NO; }
+    if (k<128 && _keys[k] && sendKey(k,false,modifiers(e.modifierFlags))) _keys[k]=NO;
 }
 - (void)flagsChanged:(NSEvent *)e {
     // A quick paste starts on V-down while Command is still pressed.
@@ -340,10 +433,51 @@ static void sendKey(unsigned k,bool down,char flags) {
         default: return;
     }
     BOOL down=(f&pairMask) ? (f&devMask)!=0 : ((f&flag) && !_keys[k]);
-    if (_keys[k]!=down) { sendKey(k,down,modifiers(f)); _keys[k]=down; }
+    if (_keys[k]!=down && sendKey(k,down,modifiers(f))) {
+        _keys[k]=down;
+        BOOL layoutChord=(_layoutShortcut==RNAltShift && modifiers(f)==(MODIFIER_ALT|MODIFIER_SHIFT)) ||
+            (_layoutShortcut==RNCtrlShift && modifiers(f)==(MODIFIER_CTRL|MODIFIER_SHIFT));
+        if (!down && _maybeLayout && !layoutChord && _layoutUncertain) _layoutUncertain();
+        _maybeLayout=down && layoutChord;
+    }
 }
-- (BOOL)position:(NSEvent *)e {
-    if (![self active]) return NO;
+// Keep every changed pixel. Avoid requeueing the same absolute point on
+// every trackpad tick. Always anchor a new press, and refresh after 100 ms.
+- (BOOL)transmitX:(int)x y:(int)y force:(BOOL)force motion:(BOOL)motion {
+    CGSize size=self.videoSize;
+    uint64_t t=nowUS();
+    BOOL hover=motion && !_agentHasPointer && !_typingPlan && !_buttons[1] &&
+        !_buttons[2] && !_buttons[3] && !_buttons[4] && !_buttons[5];
+    if (!hover && _lastHover) @synchronized(self) {
+        _lastHover=0;
+        _arrow=(RNArrowHistory){0};
+        RNResetTrail(&_trail);
+    }
+    if (!force && _sentAt && t-_sentAt<100000 && _lastSent.x==x && _lastSent.y==y) return YES;
+    if (LiSendMousePositionEvent(x,y,(short)size.width,(short)size.height)!=0) {
+        [self clearPointer];
+        return NO;
+    }
+    _sentAt=t;
+    _lastSent=(RNPoint){x,y};
+    if (_localCursor || _measurePointer) {
+        @synchronized(self) {
+            BOOL changed=_trail.count && (_trail.points[0].x!=x || _trail.points[0].y!=y);
+            RNRecordPoint(&_trail,x,y,size.width,size.height,t);
+            if (hover) _lastHover=t;
+            if (motion && _measurePointer && !_agentHasPointer) {
+                _motion.lastMotion=t;
+                if (changed && _trail.count>=2) {
+                    _trail.measured[0]=t;
+                    if (_motion.moves<UINT_MAX) _motion.moves++;
+                }
+            }
+        }
+    }
+    return YES;
+}
+- (BOOL)position:(NSEvent *)e force:(BOOL)force motion:(BOOL)motion {
+    if (_agentHasPointer || ![self active]) return NO;
     NSPoint p=[self convertPoint:e.locationInWindow fromView:nil];
     int x,y;
     CGSize size=self.videoSize;
@@ -351,25 +485,46 @@ static void sendKey(unsigned k,bool down,char flags) {
         [self clearPointer];
         return NO;
     }
-    if (LiSendMousePositionEvent(x,y,(short)size.width,(short)size.height)!=0) {
-        [self clearPointer];
-        return NO;
-    }
-    if (_localCursor) {
-        @synchronized(self) { RNRecordPoint(&_trail,x,y,size.width,size.height,nowUS()); }
-    }
+    return [self transmitX:x y:y force:force motion:motion];
+}
+- (BOOL)position:(NSEvent *)e { return [self position:e force:NO motion:YES]; }
+- (BOOL)agentNeutral { return self.inputIdle; }
+- (BOOL)inputIdle {
+    if (_typingPlan) return NO;
+    for (unsigned i=0;i<128;i++) if (_keys[i]) return NO;
+    for (unsigned i=1;i<=5;i++) if (_buttons[i]) return NO;
+    return YES;
+}
+- (BOOL)agentMoveX:(int)x y:(int)y {
+    if (![self active] || _typingPlan || x<0 || y<0 ||
+        x>=_videoSize.width || y>=_videoSize.height) return NO;
+    BOOL sent=[self transmitX:x y:y force:YES motion:NO];
+    if (sent && _buttons[BUTTON_LEFT] && _interactiveMotion) _interactiveMotion();
+    return sent;
+}
+- (BOOL)agentButton:(int)button down:(BOOL)down {
+    if (button!=BUTTON_LEFT && button!=BUTTON_MIDDLE && button!=BUTTON_RIGHT) return NO;
+    if (_buttons[button]==down || (down && (![self active] || !self.agentNeutral))) return NO;
+    if (!sendButton(button,down)) return NO;
+    _buttons[button]=down;
+    return YES;
+}
+- (BOOL)agentWheel:(int)steps {
+    if (!steps || steps < -12 || steps>12 || ![self active] || !self.agentNeutral ||
+        LiSendHighResScrollEvent((short)(steps*120))) return NO;
+    if (_interactiveMotion) _interactiveMotion();
     return YES;
 }
 - (void)button:(NSEvent *)e down:(BOOL)down {
     static const int map[]={BUTTON_LEFT,BUTTON_RIGHT,BUTTON_MIDDLE,BUTTON_X1,BUTTON_X2};
     if (e.buttonNumber<0 || e.buttonNumber>=5) return;
     int b=map[e.buttonNumber];
+    if (_agentHasPointer || (!down && !_buttons[b])) return;
     if (down) [self cancelTyping];
     if (down && _forwarding) [self.window makeFirstResponder:self];
-    if (![self position:e] && down) return;
+    if (![self position:e force:down motion:NO] && down) return;
     if (_buttons[b]==down) return;
-    _buttons[b]=down;
-    LiSendMouseButtonEvent(down?BUTTON_ACTION_PRESS:BUTTON_ACTION_RELEASE,b);
+    if (sendButton(b,down)) _buttons[b]=down;
 }
 - (void)mouseDown:(NSEvent *)e { [self button:e down:YES]; }
 - (void)rightMouseDown:(NSEvent *)e { [self button:e down:YES]; }
@@ -378,9 +533,11 @@ static void sendKey(unsigned k,bool down,char flags) {
 - (void)rightMouseUp:(NSEvent *)e { [self button:e down:NO]; }
 - (void)otherMouseUp:(NSEvent *)e { [self button:e down:NO]; }
 - (void)mouseMoved:(NSEvent *)e { [self position:e]; }
-- (void)mouseDragged:(NSEvent *)e { [self position:e]; }
-- (void)rightMouseDragged:(NSEvent *)e { [self position:e]; }
-- (void)otherMouseDragged:(NSEvent *)e { [self position:e]; }
+- (void)mouseDragged:(NSEvent *)e {
+    if ([self position:e] && _interactiveMotion) _interactiveMotion();
+}
+- (void)rightMouseDragged:(NSEvent *)e { [self mouseDragged:e]; }
+- (void)otherMouseDragged:(NSEvent *)e { [self mouseDragged:e]; }
 - (void)setScrollPercent:(NSInteger)value {
     _scrollPercent=RNScrollPercent(value);
     _dx=_dy=0;
@@ -392,11 +549,12 @@ static void sendKey(unsigned k,bool down,char flags) {
 - (void)scrollWheel:(NSEvent *)e {
     if (_noMomentum && e.momentumPhase!=NSEventPhaseNone) return;
     [self cancelTyping];
-    if (![self position:e]) return;
+    if (![self position:e force:NO motion:NO]) return;
     double scale=RNScrollScale(e.hasPreciseScrollingDeltas,_scrollPercent,_invertScroll);
     _dx+=scale*e.scrollingDeltaX; _dy+=scale*e.scrollingDeltaY;
     int x=(int)fmax(-32767,fmin(32767,_dx)),y=(int)fmax(-32767,fmin(32767,_dy));
     if (x) { LiSendHighResHScrollEvent(x); _dx-=x; }
     if (y) { LiSendHighResScrollEvent(y); _dy-=y; }
+    if ((x || y) && _interactiveMotion) _interactiveMotion();
 }
 @end

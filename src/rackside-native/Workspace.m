@@ -143,6 +143,25 @@
 }
 @end
 
+static NSString *gapMS(uint64_t us) {
+    if (!us) return @"—";
+    if (us>=1000000) return [NSString stringWithFormat:@"%.1f с",us/1e6];
+    if (us<100) return @"<0,1 мс";
+    return [NSString stringWithFormat:us>=100000 ? @"%.0f мс" : @"%.1f мс",us/1000.];
+}
+NSString *RNGapText(RNFrameGap gap) {
+    if (!gap.interval) return @"—";
+    return [NSString stringWithFormat:@"Показ %@   ·   Вход %@   ·   После GPU %@",
+        gapMS(gap.interval),gapMS(gap.input),gapMS(gap.afterGPU)];
+}
+NSString *RNGapDetail(RNFrameGap gap) {
+    if (!gap.interval) return @"Паузы между показанными кадрами отмечены на графике «Показ» в ⇧⌘I.";
+    return [NSString stringWithFormat:
+        @"Интервал показа %@. Внутри него ищем самый длинный интервал между соседними кадрами на каждом этапе.\n"
+        "Первые пакеты %@   ·   Собранные кадры %@   ·   Декодирование %@\n"
+        "От завершения GPU до показа последнего кадра %@. Пропуски по номерам %u. Эти значения не суммируются.",
+        gapMS(gap.interval),gapMS(gap.input),gapMS(gap.received),gapMS(gap.decoded),gapMS(gap.afterGPU),gap.missing];
+}
 @implementation RNHistory {
     RNSample _ring[300];
     unsigned _head,_count;
@@ -189,14 +208,18 @@ static void caption(NSString *s,CGFloat x,CGFloat y,CGFloat w,CGFloat pts,BOOL b
     double offset=-1;
     if (_hover && _count && NSPointInRect(_cursor,NSMakeRect(16,47,3*w+24,3*h+24))) {
         CGFloat x=fmod(_cursor.x-16,w+12),y=fmod(_cursor.y-47,h+12);
-        if (x>=13 && x<=w-13 && y>=58 && y<=h-8) {
+        BOOL notches=_cursor.x>=16+w+12 && _cursor.x<=16+2*w+12 &&
+            _cursor.y>=47+2*(h+12) && y>=h-16 && y<=h-4;
+        if (x>=13 && x<=w-13 && y>=58 && (y<=h-8 || notches)) {
             offset=(x-13)/(w-26);
-            double desired=now-span*(1-offset),error=1.05;
+            double desired=now-span*(1-offset),error=notches ? 3*span/(w-26) : 1.05;
             selected=-1;
             for (unsigned j=0;j<_count;j++) {
+                if ((notches && !_ring[j].flow.count) || now-_ring[j].time>span) continue;
                 double d=fabs(_ring[j].time-desired);
                 if (d<error) { selected=(int)j; error=d; }
             }
+            if (notches && selected>=0) offset=1-(now-_ring[selected].time)/span;
             title=selected<0?@"Нет данных за эту секунду":
                 [NSString stringWithFormat:@"−%.0f с от конца графика",now-_ring[selected].time];
         }
@@ -204,6 +227,18 @@ static void caption(NSString *s,CGFloat x,CGFloat y,CGFloat w,CGFloat pts,BOOL b
     caption(title,18,14,233,15,YES,fg);
     caption(_status ?: @"",250,16,480,12,NO,sub);
     NSMutableArray *spoken=[NSMutableArray array];
+    RNFlowSummary focus={0};
+    if (offset>=0) {
+        if (selected>=0) focus=_ring[selected].flow;
+    } else {
+        for (unsigned j=0;j<_count;j++) {
+            if (now-_ring[j].time>span) continue;
+            RNFlowSummary sample=_ring[j].flow;
+            focus.count+=sample.count;
+            focus.intervals+=sample.intervals;
+            if (sample.longest.interval>focus.longest.interval) focus.longest=sample.longest;
+        }
+    }
     for (int k=0;k<9;k++) {
         CGFloat x=16+(k%3)*(w+12),y=47+(k/3)*(h+12);
         NSColor *ink=k==2?NSColor.systemRedColor:colors[k/3];
@@ -235,11 +270,34 @@ static void caption(NSString *s,CGFloat x,CGFloat y,CGFloat w,CGFloat pts,BOOL b
             last=s.time;
         }
         [ink setStroke]; [line stroke];
+        if (k==7) {
+            // A separate notch remains visible when the 1-second average
+            // appears healthy. The footer also reports it in words.
+            [NSColor.systemOrangeColor setFill];
+            for (unsigned i=0;i<_count;i++) {
+                if (!_ring[i].flow.count || now-_ring[i].time>span) continue;
+                CGFloat px=x+w-13-(w-26)*(now-_ring[i].time)/span;
+                NSRectFill(NSMakeRect(round(px)-1,baseline+2,2,6));
+            }
+        }
         if (selected>=0 && v>=0) {
             p=CGPointMake(x+w-13-(w-26)*(now-_ring[selected].time)/span,baseline-chart*v/peak);
             [ink setFill]; [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(p.x-2.5,p.y-2.5,5,5)] fill]; }
     }
-    caption(@"p95 за секунду    ·    Пропуски по номерам кадров    ·    Пробелы означают отсутствие данных",18,self.bounds.size.height-27,self.bounds.size.width-28,12,NO,sub);
+    NSString *footer=@"p95 за секунду   ·   Пропуски по номерам кадров   ·   Пробелы означают отсутствие данных";
+    if (focus.count) {
+        unsigned digit=focus.count%10,tail=focus.count%100;
+        NSString *word=tail>=11 && tail<=14 ? @"пауз" : digit==1 ? @"пауза" :
+            digit>=2 && digit<=4 ? @"паузы" : @"пауз";
+        NSString *scope=offset>=0 ? @" за секунду" : @"";
+        footer=[NSString stringWithFormat:@"%u %@%@   ·   %@%@",focus.count,word,scope,
+            focus.count>1 ? @"Самая длинная   ·   " : @"",RNGapText(focus.longest)];
+    }
+    else if (offset>=0)
+        footer=focus.intervals ? @"В выбранную секунду длинных пауз показа не было." : @"Нет интервалов показа за эту секунду.";
+    else if (focus.intervals) footer=@"Длинных пауз показа нет   ·   Наведите указатель на график, чтобы посмотреть секунду.";
+    caption(footer,18,self.bounds.size.height-27,self.bounds.size.width-32,12,focus.count>0,focus.count?fg:sub);
+    [spoken addObject:footer];
     self.accessibilityLabel=[spoken componentsJoinedByString:@", "];
 }
 @end

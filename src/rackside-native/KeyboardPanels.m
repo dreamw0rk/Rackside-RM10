@@ -51,7 +51,10 @@ static NSButton *check(NSView *parent,id owner,SEL action,NSString *title,NSRect
     _layout=popup(form,self,@selector(update:),titles[0],NSMakeRect(203,246,248,30));
     option(_layout,@"Английская · US",0);
     option(_layout,@"Русская · ЙЦУКЕН",1);
-    [_layout selectItemWithTag:[settings[@"TypingRussian"] boolValue]];
+    if ([settings[@"ConfirmLayout"] boolValue]) {
+        option(_layout,@"Выберите язык ПК…",-1);
+        [_layout selectItemWithTag:-1];
+    } else [_layout selectItemWithTag:[settings[@"TypingRussian"] boolValue]];
     _method=popup(form,self,@selector(update:),titles[1],NSMakeRect(203,208,248,30));
     option(_method,@"Не переключать",RNNoSwitch);
     option(_method,@"Win + Пробел",RNWinSpace);
@@ -75,6 +78,13 @@ static NSButton *check(NSView *parent,id owner,SEL action,NSString *title,NSRect
 }
 - (void)update:(id)sender {
     [_plan clear];
+    if (_layout.selectedTag<0) {
+        _plan=nil;
+        _send.enabled=NO;
+        _summary.textColor=NSColor.secondaryLabelColor;
+        _summary.stringValue=@"Проверьте раскладку в окне на удалённом компьютере и выберите её в первой строке.";
+        return;
+    }
     _plan=[[RNTypingPlan alloc] initWithText:_text russian:_layout.selectedTag==1
         method:_method.selectedTag multiline:_enter.state];
     _send.enabled=_plan.count>0 && !_plan.problem;
@@ -87,7 +97,7 @@ static NSButton *check(NSView *parent,id owner,SEL action,NSString *title,NSRect
         (unsigned long)_plan.characters,(unsigned long)_plan.switches,lines,change];
 }
 - (NSDictionary *)preferences {
-    return @{@"TypingRussian":@(_layout.selectedTag==1),@"TypingMethod":@(_method.selectedTag),
+    return @{@"TypingRussian":@(_layout.selectedTag==1),@"LayoutUncertain":@NO,@"TypingMethod":@(_method.selectedTag),
              @"TypingRate":@(_rate.selectedTag),@"QuickPaste":@(_quick.state==NSControlStateValueOn)};
 }
 @end

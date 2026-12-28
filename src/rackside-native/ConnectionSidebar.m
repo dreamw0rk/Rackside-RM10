@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #import "ConnectionSidebar.h"
+#import "PrizmaStyle.h"
 
 static NSTextField *caption(NSString *text,CGFloat size,CGFloat weight,NSColor *color) {
     NSTextField *label=[NSTextField labelWithString:text];
@@ -32,7 +33,7 @@ static NSButton *glyph(NSString *symbol,NSString *title,CGFloat size,id target,S
 @property(nonatomic) BOOL current;
 @end
 @implementation RNConnectionRow {
-    NSImageView *_play;
+    PZMonitorView *_play;
     NSTextField *_name,*_ip;
     NSTrackingArea *_tracking;
     BOOL _hover;
@@ -43,15 +44,19 @@ static NSButton *glyph(NSString *symbol,NSString *title,CGFloat size,id target,S
     _name=caption(item.title,14,NSFontWeightSemibold,NSColor.labelColor);
     _ip=caption(item.host,12,NSFontWeightRegular,NSColor.secondaryLabelColor);
     _ip.font=[NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightRegular];
-    _play=[NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"play.circle.fill" accessibilityDescription:nil]];
-    _play.symbolConfiguration=[NSImageSymbolConfiguration configurationWithPointSize:23 weight:NSFontWeightRegular];
-    _play.contentTintColor=NSColor.controlAccentColor;
+    _name.textColor=PZInk();
+    _ip.textColor=PZSecondary();
+    _play=[PZMonitorView new];
+    _play.small=YES;
+    _play.style=PRMonitorPalette(item.host);
+    _play.accessibilityElement=NO;
     _open=[NSButton buttonWithTitle:@"" target:target action:@selector(activateRow:)];
     _open.bordered=NO;
     _open.tag=RNOpenHost;
     _open.toolTip=_open.accessibilityLabel=[NSString stringWithFormat:@"Подключиться к %@ · %@",item.title,item.host];
-    _info=glyph(@"info.circle",[NSString stringWithFormat:@"Настроить %@ без подключения",item.title],16,target,@selector(activateRow:));
+    _info=glyph(@"info.circle",[NSString stringWithFormat:@"Настроить %@ без подключения",item.title],14,target,@selector(activateRow:));
     _info.tag=RNInspectHost;
+    _info.contentTintColor=PZSecondary();
     _info.accessibilityLabel=[NSString stringWithFormat:@"Параметры %@ · %@",item.title,item.host];
     for (NSView *v in @[_play,_name,_ip,_open,_info]) [self addSubview:v];
     NSMenu *menu=[NSMenu new];
@@ -70,14 +75,15 @@ static NSButton *glyph(NSString *symbol,NSString *title,CGFloat size,id target,S
 - (void)layout {
     [super layout];
     CGFloat w=self.bounds.size.width;
-    BOOL compact=w<204;
-    CGFloat x=compact ? 32 : 44;
-    _play.frame=compact ? NSMakeRect(5,27,20,19) : NSMakeRect(9,13,28,28);
-    _play.imageScaling=NSImageScaleProportionallyDown;
-    _name.frame=NSMakeRect(x,27,MAX(0,w-x-36),19);
-    _ip.frame=NSMakeRect(compact ? 6 : x,9,MAX(0,w-(compact ? 39 : x+38)),16);
-    _open.frame=NSMakeRect(0,0,w-35,54);
-    _info.frame=NSMakeRect(w-35,10,32,34);
+    BOOL compact=w<203;
+    CGFloat x=compact ? 45 : 58;
+    _play.frame=compact ? NSMakeRect(7,15,30,26) : NSMakeRect(13,14,34,28);
+    _name.frame=NSMakeRect(x-2,27,MAX(0,w-x-35),20);
+    _ip.frame=NSMakeRect(x-2,9,MAX(0,w-x-33),17);
+    _name.font=[NSFont systemFontOfSize:compact?13:14 weight:NSFontWeightSemibold];
+    _ip.font=[NSFont monospacedDigitSystemFontOfSize:compact?11:12 weight:NSFontWeightRegular];
+    _open.frame=NSMakeRect(0,0,MAX(0,w-36),56);
+    _info.frame=NSMakeRect(w-36,10,34,36);
 }
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
@@ -86,13 +92,22 @@ static NSButton *glyph(NSString *symbol,NSString *title,CGFloat size,id target,S
         NSTrackingActiveInKeyWindow|NSTrackingInVisibleRect owner:self userInfo:nil];
     [self addTrackingArea:_tracking];
 }
-- (void)mouseEntered:(NSEvent *)event { _hover=YES; self.needsDisplay=YES; }
-- (void)mouseExited:(NSEvent *)event { _hover=NO; self.needsDisplay=YES; }
-- (void)setCurrent:(BOOL)current { _current=current; self.needsDisplay=YES; }
+- (void)mouseEntered:(NSEvent *)event { _hover=YES;_play.hovered=_open.enabled;self.needsDisplay=YES; }
+- (void)mouseExited:(NSEvent *)event { _hover=NO;_play.hovered=NO;self.needsDisplay=YES; }
+- (void)viewDidChangeEffectiveAppearance { [super viewDidChangeEffectiveAppearance];self.needsDisplay=YES; }
+- (void)setCurrent:(BOOL)current {
+    _current=current;
+    _info.contentTintColor=current ? PZAccent():PZSecondary();
+    _ip.textColor=current ? PZPair(0x38567e,0xb7d6ff) : PZSecondary();
+    _open.accessibilityHelp=current ? @"Выбранное подключение. Начать сеанс." : @"Начать сеанс";
+    self.needsDisplay=YES;
+}
 - (void)drawRect:(NSRect)dirty {
-    if (!_current && !(_hover && _open.enabled)) return;
-    [(_current ? [NSColor.controlAccentColor colorWithAlphaComponent:.16] : [NSColor.labelColor colorWithAlphaComponent:.05]) setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:11 yRadius:11] fill];
+    if (_current) {
+        PZFill(self.bounds,12,PZPair(0xd2e3fb,0x263f64));
+        PZOutline(self.bounds,12,[PZAccent() colorWithAlphaComponent:.14]);
+    }
+    if (_hover && _open.enabled) PZFill(self.bounds,12,[NSColor.labelColor colorWithAlphaComponent:.05]);
 }
 @end
 
@@ -100,7 +115,8 @@ static NSButton *glyph(NSString *symbol,NSString *title,CGFloat size,id target,S
     NSArray<PRConnection *> *_items;
     NSString *_host;
     NSButton *_add;
-    NSTextField *_heading,*_empty;
+    NSTextField *_heading,*_empty,*_searchKey;
+    NSImageView *_mark;
     NSSearchField *_search;
     NSScrollView *_scroll;
     RNConnectionDocument *_list;
@@ -109,13 +125,28 @@ static NSButton *glyph(NSString *symbol,NSString *title,CGFloat size,id target,S
 - (instancetype)initWithFrame:(NSRect)frame {
     if (!(self=[super initWithFrame:frame])) return nil;
     _enabled=YES;
-    _heading=caption(@"Подключения",18,NSFontWeightBold,NSColor.labelColor);
-    _add=glyph(@"plus.circle.fill",@"Добавить подключение  ⌘N",20,self,@selector(add:));
+    _heading=caption(@"Prizma",23,NSFontWeightBold,PZInk());
+    _mark=[NSImageView imageViewWithImage:PZAppIcon()];
+    _mark.imageScaling=NSImageScaleProportionallyUpOrDown;
+    _mark.accessibilityElement=NO;
+    _searchKey=caption(@"⌘F",12,NSFontWeightMedium,PZSecondary());
+    _searchKey.accessibilityElement=NO;
+    PZButton *add=PZAction(self,self,@selector(add:),@"",@"plus",PZCompact);
+    add.symbolSize=14;
+    add.centered=NO;add.padding=5;
+    add.toolTip=add.accessibilityLabel=@"Добавить подключение  ⌘N";
+    _add=add;
     _search=[NSSearchField new];
-    _search.placeholderString=@"Имя или IP-адрес";
+    _search.placeholderString=@"Поиск";
+    _search.toolTip=@"Имя или IP-адрес  ⌘F";
     _search.accessibilityLabel=@"Поиск подключений";
     _search.delegate=self;
-    _search.controlSize=NSControlSizeLarge;
+    _search.controlSize=NSControlSizeRegular;
+    _search.bordered=NO;
+    _search.bezeled=NO;
+    _search.drawsBackground=NO;
+    _search.font=[NSFont systemFontOfSize:13];
+    _search.focusRingType=NSFocusRingTypeExterior;
     _scroll=[NSScrollView new];
     _scroll.hasVerticalScroller=YES;
     _scroll.autohidesScrollers=YES;
@@ -126,34 +157,51 @@ static NSButton *glyph(NSString *symbol,NSString *title,CGFloat size,id target,S
     _empty.alignment=NSTextAlignmentCenter;
     _empty.font=[NSFont systemFontOfSize:13];
     _empty.textColor=NSColor.secondaryLabelColor;
-    for (NSView *v in @[_heading,_add,_search,_scroll,_empty]) [self addSubview:v];
+    for (NSView *v in @[_mark,_heading,_search,_searchKey,_scroll,_empty]) [self addSubview:v];
     return self;
 }
+- (void)viewDidChangeEffectiveAppearance { [super viewDidChangeEffectiveAppearance];self.needsDisplay=YES; }
 - (void)drawRect:(NSRect)dirty {
-    [[NSColor.labelColor colorWithAlphaComponent:.035] setFill]; NSRectFill(self.bounds);
-    [NSColor.separatorColor setFill]; NSRectFill(NSMakeRect(self.bounds.size.width-1,0,1,self.bounds.size.height));
+    CGFloat w=NSWidth(self.bounds),h=NSHeight(self.bounds);
+    PZSidebarSurface(self.bounds);
+    NSRect search=NSMakeRect(15,109,w-30,32);
+    PZFill(search,10,PZPair(0xfafbfd,0x22242a));
+    PZOutline(search,10,PZLine());
+    PZDivider(18,h-117,w-36);
 }
 - (void)layout {
     [super layout];
     CGFloat w=self.bounds.size.width,h=self.bounds.size.height;
-    _heading.font=[NSFont systemFontOfSize:w<210 ? 15 : 18 weight:NSFontWeightBold];
-    _heading.frame=NSMakeRect(17,24,w-60,26);
-    _add.frame=NSMakeRect(w-46,16,38,38);
-    _search.frame=NSMakeRect(13,61,w-26,32);
-    _scroll.frame=NSMakeRect(0,106,w-1,MAX(0,h-116-(_deviceButton ? 50 : 0)));
-    _deviceButton.frame=NSMakeRect(10,h-44,w-20,34);
-    _empty.frame=NSMakeRect(15,142,w-30,105);
+    _heading.font=[NSFont systemFontOfSize:w<210?20:23 weight:NSFontWeightBold];
+    _mark.frame=NSMakeRect(12,51,42,42);
+    _heading.frame=NSMakeRect(58,56,w-113,32);
+    _add.frame=NSMakeRect(w-44,58,28,28);
+    _searchKey.hidden=_search.stringValue.length>0 || _search.currentEditor!=nil;
+    _searchKey.frame=NSMakeRect(w-49,116,32,18);
+    _search.frame=NSMakeRect(21,115,w-42-(_searchKey.hidden?0:34),21);
+    _scroll.frame=NSMakeRect(0,151,w,MAX(0,h-276));
+    _commandsButton.frame=NSMakeRect(10,h-110,w-20,40);
+    _deviceButton.title=w>=229?@"Управление RM10":@"Устройство";
+    _deviceButton.frame=NSMakeRect(10,h-65,w-20,40);
+    _empty.frame=NSMakeRect(18,180,w-36,110);
     CGFloat y=0,width=_scroll.contentSize.width;
     for (NSView *view in _list.subviews) {
         if ([view isKindOfClass:RNConnectionRow.class]) {
-            view.frame=NSMakeRect(10,y,MAX(0,width-20),54);
-            y+=58;
+            view.frame=NSMakeRect(10,y,MAX(0,width-20),56);
+            y+=60;
         } else {
-            view.frame=NSMakeRect(19,y+8,MAX(0,width-38),18);
-            y+=31;
+            view.frame=NSMakeRect(20,y+12,MAX(0,width-38),18);
+            y+=37;
         }
     }
     _list.frame=NSMakeRect(0,0,width,MAX(y,_scroll.contentSize.height));
+}
+- (void)controlTextDidBeginEditing:(NSNotification *)note { self.needsLayout=YES; }
+- (void)controlTextDidEndEditing:(NSNotification *)note { self.needsLayout=YES; }
+- (void)setCommandsButton:(NSButton *)button {
+    [_commandsButton removeFromSuperview];_commandsButton=button;
+    if (button) [self addSubview:button];
+    self.needsLayout=YES;
 }
 - (void)setDeviceButton:(NSButton *)button {
     [_deviceButton removeFromSuperview];
@@ -174,7 +222,7 @@ static NSButton *glyph(NSString *symbol,NSString *title,CGFloat size,id target,S
             if (item.favorite!=favorite) continue;
             if (text.length && ![item.title localizedCaseInsensitiveContainsString:text] && ![item.host containsString:text]) continue;
             if (!header) {
-                [_list addSubview:caption(favorite ? @"Избранное" : @"Сохранённые",12,NSFontWeightSemibold,NSColor.secondaryLabelColor)];
+                [_list addSubview:caption(favorite ? @"Избранное" : @"Сохранённые",12,NSFontWeightSemibold,PZSecondary())];
                 header=YES;
             }
             RNConnectionRow *row=[[RNConnectionRow alloc] initWithItem:item target:self];
@@ -184,7 +232,7 @@ static NSButton *glyph(NSString *symbol,NSString *title,CGFloat size,id target,S
         }
     }
     _empty.hidden=_list.subviews.count>0;
-    _empty.stringValue=_items.count ? @"Ничего не найдено" : @"Нажмите «+», чтобы сохранить адрес RM10. После первого сеанса он появится здесь автоматически.";
+    _empty.stringValue=_items.count ? @"Ничего не найдено" : @"Добавьте подключение кнопкой «+» или введите адрес RM10 справа.";
     self.needsLayout=YES;
 }
 - (void)highlight:(NSString *)host {

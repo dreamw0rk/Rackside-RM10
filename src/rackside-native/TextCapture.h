@@ -8,5 +8,7 @@
 @interface PZTextCapture : NSView
 - (instancetype)initWithFrame:(NSRect)bounds close:(void (^)(BOOL copied))close;
 - (void)acceptFrame:(CVPixelBufferRef)pixelBuffer;
++ (void)prepareRecognition;
+- (void)disableDirectCopy;
 - (void)invalidate;
 @end

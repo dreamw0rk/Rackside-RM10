@@ -30,7 +30,8 @@ static inline void PZDrawLoupe(id<MTLRenderCommandEncoder> enc,id<MTLRenderPipel
     PZLens lens=PZLensAt(packed);
     [enc setRenderPipelineState:pipeline];
     [enc setVertexBytes:&lens length:sizeof(lens) atIndex:0];
-    [enc setFragmentBytes:&lens length:sizeof(lens) atIndex:0];
+    // Slots 0 and 1 belong to the tile mask and image settings.
+    [enc setFragmentBytes:&lens length:sizeof(lens) atIndex:2];
     [enc setFragmentTexture:y atIndex:0];
     [enc setFragmentTexture:uv atIndex:1];
     [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];

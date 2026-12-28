@@ -88,8 +88,23 @@ static NSDictionary *newIdentity(void) {
 @property(nonatomic,strong) NSData *pin;
 @property(nonatomic,strong) NSURLCredential *client;
 @property(atomic) BOOL pinMismatch;
+#if !TARGET_OS_IOS
+@property(atomic) NSUInteger startupTask;
+@property(atomic) unsigned stage;
+#endif
 @end
 @implementation Exchange
+#if !TARGET_OS_IOS
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
+    didFinishCollectingMetrics:(NSURLSessionTaskMetrics *)metrics {
+    if (!self.startupTask || self.startupTask!=task.taskIdentifier) return;
+    NSURLSessionTaskTransactionMetrics *m=metrics.transactionMetrics.lastObject;
+    // Retain only a stage number. The task URL and credentials are private.
+    if (m.requestStartDate || m.secureConnectionEndDate) self.stage=3;
+    else if (m.secureConnectionStartDate) self.stage=2;
+    else if (m.connectStartDate && !self.stage) self.stage=1;
+}
+#endif
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
     willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request
     completionHandler:(void (^)(NSURLRequest *))done { done(nil); }
@@ -97,6 +112,9 @@ static NSDictionary *newIdentity(void) {
     completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition,NSURLCredential *))done {
     NSString *method=c.protectionSpace.authenticationMethod;
     NSURLCredential *result=nil;
+#if !TARGET_OS_IOS
+    if (self.startupTask) self.stage=2;
+#endif
     if (_pin && [method isEqual:NSURLAuthenticationMethodServerTrust]) {
         SecTrustRef trust=c.protectionSpace.serverTrust;
         NSArray *chain=trust ? CFBridgingRelease(SecTrustCopyCertificateChain(trust)) : nil;
@@ -120,6 +138,12 @@ static NSString *value(PRNode *elem,NSString *name) {
     NSURLSession *_session;
     Exchange *_sessionExchange;
     BOOL _ownsLaunch;
+#if !TARGET_OS_IOS
+    NSURLSessionDataTask *_pendingRead;
+    BOOL _didRetry;
+    atomic_bool _aborted;
+    unsigned _stage;
+#endif
 }
 - (void)dealloc {
     [_session invalidateAndCancel];
@@ -135,6 +159,9 @@ static NSString *value(PRNode *elem,NSString *name) {
 #endif
     if (!(self=[super init]) || ![Control valid:ip]) return nil;
     _host=[ip copy];
+#if !TARGET_OS_IOS
+    atomic_init(&_aborted,false);
+#endif
 #if TARGET_OS_IOS
     NSDictionary *fresh=PRReadProfile(ip);
 #else
@@ -164,6 +191,19 @@ static NSString *value(PRNode *elem,NSString *name) {
     return self;
 }
 - (BOOL)paired { return _uid.length && _identity && _server.length; }
+#if !TARGET_OS_IOS
+- (void)cancelStartup {
+    atomic_store(&_aborted,true);
+    @synchronized(self) { [_pendingRead cancel]; }
+}
+static NSString *RNRequestStage(NSString *operation,unsigned stage) {
+    NSString *what=[operation isEqual:@"applist"] ? @"Список приложений" :
+        [operation isEqual:@"launch"] ? @"Запуск видео" : @"Проверка RM10";
+    NSString *where=stage==1 ? @"соединение" : stage==2 ? @"согласование TLS" :
+        stage==3 ? @"ответ устройства" : @"ответ по TCP 47984";
+    return [NSString stringWithFormat:@"%@ · тайм-аут (%@). Проверьте сеть и доступ Prizma к RM10.",what,where];
+}
+#endif
 - (NSData *)request:(NSString *)method path:(NSString *)path server:(NSString *)pem
     timeout:(NSTimeInterval)timeout httpStatus:(NSInteger *)outStatus
     cancelOnStop:(BOOL)cancelOnStop rawError:(BOOL)rawError {
@@ -218,7 +258,30 @@ static NSString *value(PRNode *elem,NSString *name) {
         if (!err && data.length<=1048576 && (code==200 || rawError)) result=data;
         dispatch_semaphore_signal(done);
     }];
+#if !TARGET_OS_IOS
+    BOOL readOnly=_startupMessage && ([path hasPrefix:@"/serverinfo?"] || [path hasPrefix:@"/applist?"]);
+    BOOL launching=_startupMessage && [path hasPrefix:@"/launch?"];
+    ex.stage=0;
+    ex.startupTask=(readOnly || launching) ? task.taskIdentifier : 0;
+    if (readOnly) @synchronized(self) { _pendingRead=task; }
+    if ((readOnly || launching) && atomic_load(&_aborted)) [task cancel];
+    else [task resume];
+    if (readOnly) {
+        // Keep the sum of the two budgets within the old 12 s resource
+        // timeout. Only an explicitly requested, paired read is eligible.
+        int64_t limit=(_didRetry ? 8LL : 4LL)*NSEC_PER_SEC;
+        if (dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,limit))) {
+            [task cancel];
+            dispatch_semaphore_wait(done,DISPATCH_TIME_FOREVER);
+            if (code==NSURLErrorCancelled && !atomic_load(&_aborted) && !ex.pinMismatch)
+                code=NSURLErrorTimedOut;
+        }
+        @synchronized(self) { _pendingRead=nil; }
+        if (atomic_load(&_aborted)) { result=nil; code=NSURLErrorCancelled; }
+    } else
+#else
     [task resume];
+#endif
     if (cancelOnStop) {
         int64_t limitNS=(int64_t)((timeout>0 ? timeout : 12)+4)*NSEC_PER_SEC;
         int64_t elapsed=0;
@@ -234,12 +297,20 @@ static NSString *value(PRNode *elem,NSString *name) {
         }
         if (!finished) {
             [task cancel];
-            code=NSURLErrorCancelled;
-            result=nil;
+            // Do not race the asynchronous completion's result variables.
+            if (!reuse) [session finishTasksAndInvalidate];
+            if (outStatus) *outStatus=NSURLErrorCancelled;
+            _transientFailure=NO;
+            _problem=@"Подключение отменено";
+            return nil;
         }
     } else {
         dispatch_semaphore_wait(done,DISPATCH_TIME_FOREVER);
     }
+#if !TARGET_OS_IOS
+    _stage=ex.stage;
+    ex.startupTask=0;
+#endif
     if (!reuse) [session finishTasksAndInvalidate];
     if (outStatus) *outStatus=code;
     _transientFailure=(code!=200) && (code==NSURLErrorTimedOut || code==NSURLErrorCannotConnectToHost ||
@@ -366,7 +437,34 @@ static NSString *value(PRNode *elem,NSString *name) {
 - (PRNode *)call:(NSString *)method extra:(NSString *)args {
     if (!self.paired) return nil;
     NSString *path=[NSString stringWithFormat:@"/%@?uniqueid=%@&uuid=%@%@",method,_uid,NSUUID.UUID.UUIDString,args];
+#if !TARGET_OS_IOS
+    NSData *data=nil;
+    BOOL safeRead=[method isEqual:@"serverinfo"] || [method isEqual:@"applist"];
+    if (_startupMessage && (safeRead || [method isEqual:@"launch"])) {
+        NSString *title=[method isEqual:@"serverinfo"] ? @"Проверяю RM10…" :
+            [method isEqual:@"applist"] ? @"Проверяю доступность HDMI…" : @"Запускаю видео…";
+        if (!atomic_load(&_aborted)) _startupMessage(title,safeRead);
+        for (;;) {
+            if (atomic_load(&_aborted)) { _problem=@"Подключение отменено"; return nil; }
+            NSInteger code=0;
+            _problem=nil;
+            data=[self request:@"GET" path:path server:_server timeout:12 httpStatus:&code cancelOnStop:NO rawError:NO];
+            if (data) break;
+            if (atomic_load(&_aborted)) return nil;
+            if (code==NSURLErrorTimedOut) _problem=RNRequestStage(method,_stage);
+            if (!safeRead || _didRetry || (code!=NSURLErrorTimedOut && code!=NSURLErrorNetworkConnectionLost) ||
+                _sessionExchange.pinMismatch) return nil;
+            _didRetry=YES;
+            [_session invalidateAndCancel];
+            _session=nil;
+            _sessionExchange=nil;
+            _sessionServer=nil;
+            _startupMessage([method isEqual:@"applist"] ? @"Повторно запрашиваю список приложений…" : @"Повторяю проверку RM10…",YES);
+        }
+    } else data=[self get:path server:_server];
+#else
     NSData *data=[self get:path server:_server];
+#endif
     if (!data) return nil;
 #if TARGET_OS_IOS
     PRNode *root=[PRNode parse:data];

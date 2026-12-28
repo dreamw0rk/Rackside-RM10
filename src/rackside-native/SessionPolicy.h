@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "FrameFlow.h"
 
 // Main-thread state. A transport handshake alone never refills the budget.
 enum { RNMaxRetries=5 };
@@ -57,7 +58,14 @@ static inline bool RNQualityStep(RNQuality *q,bool enabled,bool overloaded,bool 
 
 enum { RNHost, RNAssembly, RNDecode, RNQueue, RNGPU, RNClient, RNShown, RNStages };
 typedef struct { uint32_t us[128]; unsigned count; } RNMetric;
-typedef struct { RNMetric stages[RNStages]; unsigned arrived, gaps, stalls, shown, detailed; } RNBucket;
+typedef struct {
+    RNMetric stages[RNStages];
+    unsigned arrived, gaps, stalls, shown, detailed;
+    // Completion and presentation are independent callbacks. A callback
+    // with a zero timestamp is different from not receiving a callback.
+    unsigned gpuDone, gpuErrors, unconfirmed;
+    RNFlowSummary flow;
+} RNBucket;
 static inline void RNPush(RNMetric *s,uint64_t start,uint64_t end) {
     if (end<start || end-start>5000000 || s->count>=128) return;
     s->us[s->count++]=(uint32_t)(end-start);

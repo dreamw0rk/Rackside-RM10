@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #import "ConnectionsUI.h"
+#import "PhoneDesign.h"
 #import "MobileProfile.h"
 #import "Session.h"
 
@@ -59,17 +60,47 @@ void PRRemoveConnection(UIViewController *owner, PRConnectionStore *store, PRCon
     [owner presentViewController:alert animated:YES completion:nil];
 }
 
+@interface PRConnectionList () <UISearchBarDelegate>
+@end
+
 @implementation PRConnectionList {
+    PRConnection *_promoted;
+    UISearchBar *_search;
     PRConnectionStore *_store;
     NSArray<NSArray<PRConnection *> *> *_sections;
     NSSet<NSString *> *_paired;
     NSUInteger _refreshID;
 }
+- (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)transition {
+    [super viewWillTransitionToSize:size withTransitionCoordinator:transition];
+    // Choose horizontal/vertical actions before self-sizing the cell. Do
+    // not change its intrinsic height halfway through a layout pass.
+    [transition animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+        if (self.isViewLoaded) [self.tableView reloadData];
+    }];
+}
 - (void)viewDidLoad {
     [super viewDidLoad];
+    [self registerForTraitChanges:@[UITraitPreferredContentSizeCategory.class,UITraitVerticalSizeClass.class,
+        UITraitHorizontalSizeClass.class] withHandler:^(id<UITraitEnvironment> environment,UITraitCollection *old) {
+        UITableViewController *owner=(UITableViewController *)environment;
+        if (owner.isViewLoaded) [owner.tableView reloadData];
+    }];
     _store=[[PRConnectionStore alloc] initWithDefaults:NSUserDefaults.standardUserDefaults];
-    self.title=@"Подключения";
-    self.navigationController.navigationBar.prefersLargeTitles=YES;
+    self.title=@"Prizma";
+    self.navigationItem.titleView=PRBrandTitle();
+    self.navigationItem.largeTitleDisplayMode=UINavigationItemLargeTitleDisplayModeNever;
+    self.tableView.estimatedRowHeight=78;
+    self.tableView.rowHeight=UITableViewAutomaticDimension;
+    self.tableView.keyboardDismissMode=UIScrollViewKeyboardDismissModeOnDrag;
+    _search=[[UISearchBar alloc] initWithFrame:CGRectMake(0,0,self.tableView.bounds.size.width,55)];
+    _search.searchBarStyle=UISearchBarStyleMinimal;
+    _search.autocapitalizationType=UITextAutocapitalizationTypeNone;
+    _search.autocorrectionType=UITextAutocorrectionTypeNo;
+    _search.placeholder=@"Имя или IP-адрес";
+    _search.delegate=self;
+    _search.accessibilityIdentifier=@"connections.search";
+    [_search sizeToFit];
     self.navigationItem.backButtonTitle=@"Назад";
     UIBarButtonItem *add=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAdd
         target:self action:@selector(addConnection)];
@@ -114,19 +145,45 @@ void PRRemoveConnection(UIViewController *owner, PRConnectionStore *store, PRCon
     });
 }
 - (void)rebuild {
+    NSArray<PRConnection *> *all=_store.connections;
+    NSString *query=[_search.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    BOOL searching=query.length>0 || _search.searchTextField.isFirstResponder;
+    UIView *header=(all.count>3 || searching)?_search:nil;
+    if (header!=self.tableView.tableHeaderView) self.tableView.tableHeaderView=header;
     NSMutableArray *favorites=[NSMutableArray array], *saved=[NSMutableArray array];
-    for (PRConnection *item in _store.connections)
+    for (PRConnection *item in all) {
+        if (query.length && ![item.title localizedCaseInsensitiveContainsString:query] &&
+            ![item.host containsString:query]) continue;
         [(item.favorite ? favorites : saved) addObject:item];
+    }
+    // The first favourite (or most recent saved host) is represented once.
+    // Filtering always exposes the ordinary rows for predictable selection.
+    _promoted=searching?nil:(favorites.firstObject ?: saved.firstObject);
     NSMutableArray *sections=[NSMutableArray array];
+    if (_promoted) {
+        [sections addObject:@[_promoted]];
+        [(_promoted.favorite?favorites:saved) removeObjectAtIndex:0];
+    }
     if (favorites.count) [sections addObject:favorites];
     if (saved.count) [sections addObject:saved];
     _sections=sections;
     [self.tableView reloadData];
+    self.tableView.tableFooterView=nil;
     if (_sections.count) {
         self.contentUnavailableConfiguration=nil;
+    } else if (query.length) {
+        self.contentUnavailableConfiguration=nil;
+        UILabel *empty=[[UILabel alloc] initWithFrame:CGRectMake(0,0,self.tableView.bounds.size.width,96)];
+        empty.adjustsFontForContentSizeCategory=YES;
+        empty.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+        empty.textAlignment=NSTextAlignmentCenter;empty.numberOfLines=0;
+        empty.textColor=UIColor.secondaryLabelColor;
+        empty.text=@"Ничего не найдено";
+        self.tableView.tableFooterView=empty;
     } else {
         UIContentUnavailableConfiguration *empty=[UIContentUnavailableConfiguration emptyConfiguration];
-        empty.image=[UIImage systemImageNamed:@"desktopcomputer"];
+        empty.image=PRDisplayImage(nil,NO);
+        empty.imageProperties.maximumSize=CGSizeMake(250,145);
         empty.text=@"Добавьте свою RM10";
         empty.secondaryText=@"Сохраните IP-адрес один раз, чтобы открывать сеанс одним касанием.";
         empty.button=[UIButtonConfiguration filledButtonConfiguration];
@@ -136,6 +193,19 @@ void PRRemoveConnection(UIViewController *owner, PRConnectionStore *store, PRCon
         self.contentUnavailableConfiguration=empty;
     }
 }
+- (void)searchBar:(UISearchBar *)bar textDidChange:(NSString *)text { [self rebuild]; }
+- (void)searchBarTextDidBeginEditing:(UISearchBar *)bar {
+    [bar setShowsCancelButton:YES animated:YES];[self rebuild];
+}
+- (void)searchBarTextDidEndEditing:(UISearchBar *)bar {
+    [bar setShowsCancelButton:NO animated:YES];
+    // Avoid rebuilding the list in the middle of a pending touch.
+    dispatch_async(dispatch_get_main_queue(),^{ if (!bar.searchTextField.isFirstResponder) [self rebuild]; });
+}
+- (void)searchBarCancelButtonClicked:(UISearchBar *)bar {
+    bar.text=@"";[bar resignFirstResponder];[self rebuild];
+}
+- (void)searchBarSearchButtonClicked:(UISearchBar *)bar { [bar resignFirstResponder]; }
 - (void)addConnection {
     __weak PRConnectionList *weak=self;
     PREditConnection(self,_store,nil,^(PRConnection *saved){ [weak refresh]; });
@@ -148,13 +218,29 @@ void PRRemoveConnection(UIViewController *owner, PRConnectionStore *store, PRCon
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)table { return _sections.count; }
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section { return _sections[section].count; }
 - (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section {
-    return _sections[section].firstObject.favorite ? @"Избранное" : @"Сохранённые";
+    if (!section && _promoted) return _promoted.favorite ? @"Избранное":nil;
+    return _sections[section].firstObject.favorite ? (_promoted.favorite?@"Другие избранные":@"Избранное") : @"Сохранённые";
 }
 - (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section {
-    return section+1==_sections.count ? @"Коснитесь названия для входа. Кнопка ⓘ открывает настройки." : nil;
+    if (section+1!=_sections.count) return nil;
+    if (_promoted && !section) return _promoted.favorite?@"Смахните вправо, чтобы убрать из избранного.":@"Смахните вправо, чтобы добавить в избранное.";
+    return @"Коснитесь названия для входа. Кнопка ⓘ открывает настройки.";
 }
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path {
     PRConnection *item=_sections[path.section][path.row];
+    if (item==_promoted) {
+        NSString *status=_paired && ![_paired containsObject:item.host] ? @"Нужен PIN" :
+            [NSString stringWithFormat:@"%u FPS · %u Мбит/с",item.fps,item.mbps];
+        PRConnectionHero *hero=[[PRConnectionHero alloc] initWithEntry:item detail:NO status:status
+            traits:table.traitCollection width:CGRectGetWidth(table.bounds)];
+        __weak PRConnectionList *weak=self;
+        [hero.connect addAction:[UIAction actionWithHandler:^(UIAction *a){ [weak open:item]; }]
+            forControlEvents:UIControlEventTouchUpInside];
+        [hero.secondary addAction:[UIAction actionWithHandler:^(UIAction *a){ [weak details:item pairOnEntry:NO]; }]
+            forControlEvents:UIControlEventTouchUpInside];
+        hero.accessibilityIdentifier=@"connection.row";
+        return hero;
+    }
     UITableViewCell *cell=[table dequeueReusableCellWithIdentifier:@"connection"];
     if (!cell) cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"connection"];
     UIListContentConfiguration *cfg=[UIListContentConfiguration subtitleCellConfiguration];
@@ -162,14 +248,16 @@ void PRRemoveConnection(UIViewController *owner, PRConnectionStore *store, PRCon
     cfg.textProperties.font=[UIFont preferredFontForTextStyle:UIFontTextStyleHeadline compatibleWithTraitCollection:table.traitCollection];
     cfg.textProperties.numberOfLines=0;
     NSString *detail=[_paired containsObject:item.host] ?
-        [NSString stringWithFormat:@"%u Мбит/с · %u FPS",item.mbps,item.fps] : (_paired ? @"Нужен PIN" : @"");
-    cfg.secondaryText=detail.length ? [NSString stringWithFormat:@"%@  ·  %@",item.host,detail] : item.host;
+        [NSString stringWithFormat:@"%u Мбит/с · %u FPS",item.mbps,item.fps] : (_paired ? @"Нужен PIN" : @"");
+    BOOL narrow=CGRectGetWidth(table.bounds)<400 || UIContentSizeCategoryCompareToCategory(
+        table.traitCollection.preferredContentSizeCategory,UIContentSizeCategoryLarge)==NSOrderedDescending;
+    cfg.secondaryText=detail.length ? [NSString stringWithFormat:@"%@%@%@",item.host,narrow?@"\n":@"  ·  ",detail] : item.host;
     cfg.secondaryTextProperties.color=UIColor.secondaryLabelColor;
     cfg.secondaryTextProperties.numberOfLines=0;
     cfg.secondaryTextProperties.font=[UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline compatibleWithTraitCollection:table.traitCollection];
-    cfg.image=[UIImage systemImageNamed:item.favorite ? @"star.fill" : @"desktopcomputer"];
-    cfg.imageProperties.preferredSymbolConfiguration=[UIImageSymbolConfiguration configurationWithTextStyle:UIFontTextStyleTitle2];
-    cfg.imageProperties.tintColor=item.favorite ? UIColor.systemOrangeColor : self.view.tintColor;
+    cfg.image=PRDisplayImage(item,YES);
+    cfg.imageProperties.maximumSize=CGSizeMake(52,42);
+    cfg.imageToTextPadding=12;
     cfg.textToSecondaryTextVerticalPadding=4;
     cfg.directionalLayoutMargins=NSDirectionalEdgeInsetsMake(15,16,15,8);
     cell.contentConfiguration=cfg;
@@ -188,6 +276,10 @@ void PRRemoveConnection(UIViewController *owner, PRConnectionStore *store, PRCon
 - (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)path {
     [table deselectRowAtIndexPath:path animated:YES];
     PRConnection *item=_sections[path.section][path.row];
+    if (item!=_promoted) [self open:item];
+}
+- (void)open:(PRConnection *)item {
+    if (![_store isCurrent:item]) { [self refresh];return; }
     if (Session.busy) { showMessage(self,@"Prizma занята",@"Завершите сеанс в другом окне."); return; }
     if (!UIApplication.sharedApplication.protectedDataAvailable) {
         showMessage(self,@"Разблокируйте устройство",@"Для доступа к сопряжению нужна связка ключей.");

@@ -34,7 +34,7 @@ BOOL PZAtRevealEdge(NSPoint p, NSRect b) {
 
 @implementation PZSessionStrip {
     NSTextField *_summary;
-    NSButton *_input,*_language,*_lens,*_paste,*_copy,*_pin;
+    NSButton *_input,*_language,*_lens,*_paste,*_copy,*_pin,*_agent;
 }
 - (NSButton *)icon:(NSString *)symbol label:(NSString *)title left:(CGFloat)x action:(PZStripAction)tag {
     NSButton *button=[NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil]
@@ -49,15 +49,14 @@ BOOL PZAtRevealEdge(NSPoint p, NSRect b) {
 }
 - (instancetype)initWithFrame:(NSRect)frame {
     if (!(self=[super initWithFrame:frame])) return nil;
-    self.material=NSVisualEffectMaterialHUDWindow;
+    self.material=NSVisualEffectMaterialPopover;
     self.blendingMode=NSVisualEffectBlendingModeWithinWindow;
     self.state=NSVisualEffectStateActive;
-    self.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     self.wantsLayer=YES;
     self.layer.cornerRadius=18;
     self.layer.cornerCurve=kCACornerCurveContinuous;
     self.layer.borderWidth=1;
-    self.layer.borderColor=[NSColor colorWithWhite:1 alpha:.22].CGColor;
+    self.layer.borderColor=[NSColor colorWithWhite:.52 alpha:.32].CGColor;
     self.layer.masksToBounds=YES;
     self.hidden=YES;
     _input=[self icon:@"keyboard" label:@"Передача ввода  ⌘K" left:12 action:PZInput];
@@ -96,7 +95,7 @@ BOOL PZAtRevealEdge(NSPoint p, NSRect b) {
     edit.title=@"Избранное";
     edit.imagePosition=NSImageLeft;
     edit.frame=NSMakeRect(9,9,127,34);
-    edit.contentTintColor=NSColor.systemYellowColor;
+    edit.contentTintColor=NSColor.controlAccentColor;
     NSMutableArray *keys=[NSMutableArray array];
     for (NSInteger i=0;i<3;i++) {
         NSButton *button=[NSButton buttonWithTitle:@"" target:self action:@selector(send:)];
@@ -109,7 +108,13 @@ BOOL PZAtRevealEdge(NSPoint p, NSRect b) {
     _keys=[keys copy];
     for (NSView *item in self.subviews) [item setFrameOrigin:NSMakePoint(NSMinX(item.frame),NSMinY(item.frame)+22)];
     _summary=[NSTextField labelWithString:@""];
-    _summary.frame=NSMakeRect(16,6,672,20);
+    _summary.frame=NSMakeRect(16,6,568,20);
+    _summary.lineBreakMode=NSLineBreakByTruncatingTail;
+    _agent=[NSButton buttonWithTitle:@"MCP…" target:self action:@selector(pressed:)];
+    _agent.tag=PZAgentAccess;
+    _agent.frame=NSMakeRect(593,3,96,28);
+    _agent.toolTip=_agent.accessibilityLabel=@"Доступ агента к открытому сеансу";
+    [self addSubview:_agent];
     _summary.font=[NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium];
     _summary.textColor=NSColor.secondaryLabelColor;
     _summary.alignment=NSTextAlignmentCenter;
@@ -125,7 +130,8 @@ BOOL PZAtRevealEdge(NSPoint p, NSRect b) {
 }
 - (void)showRejoin:(BOOL)pending {
     _rejoin.hidden=!pending;
-    _summary.frame=NSMakeRect(16,6,pending ? 504 : 672,20);
+    _agent.hidden=pending;
+    _summary.frame=NSMakeRect(16,6,pending ? 504 : 568,20);
     _summary.alignment=pending ? NSTextAlignmentLeft : NSTextAlignmentCenter;
 }
 - (void)setNote:(NSString *)note { _summary.stringValue=note ?: @""; }
@@ -142,15 +148,17 @@ BOOL PZAtRevealEdge(NSPoint p, NSRect b) {
 }
 - (void)updateInput:(BOOL)forwarding typing:(BOOL)typing language:(NSString *)language
                lens:(BOOL)lens available:(BOOL)available pinned:(BOOL)pinned {
-    _input.contentTintColor=forwarding ? NSColor.systemTealColor : NSColor.secondaryLabelColor;
+    _input.contentTintColor=forwarding ? NSColor.controlAccentColor : NSColor.secondaryLabelColor;
     _input.toolTip=_input.accessibilityLabel=forwarding ? @"Отключить ввод  ⌘K" : @"Включить ввод  ⌘K";
     _input.image=[NSImage imageWithSystemSymbolName:forwarding ? @"keyboard.fill" : @"keyboard" accessibilityDescription:nil];
     _language.title=language ?: @"EN?";
+    _language.toolTip=_language.accessibilityLabel=[_language.title hasSuffix:@"?"] ?
+        @"Уточнить язык ПК без нажатий на RM10" : @"Сменить язык ПК  ⌘L  ·  ⌥ и щелчок — уточнить язык";
     _language.enabled=_paste.enabled=forwarding && !typing;
-    _copy.enabled=!typing;
+    _agent.enabled=_copy.enabled=!typing;
     _lens.enabled=available;
-    _lens.contentTintColor=lens ? NSColor.systemTealColor : NSColor.labelColor;
-    _pin.contentTintColor=pinned ? NSColor.systemTealColor : NSColor.labelColor;
+    _lens.contentTintColor=lens ? NSColor.controlAccentColor : NSColor.labelColor;
+    _pin.contentTintColor=pinned ? NSColor.controlAccentColor : NSColor.labelColor;
     _pin.image=[NSImage imageWithSystemSymbolName:pinned ? @"pin.fill" : @"pin" accessibilityDescription:nil];
     _pin.toolTip=_pin.accessibilityLabel=pinned ? @"Открепить панель" : @"Закрепить панель";
     for (NSButton *button in _keys) button.enabled=button.tag ? forwarding && !typing : YES;

@@ -5,7 +5,7 @@
 
 typedef NS_ENUM(NSInteger,PZStripAction) {
     PZInput, PZQuality, PZLanguage, PZMagnify, PZCopy, PZPaste,
-    PZStats, PZDevice, PZPin, PZClose, PZFavorites, PZSendFavorite, PZRejoin
+    PZStats, PZDevice, PZPin, PZClose, PZFavorites, PZSendFavorite, PZRejoin, PZAgentAccess
 };
 NSArray<NSString *> *PZPresetNames(void);
 NSArray<NSNumber *> *PZPresetTags(void);

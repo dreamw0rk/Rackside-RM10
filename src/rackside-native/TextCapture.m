@@ -2,7 +2,9 @@
 #import "TextCapture.h"
 #import "Surface.h"
 #import <CoreImage/CoreImage.h>
-#import <Vision/Vision.h>
+#import "VisionText.h"
+#import <CoreText/CoreText.h>
+#include <stdatomic.h>
 
 // The selection uses top-left view coordinates. Vision processes only the
 // selected pixels from the original frame, independent of the display scale.
@@ -16,15 +18,7 @@ static CGRect pixelRect(NSRect selection, NSRect fit, CGSize pixels) {
 }
 
 static NSString *readText(CGImageRef image, VNRecognizeTextRequest *request, NSError **error) {
-    request.recognitionLevel=VNRequestTextRecognitionLevelAccurate;
-    request.usesLanguageCorrection=NO;
-    NSArray *supported=[request supportedRecognitionLanguagesAndReturnError:error];
-    if (!supported) return nil;
-    NSMutableArray *languages=[NSMutableArray array];
-    for (NSString *language in @[@"ru-RU",@"en-US"]) {
-        if ([supported containsObject:language]) [languages addObject:language];
-    }
-    if (languages.count) request.recognitionLanguages=languages;
+    if (!RNConfigureVisionText(request,error)) return nil;
     VNImageRequestHandler *handler=[[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
     if (![handler performRequests:@[request] error:error]) return nil;
     NSMutableArray *lines=[NSMutableArray array];
@@ -35,6 +29,86 @@ static NSString *readText(CGImageRef image, VNRecognizeTextRequest *request, NSE
     return [lines componentsJoinedByString:@"\n"];
 }
 
+// Vision startup may involve a model load. Keep even request construction
+// off the main thread. Cancel invalidates UI ownership before calling Vision.
+@interface PZRecognition : NSObject
+- (NSString *)recognize:(CGImageRef)region error:(NSError **)error;
+- (void)cancel;
+@end
+@implementation PZRecognition {
+    VNRecognizeTextRequest *_live;
+    BOOL _cancelled;
+}
+- (NSString *)recognize:(CGImageRef)region error:(NSError **)error {
+    NSAssert(!NSThread.isMainThread,@"Vision must run off the UI thread");
+    VNRecognizeTextRequest *request=[VNRecognizeTextRequest new];
+    @synchronized (self) {
+        if (_cancelled) return nil;
+        _live=request;
+    }
+    NSString *result=readText(region,request,error);
+    @synchronized (self) {
+        _live=nil;
+        return _cancelled ? nil : result;
+    }
+}
+- (void)cancel {
+    VNRecognizeTextRequest *request;
+    @synchronized (self) {
+        _cancelled=YES;
+        request=_live;
+    }
+    if (request) dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{ [request cancel]; });
+}
+@end
+
+// This small generated sample is the only image used for preflight. No
+// session, window or clipboard reference is held by the utility worker.
+static CGImageRef sampleText(void) CF_RETURNS_RETAINED;
+static CGImageRef sampleText(void) {
+    CGColorSpaceRef color=CGColorSpaceCreateDeviceRGB();
+    CGContextRef c=CGBitmapContextCreate(NULL,448,80,8,0,color,(CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(color);
+    if (!c) return NULL;
+    CGContextSetRGBFillColor(c,1,1,1,1);
+    CGContextFillRect(c,CGRectMake(0,0,448,80));
+    CTFontRef font=CTFontCreateWithName(CFSTR("Helvetica"),38,NULL);
+    if (font) {
+        NSDictionary *attr=@{(__bridge NSString *)kCTFontAttributeName:(__bridge id)font};
+        NSAttributedString *sample=[[NSAttributedString alloc] initWithString:@"Prizma  Пример  42" attributes:attr];
+        CTLineRef line=CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)sample);
+        CGContextSetRGBFillColor(c,0,0,0,1);
+        CGContextSetTextPosition(c,25,26);
+        CTLineDraw(line,c);
+        CFRelease(line);
+        CFRelease(font);
+    }
+    CGImageRef result=CGBitmapContextCreateImage(c);
+    CGContextRelease(c);
+    return result;
+}
+static atomic_bool selectionStarted;
+static dispatch_group_t prepareVision(void) {
+    static dispatch_group_t job;
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        job=dispatch_group_create();
+        dispatch_group_async(job,dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
+            @autoreleasepool {
+                if (atomic_load(&selectionStarted)) return;
+                CGImageRef sample=sampleText();
+                if (!sample) return;
+                if (!atomic_load(&selectionStarted)) {
+                    NSError *error=nil;
+                    (void)readText(sample,[VNRecognizeTextRequest new],&error);
+                }
+                CGImageRelease(sample);
+            }
+        });
+    });
+    return job;
+}
+
 @implementation PZTextCapture {
     void (^_close)(BOOL);
     NSImage *_frameImage;
@@ -42,7 +116,9 @@ static NSString *readText(CGImageRef image, VNRecognizeTextRequest *request, NSE
     NSPoint _anchor;
     NSSize _previousSize;
     BOOL _dragging;
-    VNRecognizeTextRequest *_request;
+    PZRecognition *_request;
+    NSProgressIndicator *_busy;
+    BOOL _allowDirectCopy;
     NSTextField *_hint;
     NSButton *_cancel,*_copy,*_again;
     NSView *_card;
@@ -50,6 +126,8 @@ static NSString *readText(CGImageRef image, VNRecognizeTextRequest *request, NSE
     NSScrollView *_scroll;
 }
 
++ (void)prepareRecognition { (void)prepareVision(); }
+- (void)disableDirectCopy { _allowDirectCopy=NO; }
 - (instancetype)initWithFrame:(NSRect)bounds close:(void (^)(BOOL))close {
     if (!(self=[super initWithFrame:bounds])) return nil;
     _close=[close copy];
@@ -59,6 +137,14 @@ static NSString *readText(CGImageRef image, VNRecognizeTextRequest *request, NSE
     _hint.textColor=NSColor.whiteColor;
     _hint.font=[NSFont systemFontOfSize:14 weight:NSFontWeightMedium];
     _hint.alignment=NSTextAlignmentCenter;
+    _busy=[[NSProgressIndicator alloc] initWithFrame:NSMakeRect(27,15,18,18)];
+    _busy.style=NSProgressIndicatorStyleSpinning;
+    _busy.controlSize=NSControlSizeSmall;
+    _busy.indeterminate=YES;
+    _busy.displayedWhenStopped=NO;
+    _busy.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    _busy.accessibilityLabel=@"Распознавание текста на Mac";
+    [self addSubview:_busy];
     _cancel=[NSButton buttonWithTitle:@"Отмена" target:self action:@selector(cancelOperation:)];
     _cancel.keyEquivalent=@"\033";
     _cancel.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
@@ -195,30 +281,36 @@ static NSString *readText(CGImageRef image, VNRecognizeTextRequest *request, NSE
     if (_selection.size.width<6 || _selection.size.height<6) { [self again:nil]; return; }
     [self recognizeSelection:(event.modifierFlags&NSEventModifierFlagOption)!=0];
 }
+- (PZRecognition *)recognitionTask { return [PZRecognition new]; }
 - (void)recognizeSelection:(BOOL)direct {
     CGImageRef original=[_frameImage CGImageForProposedRect:NULL context:nil hints:nil];
     CGRect crop=pixelRect(_selection,self.fit,_frameImage.size);
     CGImageRef region=original ? CGImageCreateWithImageInRect(original,crop) : NULL;
     if (!region) { [self again:nil]; return; }
     _hint.stringValue=@"Распознаём выделенный фрагмент на Mac…";
-    VNRecognizeTextRequest *request=[VNRecognizeTextRequest new];
+    atomic_store(&selectionStarted,true);
+    _allowDirectCopy=direct;
+    PZRecognition *request=[self recognitionTask];
     _request=request;
     NSInteger revision=direct ? NSPasteboard.generalPasteboard.changeCount : 0;
     [self.window invalidateCursorRectsForView:self];
     __weak PZTextCapture *owner=self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,1500*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,350*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
         PZTextCapture *view=owner;
-        if (view && view->_request==request)
-            view->_hint.stringValue=@"Идёт распознавание   ·   Esc для отмены";
+        if (view && view->_request==request) {
+            [view->_busy startAnimation:nil];
+            view->_hint.stringValue=@"Распознаём текст на Mac   ·   Esc для отмены";
+        }
     });
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
         NSError *error=nil;
-        NSString *text=readText(region,request,&error);
+        NSString *text=[request recognize:region error:&error];
         CGImageRelease(region);
         dispatch_async(dispatch_get_main_queue(),^{
             PZTextCapture *view=owner;
             if (!view || view->_request!=request || !view->_close) return;
             view->_request=nil;
+            [view->_busy stopAnimation:nil];
             if (!text.length) {
                 [view again:nil];
                 view->_hint.stringValue=error ? @"Распознавание недоступно. Выберите другой фрагмент." :
@@ -228,7 +320,7 @@ static NSString *readText(CGImageRef image, VNRecognizeTextRequest *request, NSE
             view->_hint.stringValue=@"⌘↩  Скопировать на Mac   ·   Esc  Отмена";
             view->_editor.string=text;
             view->_card.hidden=NO;
-            if (direct && view.window.keyWindow && NSPasteboard.generalPasteboard.changeCount==revision) {
+            if (direct && view->_allowDirectCopy && view.window.keyWindow && NSPasteboard.generalPasteboard.changeCount==revision) {
                 [view copySelection:nil];
                 return;
             }
@@ -247,9 +339,11 @@ static NSString *readText(CGImageRef image, VNRecognizeTextRequest *request, NSE
 }
 - (void)cancelOperation:(id)sender { if (_close) _close(NO); }
 - (void)invalidate {
-    [_request cancel];
+    PZRecognition *pending=_request;
     _request=nil;
     _close=nil;
+    [_busy stopAnimation:nil];
+    [pending cancel];
     _editor.string=@"";
     _frameImage=nil;
     [self removeFromSuperview];

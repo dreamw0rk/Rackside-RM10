@@ -23,6 +23,12 @@ precedence = "override"
 SPDX-FileCopyrightText = "2026 the Rackside OS authors"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
 
+[[annotations]]
+path = "src/prizma-admin/**"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Prizma Web contributors"
+SPDX-License-Identifier = "AGPL-3.0-or-later"
+
 # Changes to the Linux kernel and kernel drivers: the kernel's licence.
 [[annotations]]
 path = ["patches/kernel/**", "patches/linux/**", "patches/aic8800/**"]

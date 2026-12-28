@@ -171,6 +171,7 @@ static UILabel *label(UIFontTextStyle style) {
 - (UIButton *)button:(NSString *)name action:(SEL)action {
     UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];
     UIButtonConfiguration *cfg=UIButtonConfiguration.grayButtonConfiguration;
+    cfg.cornerStyle=UIButtonConfigurationCornerStyleCapsule;
     cfg.contentInsets=NSDirectionalEdgeInsetsMake(4,4,4,4);
     b.configuration=cfg;
     [b setTitle:name forState:UIControlStateNormal];
@@ -321,8 +322,9 @@ static UILabel *label(UIFontTextStyle style) {
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.overrideUserInterfaceStyle=UIUserInterfaceStyleDark;
-    self.view.backgroundColor=UIColor.blackColor;
+    // System appearance applies to the local controls only. Keep HDMI's
+    // letterboxing and the external trackpad surface black in both themes.
+    self.view.backgroundColor=UIColor.systemBackgroundColor;
     _canvas=[[Canvas alloc] initWithFrame:CGRectZero];
     _trackpad=[NSUserDefaults.standardUserDefaults boolForKey:@"PrizmaTrackpad"];
     NSNumber *saved=[NSUserDefaults.standardUserDefaults objectForKey:@"PrizmaScaleMode"];
@@ -335,6 +337,7 @@ static UILabel *label(UIFontTextStyle style) {
     _canvas.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
     _pad=[UIView new];
     _pad.clipsToBounds=YES;
+    _pad.backgroundColor=UIColor.blackColor;
     _input=[[RemoteInput alloc] initWithPad:_pad localTest:_test];
     __weak Session *weak=self;
     _input.targetAt=^PRPointerTarget(CGPoint p,BOOL dragging) {
@@ -350,6 +353,7 @@ static UILabel *label(UIFontTextStyle style) {
     };
     if (_test) [self makeCheck];
     _hint=label(UIFontTextStyleBody);
+    _hint.textColor=UIColor.whiteColor;
     _hint.translatesAutoresizingMaskIntoConstraints=NO;
     [_pad addSubview:_hint];
     [self.view addSubview:_pad];

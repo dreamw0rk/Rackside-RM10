@@ -8,3 +8,18 @@ build/
 .DS_Store
 __pycache__/
 .github/release/node_modules/
+
+# Local Prizma builds, Xcode user data, signing and pairing material.
+src/**/*.app/
+src/**/*.xcarchive/
+src/**/xcuserdata/
+src/**/DerivedData/
+src/**/*.ipa
+src/**/*.mobileprovision
+src/**/*.provisionprofile
+src/**/*.p12
+src/**/*.key
+src/**/mac.crt
+src/**/server.pem
+src/**/device.json
+src/**/identity.json

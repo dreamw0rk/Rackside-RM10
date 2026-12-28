@@ -4,7 +4,7 @@
 #include <string.h>
 
 // Same layout as the Metal candidate index: point, shape, scale, dx, dy.
-typedef enum { RNRemotePointer=0, RNArrow, RNBeam, RNCross } RNPointerKind;
+typedef enum { RNRemotePointer=0, RNArrow, RNBeam, RNCross, RNContourArrow } RNPointerKind;
 enum { RNPointerCapacity=32, RNPerShape=25*5, RNPointerVariants=3*RNPerShape };
 static inline RNPointerKind RNPointerResult(uint32_t hit,unsigned count) {
     return hit<count*RNPointerVariants ?
@@ -13,7 +13,7 @@ static inline RNPointerKind RNPointerResult(uint32_t hit,unsigned count) {
 typedef struct { int32_t x,y; } RNPoint;
 typedef struct {
     RNPoint points[RNPointerCapacity];
-    uint64_t leftAt[RNPointerCapacity];
+    uint64_t leftAt[RNPointerCapacity],measured[RNPointerCapacity];
     unsigned count,width,height;
     uint64_t epoch;
 } RNPointerTrail;
@@ -34,8 +34,10 @@ static inline void RNRecordPoint(RNPointerTrail *t,int x,int y,unsigned w,unsign
         if(t->count<RNPointerCapacity) t->count++;
         memmove(t->points+1,t->points,(t->count-1)*sizeof(RNPoint));
         memmove(t->leftAt+1,t->leftAt,(t->count-1)*sizeof(uint64_t));
+        memmove(t->measured+1,t->measured,(t->count-1)*sizeof(uint64_t));
         t->leftAt[1]=now;
     }
+    t->measured[0]=0;
     t->points[0]=(RNPoint){x,y};
 }
 static inline unsigned RNReadTrail(const RNPointerTrail *t,RNPoint *out,unsigned w,unsigned h,uint64_t now){
