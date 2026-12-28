@@ -30,6 +30,18 @@
 
 Do not submit a client ZIP, a slot update, a standalone boot image or a partition backup to the GL.iNet web updater or U-Boot. If you need to return to the manufacturer's system, follow [GL.iNet's recovery instructions](https://docs.gl-inet.com/kvm/en/faq/how_to_unbrick_kvm_via_u-boot/) with the correct vendor firmware for the exact model.
 
+## Offline results
+
+28 December 2026 · Prizma OS 2Q.18 hw18 · [Test record](first-install-checks.json)
+
+| Check | Result |
+| :--- | :--- |
+| Embedded system E | Two builds using the same lab key matched byte for byte. The base HEVC boot image left 864,536 bytes in the 32 MiB partition. The full update retains the optional 4:2:2 codec. |
+| File recovery | Four interruption points passed for each of two cases. One used an archived Rackside RC2 setup. The other used only a GL.iNet 1.11.0 beta3 boot backup. Both used synthetic user data. |
+| ARM64 boot | All nine QEMU checks passed. Input started disabled. The slot manager rejected an incomplete update. The unconfirmed revision 3 trial timed out in 180.56 s. The next boot returned to E. |
+
+QEMU loaded the kernel directly, without the vendor bootloader. Physical recovery after loss of power during the first write is still unverified. The disposable test-signed kit is not distributed.
+
 ## What we need to verify before a first-install release
 
 - Identify supported board variants and starting firmware. Refuse unknown layouts before writing anything.
