@@ -1,0 +1,107 @@
+{
+  "version": "0.41",
+  "build": 46,
+  "date_local": "2026-12-28",
+  "arch": "arm64",
+  "sha256": {
+    "binary": "4e50c3d493718b41031ce6a1a2fb32247e53a8fc1bca4732de874e07c3800688",
+    "helper": "41f654324d9da4ea1de63f67b603f1e08cbeea550b121084a05a6589bc0daf99",
+    "metal": "07d0b28b41d25e578ccbcb4daffd547f36d5f95d41a1bcaa6c60b1be4182625b",
+    "source": "1391ef7200bf8e5c4b567a20bc13accf2e6215c619c4f21c13c8cbf0694803ba"
+  },
+  "suite": [
+    "build",
+    "sign",
+    "status",
+    "ui",
+    "policies",
+    "control",
+    "feedback",
+    "decodequeue",
+    "motion",
+    "dispatch",
+    "session",
+    "pointer",
+    "composition",
+    "text",
+    "cold-vision",
+    "agent",
+    "effects",
+    "lint",
+    "shader",
+    "displaycolor",
+    "timing",
+    "replay",
+    "ten-minute trace identical"
+  ],
+  "active_display_suite": [
+    "standard",
+    "different",
+    "fast",
+    "lag",
+    "lag-fast"
+  ],
+  "synthetic_only": true,
+  "input_sent_to_remote": false,
+  "rm10_session": false,
+  "mcp_default": "off",
+  "ui_scenarios": [
+    "sidebar",
+    "compact video menu",
+    "native preferences",
+    "private clipboard",
+    "fake view denial",
+    "explicit control",
+    "expiry",
+    "pause",
+    "stop",
+    "Esc",
+    "sleep",
+    "recovery"
+  ],
+  "layout_sizes": [
+    [
+      780,
+      536
+    ],
+    [
+      835,
+      598
+    ],
+    [
+      928,
+      640
+    ],
+    [
+      1024,
+      696
+    ],
+    [
+      1280,
+      850
+    ]
+  ],
+  "appearance": [
+    "light",
+    "dark"
+  ],
+  "pointer_parity_frames": 6720,
+  "presented_lag": {
+    "lag": {
+      "alternate": 0,
+      "shown": 18,
+      "moved": 9,
+      "raw": 18,
+      "last": 0
+    },
+    "lag-fast": {
+      "alternate": 1,
+      "shown": 18,
+      "moved": 15,
+      "raw": 17,
+      "last": 0
+    }
+  },
+  "agent_test_double": true,
+  "registration_executed": false
+}
