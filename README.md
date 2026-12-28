@@ -4,7 +4,8 @@
 <h1 align="center">Prizma</h1>
 <p align="center">
   <strong>Native KVM clients for Mac, iPhone and iPad</strong><br>
-  See the HDMI output of a computer connected to a GL.iNet Comet Pro (GL-RM10) and control it over your local network.
+  View and control a computer over your local network through a GL.iNet Comet Pro (GL-RM10).<br>
+  <a href="docs/prizma/first-install.md"><strong>New RM10?</strong> Check board support first</a> · No public Prizma OS installer yet.
 </p>
 <p align="center">
   <a href="https://github.com/dreamw0rk/Rackside-RM10/releases/download/prizma-0.41/Prizma-Daily-0.41.zip"><strong>Download for Mac</strong></a> &nbsp; · &nbsp;
@@ -24,7 +25,7 @@
 
 ## Before you connect
 
-You need a GL-RM10 running a compatible [Moonlight host](src/moonlight/README.md) with **RM10 HDMI** and pairing enabled. Connect the target computer to the RM10 over HDMI for video and USB for input. The downloads below contain Apple clients only. They do not install or update firmware.
+You need an [already configured GL-RM10](docs/prizma/first-install.md) running a compatible Moonlight host with **RM10 HDMI** and pairing enabled. Connect the target computer to the RM10 over HDMI for video and USB for input. These downloads contain Apple clients only. The Rackside OS installer does not set up Prizma OS or Prizma Stream.
 
 | Client | Requirements | What you get |
 | :--- | :--- | :--- |
@@ -70,6 +71,6 @@ Access pauses when Prizma loses focus and expires after five minutes. Press **Es
 
 Prizma lives in a fork of [Rackside OS](https://github.com/Rackside-KVM/Rackside-RM10). The [original firmware overview](RACKSIDE.md) covers the device OS, installation, recovery and credits. The [experimental host notes](research/rm10-612/SLOT.md) describe the separate RM10 streaming work. Installing an Apple app does not enable that service on stock firmware.
 
-[Mac source](src/rackside-native) · [Mobile source](src/prizma-ios) · [Device panel](src/prizma-admin) · [Host](src/moonlight) · [Hardware research](RM10.md) · [Contributing](CONTRIBUTING.md)
+[Mac source](src/rackside-native) · [Mobile source](src/prizma-ios) · [Device panel](src/prizma-admin) · [Earlier host prototype](src/moonlight) · [Hardware research](RM10.md) · [Contributing](CONTRIBUTING.md)
 
 The Apple clients use GPL-3.0-or-later. The Prizma Admin panel and its Python bridge use AGPL-3.0-or-later. Other parts of the fork have separate terms. See the [license map](LICENSE.md) and [file-level declarations](REUSE.toml).

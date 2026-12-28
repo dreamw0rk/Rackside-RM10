@@ -5,6 +5,8 @@ description: Instale o Rackside OS num aparelho com o firmware da GL.iNet, com u
 
 # Instalação
 
+> **Para quem usa o Prizma** · Este guia instala o Rackside OS. O instalador não inclui o Prizma OS nem o Prizma Stream. [Confira a compatibilidade do RM10 antes de começar](../../prizma/first-install.md).
+
 O Rackside OS é instalado a partir do firmware que vem no aparelho. Você precisa do aparelho com o
 firmware da GL.iNet, ligado a uma rede com internet, e de um computador na mesma rede com um terminal
 (macOS, Linux, ou Windows com o `ssh` que já vem nele). Leva uns cinco minutos.

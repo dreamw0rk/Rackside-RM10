@@ -4,7 +4,8 @@
 <h1 align="center">Prizma</h1>
 <p align="center">
   <strong>Клиенты KVM для Mac, iPhone и iPad</strong><br>
-  Смотрите HDMI-видео с компьютера через GL.iNet Comet Pro (GL-RM10) и управляйте им по локальной сети.
+  Смотрите HDMI-видео с компьютера через GL.iNet Comet Pro (GL-RM10) и управляйте им по локальной сети.<br>
+  <a href="docs/prizma/first-install.ru.md"><strong>Новая RM10?</strong> С чего начать</a> · Публичного установщика Prizma OS пока нет.
 </p>
 <p align="center">
   <a href="https://github.com/dreamw0rk/Rackside-RM10/releases/download/prizma-0.41/Prizma-Daily-0.41.zip"><strong>Скачать для Mac</strong></a> &nbsp; · &nbsp;
@@ -24,14 +25,14 @@
 
 ## Что понадобится
 
-На GL-RM10 должен работать совместимый [сервер Moonlight](src/moonlight/README.md) с приложением **RM10 HDMI** и возможностью сопряжения. Подключите компьютер к плате через HDMI для видео и через USB для управления. Для первого запуска Mac или телефон должны видеть адрес RM10 в локальной сети.
+На [подготовленной GL-RM10](docs/prizma/first-install.ru.md) должен работать совместимый сервер Moonlight с приложением **RM10 HDMI** и возможностью сопряжения. Подключите компьютер к плате через HDMI для видео и через USB для управления. Для первого запуска Mac или телефон должны видеть адрес RM10 в локальной сети.
 
 | Клиент | Требования | Установка |
 | :--- | :--- | :--- |
 | [Prizma Daily 0.41 · сборка 46](src/rackside-native/README.md) | Mac с Apple Silicon, macOS 27 и новее | Распакуйте ZIP и перенесите приложение в «Программы». Подпись локальная, без нотариального заверения Apple |
 | [Prizma Mobile 0.7.0 · сборка 14](src/prizma-ios/README.md) | iOS или iPadOS 17 и новее, аппаратный HEVC | Откройте `src/prizma-ios/Prizma.xcodeproj` в распакованном проекте. Укажите свою команду в Signing & Capabilities и выберите устройство |
 
-В обоих архивах только клиенты. Установка приложения не меняет прошивку платы. Если macOS блокирует открытие ZIP-сборки, можно [собрать приложение на своём Mac](src/rackside-native/README.md#build).
+В обоих архивах только клиенты. Установщик Rackside OS не устанавливает Prizma OS и Prizma Stream. Если macOS блокирует открытие ZIP-сборки, можно [собрать приложение на своём Mac](src/rackside-native/README.md#build).
 
 [Контрольные суммы SHA-256](https://github.com/dreamw0rk/Rackside-RM10/releases/download/prizma-0.41/SHA256SUMS) · [Как проверить файлы](docs/prizma/README.md#verify-the-download) · [Результаты тестов](docs/prizma/checks.md)
 
@@ -72,6 +73,6 @@
 
 Это форк [Rackside OS](https://github.com/Rackside-KVM/Rackside-RM10). В [описании Rackside](RACKSIDE.md) сохранены инструкции по установке и восстановлению ОС. Эксперименты с передачей видео на RM10 описаны [отдельно](research/rm10-612/SLOT.md). Стандартная прошивка GL.iNet сама по себе не предоставляет нужный сервис Prizma.
 
-[Код Mac](src/rackside-native) · [Код iOS](src/prizma-ios) · [Панель управления](src/prizma-admin) · [Сервер](src/moonlight) · [Испытания RM10](RM10.md)
+[Код Mac](src/rackside-native) · [Код iOS](src/prizma-ios) · [Панель управления](src/prizma-admin) · [Ранний прототип сервера](src/moonlight) · [Испытания RM10](RM10.md)
 
 Клиенты распространяются под GPL-3.0-or-later, панель Prizma Admin и её мост на Python — под AGPL-3.0-or-later. Для остальных компонентов действуют [собственные лицензии](LICENSE.md).

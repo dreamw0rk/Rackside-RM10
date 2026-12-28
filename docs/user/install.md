@@ -5,6 +5,8 @@ description: Put Rackside OS on a device that runs GL.iNet's firmware, with one 
 
 # Install
 
+> **Prizma users** · This guide installs Rackside OS. It does not install Prizma OS or Prizma Stream. [Check RM10 support before you start](../prizma/first-install.md).
+
 Rackside OS installs from the firmware the device comes with. You need the device on GL.iNet's firmware,
 connected to a network with internet access, and a computer on the same network with a terminal (macOS,
 Linux, or Windows with its built-in `ssh`). It takes about five minutes.

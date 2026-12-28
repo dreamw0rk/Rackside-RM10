@@ -1,5 +1,7 @@
 # RM10 6.12 HEVC RC2.10.4 LAN
 
+> **Experimental Rackside slots.** If you have a factory GL-RM10 and want to use Prizma, [check first-install availability](../../docs/prizma/first-install.md). These research images are separate from Prizma OS.
+
 RC2.10.4 keeps the RC2.10.2/RC2.10.3 RT `PREEMPT` kernel, ships the optimized
 [CPU Adaptive 4:2:2 worker](dual422/ADAPTIVE.md) (band-level `memcmp` with
 selective NEON writeback, row-major fused packing, partial-dirty IDR reuse,

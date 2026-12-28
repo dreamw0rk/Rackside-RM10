@@ -1,5 +1,7 @@
 [← Prizma clients](README.md) · [Original Rackside OS project](https://github.com/Rackside-KVM/Rackside-RM10)
 
+> **Looking for Prizma?** These instructions replace the board's OS with Rackside. They do not install Prizma OS or Prizma Stream. [Check the installation status for a new RM10](docs/prizma/first-install.md).
+
 <p align="center"><img src="docs/images/logo.png" width="112" height="112" alt="Rackside logo: a rack unit with an amber prompt and a green power light"></p>
 
 <h1 align="center">Rackside OS</h1>

@@ -1,5 +1,7 @@
 # Moonlight on Rackside RM10
 
+> **Earlier prototype.** This code does not install the current Prizma Stream service on a new GL-RM10. Start with [board compatibility](../../docs/prizma/first-install.md) before trying any deployment steps.
+
 > For the RC2.10.1 LAN service, front-panel pairing and optional HDMI control, see the [slot guide](../../research/rm10-612/SLOT.md) and [RM10 test notes](../../RM10.md). The deployment instructions below describe the earlier prototype.
 
 This video, keyboard and mouse prototype pairs one Mac with a RAM-only service on a board already running the Direct Hybrid 2.1.2 overlay. It leaves the firmware and boot partition untouched. Use it on a trusted LAN.

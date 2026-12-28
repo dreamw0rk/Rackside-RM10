@@ -1,10 +1,10 @@
-# Install Prizma
+# Install the Prizma clients
 
 [Overview](../../README.md) · [Русский](../../README.ru.md) · [Downloads](https://github.com/dreamw0rk/Rackside-RM10/releases/tag/prizma-0.41) · [MCP](mcp.md) · [Verification](checks.md)
 
 ## Check the host first
 
-The RM10 must already offer an **RM10 HDMI** application through a compatible Moonlight service and support PIN pairing. A working browser KVM page alone does not establish compatibility. Read the [host overview](../../src/moonlight/README.md) and [experimental RM10 notes](../../research/rm10-612/SLOT.md) before making device changes. The Apple client release contains no firmware or installer for the board.
+The RM10 must already offer an **RM10 HDMI** application through a compatible Moonlight service and support PIN pairing. A working browser KVM page alone does not establish compatibility. If you have a new GL-RM10, **keep the stock firmware**. No public first-install package for Prizma OS is available yet. [Check your starting point](first-install.md) · [С чего начать](first-install.ru.md).
 
 Connect the target's HDMI output to the RM10. Connect its USB input link if you need a mouse and keyboard. Keep the client and board on a trusted network where the board's private IPv4 address is reachable.
 
