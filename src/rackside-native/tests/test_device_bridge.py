@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 base = Path(__file__).resolve().parents[1]
-admin = Path(os.environ.get('PRIZMA_ADMIN_SRC', base.parents[2] / 'Prizma-Web/admin'))
+admin = Path(os.environ.get('PRIZMA_ADMIN_SRC', base.parent / 'prizma-admin'))
 sys.path[:0] = [str(base), str(admin)]
 import device_bridge as bridge
 

@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out=${OUT:-"$HOME/Library/Caches/local.mindw0rk.Prizma/build"}
-admin=${PRIZMA_ADMIN_SRC:-"$PWD/../../../Prizma-Web/admin"}
+admin=${PRIZMA_ADMIN_SRC:-"$PWD/../prizma-admin"}
 s=$(mktemp -d "$out/device.XXXXXXXX")
 fixture="$s/Fixture.app/Contents"
 mkdir -p "$fixture/"{MacOS,Resources} "$s/home/Library/Application Support/Prizma Admin"

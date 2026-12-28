@@ -20,7 +20,16 @@
                 [NSString stringWithFormat:@"ui-%d.png",n] atomically:YES];
         };
         #include "tests/ConnectionSidebar.inc"
+        #include "tests/Preferences.inc"
         NSArray<NSMenuItem *> *commands=[self commandsForWindow];
+        assert(_agentItem && ![self validateMenuItem:_agentItem]);
+        [self agentAccess:nil];
+        assert(!_agent && _agentBadge.hidden && !_fastMotionItem.state);
+        [self sessionPreference:_fastMotionItem];
+        [self loadProfile];
+        assert(_fastMotionItem.state && [_profiles boolForKey:@"FastMotion"]);
+        [self sessionPreference:_fastMotionItem];
+        assert(!_fastMotionItem.state);
         assert(![commands containsObject:_pasteMenu] && [commands containsObject:_betterChroma]);
         CAMetalLayer *surface=(CAMetalLayer *)_screen.layer;
         assert(surface && _window.displaysWhenScreenProfileChanges);
@@ -48,7 +57,7 @@
             search.stringValue=text;
             [palette controlTextDidChange:[NSNotification notificationWithName:NSControlTextDidChangeNotification object:search]];
             if ([text isEqual:@"абракадабра"]) assert(!table.numberOfRows);
-            else if ([text isEqual:@"MetalFX"]) assert(table.numberOfRows==2);
+            else if ([text isEqual:@"MetalFX"]) assert(table.numberOfRows==3);
             else if ([text isEqual:@"резкость"]) assert(table.numberOfRows>=3);
             else assert(table.numberOfRows==1);
         }
@@ -69,6 +78,19 @@
         [self sessionPreference:_betterChroma];
         [self loadProfile];
         assert(_betterChroma.state && _scaleMode==1 && _sharpness==50);
+        assert([commands containsObject:_textColor] && !_textColor.state);
+        BOOL detailBefore=_detail422.state;
+        [self sessionPreference:_textColor];
+        [self loadProfile];
+        assert(_textColor.state && !_betterChroma.state && [_profiles boolForKey:@"BetterChroma"]);
+        assert(_detail422.state==detailBefore && _scaleMode==1 && _sharpness==50);
+        [self sessionPreference:_textColor];
+        assert(!_textColor.state && _betterChroma.state);
+        [self sessionPreference:_textColor];
+        [self sessionPreference:_betterChroma];
+        [self loadProfile];
+        assert(!_textColor.state && _betterChroma.state && ![_profiles boolForKey:@"TextColor"]);
+        puts("Text colour opt-in, restore, exclusivity and unchanged source preferences OK");
         [self scaleImage:fit]; [self sharpenImage:flat];
         [self sessionPreference:_betterChroma];
         NSPanel *w=[[NSPanel alloc] initWithContentRect:NSMakeRect(0,0,720,550) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
@@ -76,11 +98,28 @@
         for (int i=0;i<=400;i++) {
             if (i>300 && i<307) continue;
             double a=sin(i*.08),spike=i%51<4?1:0;
+            RNFlowSummary flow={.intervals=60};
+            if (i%51==1) {
+                flow.count=1;
+                flow.longest=(RNFrameGap){.interval=71257,.input=8487,.received=10780,.decoded=10670,.afterGPU=72257};
+            }
             [_history append:(RNSample){i,{15+2*a+24*spike,4+a+8*spike,2*spike,
-                1.5+.2*a,.4+.12*a,5+a+9*spike,60-3*spike,60-3*spike,12+a*7+spike}}];
+                1.5+.2*a,.4+.12*a,5+a+9*spike,60-3*spike,60-3*spike,12+a*7+spike},flow}];
         }
         _history.status=@"Авто · цель 50,0 из 60,0 Мбит/с";
         snapshotWorkspace(w,23,NO); snapshotWorkspace(w,24,YES);
+        assert([_history.accessibilityLabel containsString:@"6 пауз"] &&
+            [_history.accessibilityLabel containsString:@"Вход 8.5 мс"]);
+        assert([RNGapText((RNFrameGap){.interval=60000}) containsString:@"Вход —"]);
+        // Select the notch for t=358, slightly to the right of its center.
+        double plotW=(720.-56)/3.,plotH=(550.-112)/3.;
+        NSPoint marker=NSMakePoint(16+plotW+12+13+(plotW-26)*(1.-42./300.)+1.3,
+                                   47+2*(plotH+12)+plotH-6);
+        [_history setValue:[NSValue valueWithPoint:marker] forKey:@"cursor"];
+        [_history setValue:@YES forKey:@"hover"];
+        snapshotWorkspace(w,25,YES);
+        assert([_history.accessibilityLabel containsString:@"1 пауза за секунду"]);
+        [_history setValue:@NO forKey:@"hover"];
         w.contentView=nil; [_history reset];
         puts("Palette search, keyboard selection, image preferences and 300-second history OK");
     }

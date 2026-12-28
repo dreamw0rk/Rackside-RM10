@@ -62,22 +62,23 @@ static void testInput(void) {
     assert(mouseCount==1 && actions[1]==BUTTON_ACTION_PRESS);
     RNPoint pts[RNPointerCapacity];
     uint64_t epoch,old;
-    assert([s pointerTargets:pts size:s.videoSize epoch:&old]==1);
-    assert(pts[0].x==1152 && pts[0].y==720);
+    assert([s pointerTargets:pts size:s.videoSize epoch:&old]==0); // held button
     NSCursor *remote=[s videoCursor];
     NSBitmapImageRep *blank=[NSBitmapImageRep imageRepWithData:remote.image.TIFFRepresentation];
     assert(blank && blank.hasAlpha);
     for (int row=0;row<blank.pixelsHigh;++row) for (int col=0;col<blank.pixelsWide;++col)
         assert([blank colorAtX:col y:row].alphaComponent==0);
     puts("Unknown HDMI pointer: no ring and no second arrow");
-    [s pointerMatch:RNBeam epoch:old];assert([s videoCursor]==NSCursor.IBeamCursor);
-    [s pointerMatch:RNCross epoch:old];assert([s videoCursor]==NSCursor.crosshairCursor);
-    [s pointerMatch:RNArrow epoch:old];assert([s videoCursor]==NSCursor.arrowCursor);
-    [s pointerMatch:RNRemotePointer epoch:old];assert([s videoCursor]==remote);
-    [s pointerMatch:RNArrow epoch:old];
+    for (RNPointerKind kind=RNArrow;kind<=RNContourArrow;kind++) {
+        [s cursorProbe:(RNArrowLocation){10,10,12,19} kind:kind local:YES tracking:NO epoch:old arrival:nowUS()];
+        assert([s videoCursor]==remote);
+    }
+    assert(![s respondsToSelector:NSSelectorFromString(@"pointerMatch:epoch:")]);
     s.forwarding=NO;
     assert([s pointerTargets:pts size:s.videoSize epoch:&epoch]==0 && epoch!=old);
-    [s pointerMatch:RNArrow epoch:old];assert([s videoCursor]==remote);
+    [s cursorProbe:(RNArrowLocation){30,20,12,19} kind:RNArrow local:YES tracking:NO epoch:old arrival:nowUS()];
+    assert([s videoCursor]==remote);
+    puts("No separate AppKit pointer on confirmed, unknown or stale frames OK");
     s.forwarding=YES;
     s.localCursor=NO;
     assert([s videoCursor]==remote);
@@ -188,6 +189,29 @@ int main(int argc,const char **argv) {
                     assert(code==200 && [st[@"ready"] isEqual:@"dvbm"] && [st[@"signal"] isEqual:@"2304x1440"]);
                     exit(0);
                 }
+                BOOL retry=[mode hasPrefix:@"retry"];
+                BOOL timeout=[mode isEqual:@"timeout"];
+                BOOL cancelRead=[mode isEqual:@"cancel-read"];
+                BOOL cancelLaunch=[mode isEqual:@"cancel-launch"];
+                __block int retries=0,launches=0;
+                if (retry || timeout || cancelRead || cancelLaunch || [mode isEqual:@"no-relaunch"] || [mode isEqual:@"badpin"]) {
+                    __weak Control *weak=c;
+                    c.startupMessage=^(NSString *message,BOOL canCancel){
+                        if ([message hasPrefix:@"Повтор"]) ++retries;
+                        if (!canCancel) { ++launches; if (cancelLaunch) [weak cancelStartup]; }
+                        assert(![message containsString:ip] && ![message containsString:@"uniqueid"]);
+                    };
+                }
+                if (cancelRead) {
+                    double before=NSDate.timeIntervalSinceReferenceDate;
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,300*NSEC_PER_MSEC),
+                        dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{ [c cancelStartup]; [c cancelStartup]; });
+                    assert(![c check] && c.paired && !c.transientFailure && !retries && !launches);
+                    assert(NSDate.timeIntervalSinceReferenceDate-before<2);
+                    assert([c.problem containsString:@"отменено"]);
+                    [c close];
+                    exit(0);
+                }
                 c.wantsAudio=[mode isEqual:@"audio"];
                 c.wantsDetail422=[mode isEqual:@"fhd120"];
                 BOOL highRate=[mode hasSuffix:@"120"];
@@ -196,7 +220,13 @@ int main(int argc,const char **argv) {
                 NSDictionary *p=highRate ? [c launchMode:resolution mbps:150 fps:120] :
                     [c launchMode:resolution mbps:60];
                 if ([mode isEqual:@"free"] && !p) fprintf(stderr,"fixture error %s\n",c.problem.UTF8String);
-                if ([mode isEqual:@"free"] || c.wantsAudio || highRate) {
+                assert(retries==(retry || timeout));
+                assert(launches==(retry || cancelLaunch || [mode isEqual:@"no-relaunch"]));
+                if (timeout) {
+                    fprintf(stderr,"Expected diagnostic %s\n",c.problem.UTF8String);
+                    assert(c.transientFailure && [c.problem containsString:@"тайм-аут"] && [c.problem containsString:@"ответ устройства"]);
+                }
+                if ([mode isEqual:@"free"] || c.wantsAudio || highRate || retry) {
                     BOOL fhd=highRate && ![mode isEqual:@"wide120"];
                     assert(p && [p[@"audio"] boolValue]==c.wantsAudio && [p[@"url"] hasPrefix:@"rtsp"] && [p[@"key"] length]==24);
                     assert([p[@"width"] intValue]==(fhd ? 1920 : 2304) && [p[@"height"] intValue]==(fhd ? 1080 : 1440));

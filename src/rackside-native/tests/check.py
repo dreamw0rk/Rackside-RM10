@@ -6,6 +6,7 @@ import ssl
 import subprocess as sp
 import tempfile
 import threading
+import time
 from urllib.parse import urlsplit, parse_qs
 
 root = Path(__file__).resolve().parents[1]
@@ -23,6 +24,20 @@ class Server(BaseHTTPRequestHandler):
         route = url.path
         paths.append(route)
         assert self.connection.getpeercert()
+        # Stall only this connection. No late replies from a previous test.
+        if (mode == "retry" and route == "/serverinfo" and paths.count(route) == 1
+                or mode == "retry-apps" and route == "/applist" and paths.count(route) == 1
+                or mode in ("timeout", "cancel-read") and route == "/serverinfo"):
+            time.sleep(9)
+            return
+        if mode == "no-relaunch" and route == "/launch":
+            self.send_response(200)
+            self.send_header("Content-Length", "4096")
+            self.end_headers()
+            self.wfile.write(b"<root")
+            self.wfile.flush()
+            self.close_connection = True
+            return
         busy = mode == "busy"
         bodies = {
             "/serverinfo": "<currentgame>0</currentgame><state>SERVER_" + ("BUSY" if busy else "FREE") + "</state>",
@@ -113,7 +128,8 @@ with tempfile.TemporaryDirectory() as td:
             out/"quiet/enet/libenet.a", sslroot/"lib/libcrypto.a", "-lexpat",
             "-framework", "Cocoa", "-framework", "QuartzCore", "-framework", "Security", "-o", "hdmi"], check=True)
     sp.run(["./hdmi"], check=True, timeout=12)
-    for mode in ["free", "audio", "fhd120", "auto120", "wide120", "busy", "inband", "badpin"]:
+    for mode in ["free", "audio", "fhd120", "auto120", "wide120", "busy", "inband",
+                 "retry", "retry-apps", "timeout", "cancel-read", "cancel-launch", "no-relaunch", "badpin"]:
         paths = []
         if mode == "badpin":
             Path("server.pem").write_bytes(Path("mac.crt").read_bytes())
@@ -121,6 +137,12 @@ with tempfile.TemporaryDirectory() as td:
         expected = {
             "free": ["/serverinfo", "/applist", "/launch", "/cancel"],
             "busy": ["/serverinfo"],
+            "retry": ["/serverinfo", "/serverinfo", "/applist", "/launch", "/cancel"],
+            "retry-apps": ["/serverinfo", "/applist", "/applist", "/launch", "/cancel"],
+            "timeout": ["/serverinfo", "/serverinfo"],
+            "cancel-read": ["/serverinfo"],
+            "cancel-launch": ["/serverinfo", "/applist"],
+            "no-relaunch": ["/serverinfo", "/applist", "/launch"],
             "badpin": [],
             "inband": ["/rm10/rate", "/rm10/rate", "/rm10/board/status"],
         }

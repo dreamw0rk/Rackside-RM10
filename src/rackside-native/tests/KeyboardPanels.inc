@@ -96,6 +96,16 @@
     RNTypingDialog *again=[[RNTypingDialog alloc] initWithText:fixture host:@"192.168.1.36" settings:entry.preferences];
     assert([again.plan step:9].chord.vk==32);
     puts("Text confirmation, Enter opt-in, shortcut editor, duplicate validation, reset and isolated profile reload OK");
+    RNTypingDialog *unknown=[[RNTypingDialog alloc] initWithText:@"Hello" host:@"192.168.1.36"
+        settings:@{@"ConfirmLayout":@YES,@"TypingRussian":@YES,@"TypingMethod":@(RNWinSpace)}];
+    NSPopUpButton *language=[unknown valueForKey:@"layout"];
+    assert(!unknown.plan && !unknown.alert.buttons.firstObject.enabled && language.selectedTag==-1);
+    snapshot(unknown.alert,29,NO);
+    [language selectItemWithTag:0];
+    [language sendAction:language.action to:language.target];
+    assert(unknown.alert.buttons.firstObject.enabled && unknown.plan.count && !unknown.plan.switches);
+    assert(!unknown.preferences[@"ConfirmLayout"] && ![unknown.preferences[@"TypingRussian"] boolValue]);
+    [self markLayout:[_languageMenu itemWithTag:10]];
     testBoard=[RNTestBoard new];
     _video=(id)[NSObject new];
     _transportReady=YES;
@@ -123,6 +133,19 @@
     [self followLanguage:@"ru"];
     [self followLanguage:@"en"];
     [self followLanguage:@"en"];
+    assert(languageRequests==2 && [_languageButton.title isEqual:@"EN"]);
+    [self followLanguage:@"zh-Hans"];
+    [self followLanguage:@"ru-RU"]; // first known source after unsupported language
+    [self followLanguage:@"ru"];
+    [self followLanguage:@"en_US"];
+    assert(languageRequests==2 && [_languageButton.title isEqual:@"EN"]);
+    _screen.agentHasPointer=YES;
+    [self followLanguage:@"ru"];
+    _screen.agentHasPointer=NO;
+    assert(languageRequests==2);
+    [self followLanguage:@"en-US"];
+    [self windowDidResignKey:[NSNotification notificationWithName:NSWindowDidResignKeyNotification object:_window]];
+    [self followLanguage:@"ru"];
     assert(languageRequests==2 && [_languageButton.title isEqual:@"EN"]);
     [self sessionPreference:_followMac];
     [self sessionPreference:_quickPaste];

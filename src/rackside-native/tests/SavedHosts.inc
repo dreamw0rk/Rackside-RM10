@@ -20,6 +20,8 @@ static void checkSavedHosts(void) {
     [defaults setObject:paths forKey:@"PairedProfiles"];
     RNProfiles *p=[[RNProfiles alloc] initWithDefaults:defaults supportRoot:root];
     assert(p.connections.count==3 && [p connectionForHost:a] && [p connectionForHost:b] && [p connectionForHost:c]);
+    [p update:@{@"TypingRussian":@YES,@"LayoutUncertain":@NO}];
+    assert([p boolForKey:@"TypingRussian"]);
     assert([p boolForKey:@"HDMIAudio"] && [p integerForKey:@"VideoMbps"]==50);
     for (NSString *key in @[@"PrizmaPlaybackByHostV1",@"PrizmaConnections.v1"]) {
         NSString *stored=[[defaults objectForKey:key] description];
@@ -33,6 +35,13 @@ static void checkSavedHosts(void) {
     assert([p saveConnection:[[PRConnection alloc] initWithHost:@"8.8.8.8"] replacing:nil]);
     assert([p selectConnection:[p connectionForHost:b]]);
     assert(![p boolForKey:@"HDMIAudio"] && ![p integerForKey:@"ChromaMode"] && [p boolForKey:@"ViewOnly"]);
+    assert(!p.settings[@"TypingRussian"]);
+    [p update:@{@"TypingRussian":@NO,@"LayoutUncertain":@YES}];
+    assert([p selectConnection:[p connectionForHost:a]]);
+    assert([p boolForKey:@"TypingRussian"] && ![p boolForKey:@"LayoutUncertain"]);
+    assert([p selectConnection:[p connectionForHost:b]]);
+    assert([p.settings[@"TypingRussian"] isEqual:@NO] && [p boolForKey:@"LayoutUncertain"]);
+    [p update:@{@"LayoutUncertain":@NO}];
     assert(![p boolForKey:@"Detail422"]);
     [p update:@{@"Host":b,@"VideoMbps":@20,@"HDMIMode":@"2560x1440",@"DisplayFPS":@15,@"ChromaMode":@422,@"Detail422":@YES}];
     [p select:RNVPN];
@@ -49,6 +58,7 @@ static void checkSavedHosts(void) {
     p=[[RNProfiles alloc] initWithDefaults:defaults supportRoot:root];
     assert([[p stringForKey:@"Host"] isEqual:b] && [p.connections.firstObject.host isEqual:b]);
     assert([p boolForKey:@"Detail422"]);
+    assert([p.settings[@"TypingRussian"] isEqual:@NO] && ![p boolForKey:@"LayoutUncertain"]);
     assert([p integerForKey:@"VideoMbps"]==20 && [p integerForKey:@"DisplayFPS"]==15);
     assert([[p stringForKey:@"HDMIMode"] isEqual:@"2560x1440"] && [p integerForKey:@"ChromaMode"]==422);
     assert([p connectionForHost:a].favorite && [[p connectionForHost:a].title isEqual:@"Рабочий ПК"]);
@@ -58,6 +68,8 @@ static void checkSavedHosts(void) {
     moved.host=@"172.31.0.33";
     assert(![p saveConnection:moved replacing:old]);
     assert([[p stringForKey:@"Host"] isEqual:moved.host] && [p integerForKey:@"VideoMbps"]==20);
+    assert([p boolForKey:@"LayoutUncertain"]);
+    puts("Saved PC layouts, unknown vs EN, custom IP and host isolation OK");
     assert([p removeConnection:moved] && [p removeConnection:[p connectionForHost:c]]);
     p=[[RNProfiles alloc] initWithDefaults:defaults supportRoot:root];
     assert(p.connections.count==1 && ![p connectionForHost:b] && ![p connectionForHost:c]);

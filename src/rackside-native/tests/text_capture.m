@@ -37,6 +37,24 @@ static CVPixelBufferRef synthetic(void) {
     [context render:[CIImage imageWithCGImage:rep.CGImage] toCVPixelBuffer:frame];
     return frame;
 }
+// Simulate a very slow Vision call, including a result that arrives after
+// cancellation. The UI must remain responsive and ignore the late text.
+static dispatch_semaphore_t slow,returned;
+@interface SlowResult : PZRecognition
+@end
+@implementation SlowResult
+- (NSString *)recognize:(CGImageRef)image error:(NSError **)error {
+    assert(!NSThread.isMainThread);
+    assert(!dispatch_semaphore_wait(slow,dispatch_time(DISPATCH_TIME_NOW,8*NSEC_PER_SEC)));
+    dispatch_semaphore_signal(returned);
+    return @"Late result";
+}
+@end
+@interface DelayedCapture : PZTextCapture
+@end
+@implementation DelayedCapture
+- (PZRecognition *)recognitionTask { return [SlowResult new]; }
+@end
 @interface FixtureWindow : NSWindow
 @end
 @implementation FixtureWindow
@@ -56,6 +74,16 @@ int main(void) {
     [fixture clearContents];
     [fixture setString:@"Unchanged" forType:NSPasteboardTypeString];
     NSInteger original=fixture.changeCount;
+    if (!getenv("PZ_SKIP_PREFLIGHT")) {
+        double started=CACurrentMediaTime();
+        [PZTextCapture prepareRecognition];
+        double returned=CACurrentMediaTime();
+        dispatch_group_t warm=prepareVision();
+        assert(prepareVision()==warm);
+        assert(waitFor(^BOOL{ return !dispatch_group_wait(warm,DISPATCH_TIME_NOW); }));
+        assert(fixture.changeCount==original && !atomic_load(&selectionStarted));
+        NSLog(@"Preflight returned in %.3f ms, ready in %.0f ms",1000*(returned-started),1000*(CACurrentMediaTime()-started));
+    }
     assert(CGRectEqualToRect(pixelRect(NSMakeRect(0,0,110,100),NSMakeRect(10,50,800,500),CGSizeMake(1600,1000)),
         CGRectMake(0,0,200,100)));
     __block BOOL completed=NO;
@@ -76,6 +104,7 @@ int main(void) {
     snapshot(view,@"selection.png");
     double start=CACurrentMediaTime();
     [view mouseUp:click(view,a,NSEventTypeLeftMouseUp)];
+    NSLog(@"User action returned in %.3f ms",1000*(CACurrentMediaTime()-start));
     assert(waitFor(^BOOL{ return [view valueForKey:@"request"]==nil; }));
     NSTextView *editor=[view valueForKey:@"editor"];
     NSString *text=editor.string;
@@ -107,8 +136,40 @@ int main(void) {
     [view again:nil];
     [view mouseDown:click(view,a,NSEventTypeLeftMouseDown)];
     [view mouseUp:click(view,b,NSEventTypeLeftMouseUp)];
+    [view disableDirectCopy];
+    assert(waitFor(^BOOL{ return [view valueForKey:@"request"]==nil; }));
+    assert(!completed && [text isEqual:editor.string] &&
+        [[fixture stringForType:NSPasteboardTypeString] isEqual:@"New local copy"]);
+    puts("Focus loss retains preview but suppresses direct copy OK");
+    [view again:nil];
+    [view mouseDown:click(view,a,NSEventTypeLeftMouseDown)];
+    [view mouseUp:click(view,b,NSEventTypeLeftMouseUp)];
     [view invalidate];
     assert(![view valueForKey:@"frameImage"] && ![view valueForKey:@"request"] && !view.superview);
+    slow=dispatch_semaphore_create(0);
+    returned=dispatch_semaphore_create(0);
+    completed=NO;
+    PZTextCapture *delayed=[[DelayedCapture alloc] initWithFrame:window.contentView.bounds close:^(BOOL copied){completed=copied;}];
+    [window.contentView addSubview:delayed];
+    frame=synthetic();
+    [delayed acceptFrame:frame];
+    CVPixelBufferRelease(frame);
+    assert(waitFor(^BOOL{ return [delayed valueForKey:@"frameImage"]!=nil; }));
+    [delayed layoutSubtreeIfNeeded];
+    [delayed mouseDown:click(delayed,a,NSEventTypeLeftMouseDown)];
+    [delayed mouseUp:click(delayed,b,NSEventTypeLeftMouseUp)];
+    assert(waitFor(^BOOL{ return [[[delayed valueForKey:@"hint"] stringValue] containsString:@"Esc"]; }));
+    assert([delayed valueForKey:@"request"]);
+    snapshot(delayed,@"slow.png");
+    [delayed invalidate];
+    assert(!delayed.superview && ![delayed valueForKey:@"request"]);
+    dispatch_semaphore_signal(slow);
+    __block BOOL done=NO;
+    assert(waitFor(^BOOL{ if (!done) done=dispatch_semaphore_wait(returned,DISPATCH_TIME_NOW)==0; return done; }));
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.1]];
+    assert(!completed && [[fixture stringForType:NSPasteboardTypeString] isEqual:@"New local copy"]);
+    assert(![[[delayed valueForKey:@"editor"] string] length]);
+    puts("Cancelled slow recognition and discarded late result without copying OK");
     [window close];
     [fixture releaseGlobally];
     puts("Vision EN/RU, NV12, crop, reverse selection, edit, isolated clipboard and cancellation OK");

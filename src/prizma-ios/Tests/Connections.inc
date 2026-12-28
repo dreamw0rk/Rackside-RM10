@@ -2,6 +2,9 @@
 #import "Connections.h"
 
 static void checkConnections(void) {
+    assert(PRMonitorPalette(@"192.168.10.23")==0);
+    assert(PRMonitorPalette(@"10.0.0.8")==1 && PRMonitorPalette(@"172.16.0.4")==2);
+    assert(PRMonitorPalette(@"")==0 && PRMonitorPalette(nil)==0);
     NSString *suite=[@"local.prizma.connection-tests." stringByAppendingString:NSUUID.UUID.UUIDString];
     NSUserDefaults *defaults=[[NSUserDefaults alloc] initWithSuiteName:suite];
     NSString *home=@"192.168.10.20", *office=@"172.16.8.1", *spare=@"10.0.0.17";

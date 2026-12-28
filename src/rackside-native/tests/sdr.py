@@ -77,9 +77,10 @@ def samples(rgb):
     return np.rint(16 + 219 * y).astype(np.uint8), uv.reshape(y.shape)
 
 
-def encode(raw, dest, w, h, fps):
+def encode(raw, dest, w, h, fps, qp=None):
+    quality = "lossless=1" if qp is None else f"qp={qp}"
     opts = (
-        "pools=1:frame-threads=1:no-info=1:log-level=error:keyint=1:lossless=1:"
+        f"pools=1:frame-threads=1:no-info=1:log-level=error:keyint=1:{quality}:"
         "range=limited:colorprim=bt709:transfer=bt709:colormatrix=bt709"
     )
     sp.run(
@@ -180,6 +181,30 @@ def compile_probe(out):
     )
 
 
+def attach422(adapter, primary, y, uv, encode_detail):
+    """Feed the server worker and return its IDR and revalidated mask."""
+    h, w = y.shape
+    pair, refresh = (primary.with_suffix(suffix) for suffix in (".pair", ".refresh"))
+    uyvy = np.empty((h, w, 2), dtype=np.uint8)
+    uyvy[:, :, 0], uyvy[:, :, 1] = uv, y
+    # Use stdin for the owned snapshot and the independent IDR. Only
+    # the background thread waits for the codec. EOF ends the response.
+    with sp.Popen(
+        [adapter, "attach", str(w), str(h), primary, pair, refresh],
+        stdin=sp.PIPE,
+        stdout=sp.PIPE,
+    ) as worker:
+        worker.stdin.write(uyvy.tobytes())
+        worker.stdin.flush()
+        residual = worker.stdout.read(w * h // 2)
+        assert len(residual) == w * h // 2
+        worker.stdin.write(encode_detail(residual))
+        worker.stdin.close()
+        if worker.wait(timeout=3):
+            raise RuntimeError("4:2:2 worker rejected the test frame")
+    return pair, refresh
+
+
 def check(name, root, charts, adapter):
     w, h, fps = PROFILES[name]
     rgb, edges = chart(w, h)
@@ -214,27 +239,13 @@ def check(name, root, charts, adapter):
     encode(y.tobytes() + base.tobytes(), primary, w, h, fps)
     args = [root / "sdr", str(w), str(h), primary]
     if adapter:
-        aux = root / (name + ".aux")
-        pair = root / (name + ".pair")
-        refresh = root / (name + ".refresh")
-        uyvy = np.empty((h, w, 2), dtype=np.uint8)
-        uyvy[:, :, 0], uyvy[:, :, 1] = uv, y
-        # Use stdin for the owned snapshot and the independent IDR. Only
-        # the background thread waits for the codec. EOF ends the response.
-        with sp.Popen(
-            [adapter, "attach", str(w), str(h), primary, pair, refresh],
-            stdin=sp.PIPE,
-            stdout=sp.PIPE,
-        ) as worker:
-            worker.stdin.write(uyvy.tobytes())
-            worker.stdin.flush()
-            residual = worker.stdout.read(w * h // 2)
-            assert len(residual) == w * h // 2
+
+        def encode_detail(residual):
+            aux = root / (name + ".aux")
             encode(residual, aux, w, h // 3, fps)
-            worker.stdin.write(aux.read_bytes())
-            worker.stdin.close()
-            if worker.wait(timeout=3):
-                raise RuntimeError("4:2:2 worker rejected the test frame")
+            return aux.read_bytes()
+
+        pair, refresh = attach422(adapter, primary, y, uv, encode_detail)
         args += [pair, refresh]
     sp.run(args, cwd=ROOT, check=True)
     out = read_pixels(primary, w, h)

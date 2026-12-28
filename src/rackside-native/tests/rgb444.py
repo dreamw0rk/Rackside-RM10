@@ -95,6 +95,63 @@ def analyze(w, primary, answer):
     }
 
 
+def compare_snapshot(probe, rgb, primary, reply):
+    """Replay a single consented RGB3 buffer. Return aggregate errors only.
+
+    Both HEVC packets must represent the same picture. The --pipe probe
+    rejects a missing v3 layer or any mask that omits a tile. No frame,
+    encoded packet or decoded image is written to a path.
+    """
+    h, w, channels = rgb.shape
+    if (w, h) not in ((1920, 1080), (2304, 1440)) or channels != 3 or rgb.dtype != np.uint8:
+        raise ValueError("expected packed RGB3")
+    pair, rest = pop_frame(reply)
+    if rest or not pair.startswith(primary) or len(pair) <= len(primary):
+        raise ValueError("expected one complete v3 packet")
+    framed = len(primary).to_bytes(4, "big") + primary + reply
+    output = sp.run(
+        [Path(probe).resolve(), str(w), str(h), "--pipe"],
+        input=framed,
+        stdout=sp.PIPE,
+        stderr=sp.PIPE,
+        cwd=ROOT,
+        check=True,
+        timeout=15,
+    ).stdout
+    bgra = np.frombuffer(output, np.uint8).reshape(2, h, w, 4)
+    if not np.all(bgra[:, :, :, 3] == 255):
+        raise ValueError("invalid offscreen output")
+    base, enhanced = bgra[:, :, :, 2::-1].astype(np.int16)
+    source = rgb.astype(np.int16)
+
+    def mae(array):
+        return round(float(np.abs(array).mean()), 3)
+
+    def chroma(image):
+        return image[:, :, [0, 2]] - image[:, :, 1:2]
+
+    ref = chroma(source)
+    report = {
+        "tiles": ((w + 63) // 64) * ((h + 31) // 32),
+        "rgb_mae": [mae(img - source) for img in (base, enhanced)],
+        "color_mae": [mae(chroma(img) - ref) for img in (base, enhanced)],
+    }
+    for axis, label in [(1, "x"), (0, "y")]:
+        transitions = np.diff(ref, axis=axis)
+        strong = np.abs(transitions).max(axis=2) > 48
+        phase0 = strong.take(np.arange(0, strong.shape[axis], 2), axis=axis)
+        stats = {"edges": int(strong.sum()), "phase0": int(phase0.sum())}
+        if strong.any():
+            delta = [np.diff(chroma(img), axis=axis)[strong] for img in (base, enhanced)]
+            stats["delta_mae"] = [mae(d - transitions[strong]) for d in delta]
+            stats["retained_pct"] = [
+                round(float((np.abs(d).max(axis=1) > 24).mean() * 100), 2)
+                for d in delta
+            ]
+        report[label] = stats
+    return report
+
+
 def main():
     if not __debug__:
         raise RuntimeError("assertions required")

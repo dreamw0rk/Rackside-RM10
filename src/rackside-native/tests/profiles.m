@@ -37,9 +37,11 @@ int main(int argc,const char **argv) {
             RNProfiles *profiles=[[RNProfiles alloc] initWithDefaults:defaults];
             assert(profiles.active==RNHome && ![profiles boolForKey:@"Reconnect"]);
             assert([profiles integerForKey:@"ScaleMode"]==1);
-            [profiles update:@{@"ScaleMode":@0}];
+            assert(![profiles boolForKey:@"TextColor"]);
+            [profiles update:@{@"ScaleMode":@0,@"TextColor":@YES}];
             [profiles select:RNVPN];
             assert([profiles integerForKey:@"ScaleMode"]==1);
+            assert(![profiles boolForKey:@"TextColor"]);
             [profiles update:@{@"ScaleMode":@3}];
             assert([profiles boolForKey:@"ViewOnly"] && [profiles integerForKey:@"VideoMbps"]==30);
             [profiles update:@{@"Host":@"10.0.0.12",@"VideoMbps":@20,@"DisplayFPS":@30,
@@ -56,13 +58,14 @@ int main(int argc,const char **argv) {
             assert([[profiles stringForKey:@"SessionDisplay"] isEqual:@"display-123"]);
             assert([[profiles stringForKey:@"Host"] isEqual:@""]);
             [profiles select:RNHome];
+            assert([profiles boolForKey:@"TextColor"]);
             assert(![profiles integerForKey:@"SourceColor"] && ![profiles integerForKey:@"ScaleMode"]);
             assert([profiles integerForKey:@"VideoMbps"]==50 && [profiles boolForKey:@"ViewOnly"]);
             assert([[profiles stringForKey:@"HDMIMode"] isEqual:@"1920x1200"]);
             assert([[profiles stringForKey:@"Host"] isEqual:@"192.168.1.111"]);
             [profiles select:RNVPN];
             assert([[profiles stringForKey:@"Host"] isEqual:@"10.0.0.12"]);
-            assert([profiles integerForKey:@"ScaleMode"]==3);
+            assert([profiles integerForKey:@"ScaleMode"]==3 && ![profiles boolForKey:@"TextColor"]);
             assert([profiles integerForKey:@"VideoMbps"]==20 && [profiles integerForKey:@"DisplayFPS"]==30);
             assert(![profiles boolForKey:@"ViewOnly"] && [profiles boolForKey:@"NoMomentum"]);
             [profiles select:RNExternal];

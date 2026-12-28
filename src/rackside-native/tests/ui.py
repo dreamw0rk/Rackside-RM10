@@ -8,8 +8,9 @@ a=s.index('- (void)showPrizma:(id)sender {')
 b=s.index('- (void)startFromMenu:',a)
 s=s[:a]+'- (void)showPrizma:(id)sender { testShows++; }\n'+s[b:]
 s=s.replace('        _statusItem.menu=_quickMenu;', '        _statusItem.visible=NO; _statusItem.menu=_quickMenu;')
+s=s.replace('#include "Recovery.inc"',Path('Recovery.inc').read_text())
 s=s.replace('RNPathForHost(', 'testPath(').replace('[self externalAvailable]', 'testExternal')
-s=s.replace('@interface App : NSObject','''static BOOL testTunnel,testExternal,testUnknown,testIntercept;
+s=s.replace('@interface App : NSObject','''static BOOL testTunnel,testExternal,testUnknown,testIntercept,testFresh;
 static NSString *testDestination;
 static unsigned testShows;
 static NSString *testTunnelHost;
@@ -26,6 +27,7 @@ s=s.replace('    [NSApp activate];','''    [_window makeFirstResponder:nil];
     // KEYBOARD_TESTS
     // QUICK_TESTS
     // PROFILE_TESTS
+    assert(!_optionsExpanded && _videoOptions.hidden && !_compactSummary.hidden);
     [_window makeFirstResponder:nil];
     _window.appearance=[NSAppearance appearanceNamed:NSAppearanceNameAqua];
     NSView *root=_window.contentView;
@@ -62,6 +64,8 @@ s=s.replace('    [NSApp activate];','''    [_window makeFirstResponder:nil];
     NSLog(@"VDI preferences, %lu displays, selection, disconnect fallback and placement OK",
         (unsigned long)NSScreen.screens.count);
     for(int mode=-2;mode<6;mode++) {
+        if (mode==-1) [self toggleHomeOptions:nil];
+        if (mode==0 && _optionsExpanded) [self toggleHomeOptions:nil];
         if (mode<0) {
             [self changeProfile:[_profileMenu itemWithTag:mode==-2 ? RNExternal : RNVPN]];
             if (mode==-1) {
@@ -83,6 +87,8 @@ s=s.replace('    [NSApp activate];','''    [_window makeFirstResponder:nil];
             _window.appearance=[NSAppearance appearanceNamed:NSAppearanceNameAqua];
         }
         if(mode==1) {
+            [self toggleHomeOptions:nil];
+            assert(_optionsExpanded && !_videoOptions.hidden && _compactSummary.hidden);
             [_window setContentSize:NSMakeSize(780,536)];
             _window.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
             [_preset selectItemWithTag:3];
@@ -115,8 +121,43 @@ s=s.replace('    [NSApp activate];','''    [_window makeFirstResponder:nil];
             assert(!_hud.hidden);
             [_hudRateLimit selectItemWithTag:40]; [self optionsChanged:_hudRateLimit];
             assert(_bitrate.selectedTag==40);
-            [self input:_menuInput];
-            assert(!_screen.forwarding && _viewOnly.state);
+            assert(_motionCheck.enabled && !_screen.measurePointer);
+            [_motionCheck performClick:nil];
+            assert(_motionItem.state && _screen.measurePointer);
+            assert(_fastPointerCheck.enabled && !_screen.fastPointer);
+            [_fastPointerCheck performClick:nil];
+            assert(_fastPointerItem.state && _screen.fastPointer && [_profiles boolForKey:@"FastPointer"]);
+            assert(_screen.measurePointer && !_screen.motionReading.count);
+            uint64_t epoch=0, sent=nowUS()-2000000;
+            RNPoint points[RNPointerCapacity];
+            [_screen pointerTargets:points size:_screen.videoSize epoch:&epoch];
+            for (unsigned k=0;k<12;k++,sent+=100000)
+                [_screen recordTrip:(RNPointerTrip){sent,sent+30000,sent+41000+k*1000,false} epoch:epoch];
+            [self updateMotionMeter];
+            assert([_motionText.stringValue containsString:@"46.5"] && [_motionText.stringValue containsString:@"52.0"]);
+            assert(_motionText.fittingSize.width<=NSWidth(_motionText.frame));
+            assert([_motionText.toolTip containsString:@"по форме курсора 12"]);
+            NSString *beforeStats=_stats.stringValue;
+            [self panel:nil];
+            [self showMotionSummary];
+            assert([_stats.stringValue containsString:@"Мышь"] && [_stats.toolTip containsString:@"46.5"]);
+            [self panel:nil];
+            _stats.stringValue=beforeStats;
+            assert(_screen.measurePointer && _screen.motionReading.count==12);
+            assert(_motionPath.fittingSize.width<=NSWidth(_motionPath.frame));
+            [self toggleFastPointer:_fastPointerItem];
+            assert(!_fastPointerCheck.state && !_screen.fastPointer && !_screen.motionReading.count && _screen.measurePointer);
+            [_fastPointerCheck performClick:nil];
+            [_screen pointerTargets:points size:_screen.videoSize epoch:&epoch];
+            sent=nowUS()-1800000;
+            for (unsigned k=0;k<12;k++,sent+=100000) {
+                [_screen recordTrip:(RNPointerTrip){sent,sent+30000,sent+41000+k*1000,true} epoch:epoch];
+                [_screen cursorProbe:(RNArrowLocation){0} kind:RNRemotePointer local:k>2 tracking:YES epoch:epoch arrival:sent];
+            }
+            [self updateMotionMeter];
+            assert([_motionPath.stringValue containsString:@"9/12"] && [_motionText.stringValue containsString:@"≈"]);
+            puts("Fast mouse toggles without reconnect, separate samples, correct local coverage and stable timing UI OK");
+            puts("Live pointer feedback with HUD open and closed OK");
             [_hudLimit selectItemWithTag:20]; [self optionsChanged:_hudLimit];
             assert(_fps.selectedTag==20 && _liveFPS.selectedTag==20);
             [_hudLimit selectItemWithTag:60]; [self optionsChanged:_hudLimit];
@@ -129,7 +170,16 @@ s=s.replace('    [NSApp activate];','''    [_window makeFirstResponder:nil];
             _pipeline[0].stringValue=@"мс · p50/p95     RM10 13.2/14.8     Сборка пакетов 0.3/0.6";
             _pipeline[1].stringValue=@"Декодер 1.9/2.3     Очередь Metal 0.1/0.2     GPU 0.4/0.6";
             _pipeline[2].stringValue=@"Приём → GPU 2.4/3.2    Приём → показ 4.5/11.3    Разброс RTT 1 мс";
-            _pipeline[3].stringValue=@"Вход 59.9 FPS    Пропуски 0    Паузы >25 мс 1    Автокачество";
+            _pipeline[3].stringValue=@"Вход 59.9 FPS    Пропуски 0    Приём >25 мс  1    Автокачество";
+            RNFlowSummary flow={.count=1,.intervals=60,.longest={.when=10,.interval=71257,.input=8487,.received=10780,.decoded=10670,.afterGPU=72257}};
+            [self updateGapLine:flow now:10];
+            assert([_gapLine.stringValue containsString:@"сейчас"] && [_gapLine.toolTip containsString:@"Собранные кадры"]);
+            [self updateGapLine:(RNFlowSummary){.intervals=60} now:61000011];
+            assert(!_recentGap.interval && [_gapLine.stringValue containsString:@"без пауз"]);
+            [self updateGapLine:flow now:4000010];
+            assert([_gapLine.stringValue containsString:@"4 с назад"] && [_gapLine.stringValue containsString:@"8.5 мс"]);
+            assert(_gapLine.fittingSize.width<=_gapLine.frame.size.width);
+            puts("Presentation gap HUD and expiry OK");
         } else if(mode==5) {
             [self panel:nil];
             assert(_hud.hidden);
@@ -139,6 +189,7 @@ s=s.replace('    [NSApp activate];','''    [_window makeFirstResponder:nil];
             [self optionsChanged:_preset];
             assert(_fps.selectedTag==60 && _bitrate.selectedTag==60);
         }
+        for (int shot=mode==4 ? 36 : mode;;shot=mode) {
         [self layout];
         [root layoutSubtreeIfNeeded];
         NSBitmapImageRep *img=[root bitmapImageRepForCachingDisplayInRect:root.bounds];
@@ -153,7 +204,14 @@ s=s.replace('    [NSApp activate];','''    [_window makeFirstResponder:nil];
         [canvas unlockFocus];
         img=[NSBitmapImageRep imageRepWithData:canvas.TIFFRepresentation];
         [[img representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:
-            [NSString stringWithFormat:@"ui-%d.png",mode] atomically:YES];
+            [NSString stringWithFormat:@"ui-%d.png",shot] atomically:YES];
+        if (shot==mode) break;
+        [self input:_menuInput];
+        assert(!_screen.forwarding && _viewOnly.state);
+        assert(!_motionItem.state && !_motionCheck.enabled && !_screen.motionReading.count);
+        assert(!_fastPointerCheck.enabled && ![self validateMenuItem:_fastPointerItem]);
+        puts("Pointer meter opt-in, timing display, reset and view-only controls OK");
+        }
     }
     _working=_inSession=_transportReady=_didConnect=YES;
     _input.state=YES;
@@ -174,6 +232,7 @@ s=s.replace('    [NSApp activate];','''    [_window makeFirstResponder:nil];
     assert(![self queueRecovery]);
     [self powerChange:[NSNotification notificationWithName:NSWorkspaceDidWakeNotification object:nil]];
     assert(!_sleeping);
+    // RETURN_TESTS
     _fullscreen.state=NO;
     [_bitrate selectItemWithTag:60];
     [self optionsChanged:_bitrate];
@@ -191,7 +250,18 @@ s=s.replace('    [NSApp activate];','''    [_window makeFirstResponder:nil];
     controller->_inSession=controller->_transportReady=YES;
     [controller nextDisplay:nil];
     assert(window.moves==1 && NSContainsRect(left,window.frame) && !window.switches);
+    [controller windowWillEnterFullScreen:[NSNotification notificationWithName:@"enter" object:window]];
+    assert(controller->_transitioning);
+    [controller windowDidFailToEnterFullScreen:(id)window];
+    assert(!controller->_transitioning && !controller->_fullReady);
     window.styleMask=NSWindowStyleMaskFullScreen;
+    controller->_movingDisplay=YES;
+    [controller windowWillExitFullScreen:nil];
+    assert(controller->_transitioning);
+    [controller windowDidFailToExitFullScreen:(id)window];
+    assert(!controller->_transitioning && !controller->_movingDisplay && controller->_fullReady);
+    assert(controller->_transportReady && !window.switches);
+    puts("Full-screen transition failures restore window controls without forcing a Space switch OK");
     [controller nextDisplay:nil];
     assert(window.moves==1 && window.switches==1 && controller->_movingDisplay);
     [controller windowWillExitFullScreen:nil];
@@ -213,6 +283,13 @@ s=s.replace('    [NSApp activate];','''    [_window makeFirstResponder:nil];
 s=s.replace("- (void)connect:(id)sender {", "- (void)connect:(id)sender { if (testIntercept) { testDestination=_host.stringValue; return; }")
 assert '    [NSApp activate];' not in s and '// PROFILE_TESTS' in s
 assert '[_window makeKeyAndOrderFront:nil];' not in s
+s=s.replace('#include "agent/Controls.inc"',Path("agent/Controls.inc").read_text())
+s=s.replace('[[PZGrantPanel alloc] initWithHost:','[[PZFixtureSheet alloc] initWithHost:')
+s=s.replace('_window=[[NSWindow alloc] initWithContentRect:', '_window=[[PZFixtureWindow alloc] initWithContentRect:')
+s=s.replace('@interface App : NSObject','#include "tests/DesignHost.inc"\n@interface App : NSObject')
+s=s.replace('#include "Settings.inc"', Path('Settings.inc').read_text())
+s=s.replace('NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Contents/Helpers/prizma-mcp"', 'NSProcessInfo.processInfo.environment[@"OUT"] stringByAppendingPathComponent:@"Prizma.app/Contents/Helpers/prizma-mcp"')
+s=s.replace('pages:@[general,image,input] helper:helper pasteboard:nil','pages:@[general,image,input] helper:helper pasteboard:NSPasteboard.pasteboardWithUniqueName')
 s=s.replace('NSUserDefaults.standardUserDefaults','[NSUserDefaults rnTestDefaults]')
 s=s.replace('@interface App : NSObject','''@implementation NSUserDefaults (RNTest)
 + (NSUserDefaults *)rnTestDefaults {
@@ -249,6 +326,8 @@ s=s.replace('@interface App : NSObject',Path('tests/PasteStub.inc').read_text()+
 assert 'NSPasteboard.generalPasteboard' not in s and '[dialog.alert runModal]' not in s
 s=s.replace('// QUICK_TESTS',Path('tests/QuickMenu.inc').read_text())
 s=s.replace('// PROFILE_TESTS',Path('tests/Profiles.inc').read_text())
+s=s.replace('// RETURN_TESTS',Path('tests/ReturnPath.inc').read_text())
+s=s.replace('[_video hasRecentPresentation]', '(testFresh || [_video hasRecentPresentation])')
 s=s.replace('imageViewWithImage:NSApp.applicationIconImage', 'imageViewWithImage:[[NSImage alloc] initWithContentsOfFile:[NSProcessInfo.processInfo.environment[@"OUT"] stringByAppendingPathComponent:@"Prizma.iconset/icon_128x128.png"]]')
 
 # Simulate loss, one timeout and successful view-only recovery. Never contact
@@ -289,6 +368,27 @@ s=s.replace('                } else [self input:nil];','''                } else
                 assert(self->_quickAction.action==@selector(stopFromMenu:) && self->_profiles.active==RNHome);
                 if (rnLaunches==1) {
                     assert(self->_screen.forwarding && self->_video.hasLoupe);
+                    assert(self->_agentItem && !self->_agent && self->_agentBadge.hidden);
+                    assert([self validateMenuItem:self->_agentItem]);
+                    [self agentAccess:self->_agentItem];
+                    assert(self->_agent.state==PZAgentWaiting && !self->_agentBadge.hidden);
+                    assert([self->_agentBadge.title containsString:@"MCP"] && !NSIsEmptyRect(self->_screen.cursorExclusion));
+                    assert([self interceptForAgent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+                        modifierFlags:0 timestamp:0 windowNumber:0 context:nil characters:@""
+                        charactersIgnoringModifiers:@"" isARepeat:NO keyCode:53]]);
+                    assert(!self->_agent && self->_agentBadge.hidden);
+                    [self agentAccess:self->_agentItem];
+                    [self displayStateChanged:[NSNotification notificationWithName:NSWorkspaceScreensDidSleepNotification object:nil]];
+                    assert(!self->_agent && !self->_screen.agentHasPointer && self->_screenAsleep);
+                    [self agentAccess:self->_agentItem];
+                    assert(!self->_agent);
+                    [self displayStateChanged:[NSNotification notificationWithName:NSWorkspaceSessionDidResignActiveNotification object:nil]];
+                    [self displayStateChanged:[NSNotification notificationWithName:NSWorkspaceScreensDidWakeNotification object:nil]];
+                    assert(!self->_screenAsleep && self->_sessionInactive);
+                    [self displayStateChanged:[NSNotification notificationWithName:NSWorkspaceSessionDidBecomeActiveNotification object:nil]];
+                    assert(!self->_sessionInactive && !self->_agent);
+                    puts("Display sleep and inactive session stop MCP and reset visibility OK");
+                    puts("MCP opt-in, visible indicator, local Esc and cleanup OK");
                     [self toggleLens:nil];
                     assert(self->_lensOn && self->_lensMenu.state);
                     [self toggleLens:nil];
@@ -316,6 +416,22 @@ s=s.replace('                } else [self input:nil];','''                } else
                     puts("Wake, timeout, automatic retry and restored session with HID disabled OK");
                     [self device:self->_deviceMenu];
                     assert(!self->_screen.forwarding && self->_inSession);
+                    assert(self->_recoveredViewOnly && self->_awaitingVideo && self->_languageUnknown);
+                    [self input:self->_menuInput];
+                    assert(!self->_screen.forwarding && self->_viewOnly.state && self->_awaitingVideo);
+                    testFresh=YES;
+                    [self showRestoredVideo];
+                    assert(!self->_screen.forwarding && !self->_awaitingVideo && self->_recoveredViewOnly);
+                    testFresh=NO;
+                    [self input:self->_menuInput];
+                    assert(!self->_screen.forwarding && self->_viewOnly.state);
+                    testFresh=YES;
+                    [self input:self->_menuInput];
+                    assert(self->_screen.forwarding && !self->_recoveredViewOnly);
+                    self->_input.state=NSControlStateValueOff;
+                    [self input:nil];
+                    testFresh=NO;
+                    puts("No remote input until fresh presentation and explicit local shortcut OK");
                     [self copyVideoText:nil];
                     assert(self->_capture && !self->_screen.forwarding);
                     [self endCapture:NO];
