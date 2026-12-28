@@ -2,7 +2,7 @@
   "date_utc": "2026-12-28",
   "target": "GL-RM10",
   "candidate": "Prizma OS 2Q.18 hw18",
-  "scope": "Offline files and QEMU virt only. No physical installation or GL.iNet U-Boot recovery was tested.",
+  "scope": "Offline file models and QEMU virt only. A factory package is not a snapshot of an actual device. No physical installation or GL.iNet U-Boot recovery was tested.",
   "factory_install_supported": false,
   "production_firmware_published": false,
   "artifacts": {
@@ -14,7 +14,9 @@
     "boot_capacity_bytes": 33554432,
     "full_fit_bytes": 33541864,
     "first_boot_fit_bytes": 32689896,
-    "first_boot_spare_bytes": 864536
+    "first_boot_spare_bytes": 864536,
+    "clean_source_export_matches": true,
+    "first_boot_outputs_verified": 6
   },
   "disk_rehearsals": [
     {
@@ -86,6 +88,48 @@
       "state_restored": true,
       "state_source": "synthetic-ext4",
       "status": "offline-check-passed"
+    },
+    {
+      "action": "rehearse",
+      "baseline": "gl-inet-1.10.3-package-model",
+      "board": "gl-inet,rm10-hw-hdmi",
+      "boot_bytes": 32689896,
+      "boot_capacity_bytes": 33554432,
+      "boot_free_bytes": 864536,
+      "boot_growth_limit_bytes": 864535,
+      "boot_manager_checked": true,
+      "boot_payload_bytes": 22726656,
+      "boot_restored": true,
+      "boot_tail": "modeled-zero-padding",
+      "embedded_revision": 1,
+      "emits_partition_images": false,
+      "empty_profiles": true,
+      "existing_files_preserved": 3,
+      "ext4_template_bytes": 8388608,
+      "factory_install_supported": false,
+      "full_partition_set": false,
+      "hardware_verified": false,
+      "initial_input_enabled": false,
+      "kernel_release": "6.12.69-prizma-s13-hw18",
+      "p2_p4_verified": false,
+      "package": "verified-initial",
+      "partition_layout_source": "vendor-package-not-a-device",
+      "physical_write": false,
+      "prepared_using_qualified_lab_baseline": false,
+      "rollback_points": [
+        "state-write",
+        "state-verified",
+        "boot-write",
+        "boot-verified"
+      ],
+      "schema": 1,
+      "state_bytes": 1073741824,
+      "state_restored": true,
+      "state_source": "expanded-vendor-template-copy",
+      "status": "offline-check-passed",
+      "undersized_template_refused": true,
+      "vendor_file_sha256_checked": true,
+      "vendor_signature_verified": false
     }
   ],
   "archive_rejections": {
@@ -149,12 +193,74 @@
     "package": "verified-initial",
     "physical_write": false,
     "real_board": false,
-    "update_revision": 3
+    "update_revision": 3,
+    "state_source": "synthetic-ext4",
+    "state_bytes": 201326592,
+    "existing_files_preserved": 2
   },
   "remaining": [
     "verify the exact factory layout and owner data on a spare board",
     "prove recovery of the shared boot partition before the slot manager starts",
     "power interruption, cold boots, HDMI, USB and return to the original OS",
     "release keys, source and license inventory, recovery instructions and installer"
-  ]
+  ],
+  "guest_with_gl_inet_template": {
+    "board": "gl-inet,rm10-hw-hdmi",
+    "boot": "qemu-virt-arm64",
+    "boot_bytes": 32689896,
+    "boot_capacity_bytes": 33554432,
+    "boot_free_bytes": 864536,
+    "boot_growth_limit_bytes": 864535,
+    "checks": [
+      {
+        "elapsed_s": 2.43,
+        "test": "no-owner"
+      },
+      {
+        "elapsed_s": 4.08,
+        "test": "first-boot"
+      },
+      {
+        "elapsed_s": 4.08,
+        "test": "input-disabled"
+      },
+      {
+        "elapsed_s": 4.16,
+        "test": "signed-update"
+      },
+      {
+        "elapsed_s": 3.52,
+        "test": "trial"
+      },
+      {
+        "elapsed_s": 4.06,
+        "test": "fallback-after-restart"
+      },
+      {
+        "elapsed_s": 4.11,
+        "test": "incomplete-trial"
+      },
+      {
+        "elapsed_s": 180.58,
+        "test": "unconfirmed-deadline"
+      },
+      {
+        "elapsed_s": 4.08,
+        "test": "fallback-after-deadline"
+      }
+    ],
+    "embedded_revision": 1,
+    "existing_files_preserved": 3,
+    "factory_install_supported": false,
+    "kernel_release": "6.12.69-prizma-s13-hw18",
+    "network": false,
+    "oem_bootloader_tested": false,
+    "package": "verified-initial",
+    "physical_write": false,
+    "real_board": false,
+    "state_bytes": 1073741824,
+    "state_source": "expanded-vendor-template-copy",
+    "update_revision": 3
+  },
+  "unit_tests_passed": 27
 }
