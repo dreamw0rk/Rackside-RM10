@@ -101,7 +101,8 @@ static void run(void){
     }
     assert(!opened && !verified);
     [sandbox removePersistentDomainForName:domain];
-    printf("UIKit render checks, search, %u snapshots, no connection or check dispatched\n",screens);
+    printf("UIKit render checks, search, %lu snapshots, no connection or check dispatched\n",
+           (unsigned long)screens);
 }
 @interface PreviewScene : UIResponder <UIWindowSceneDelegate>
 @end

@@ -29,7 +29,7 @@ support="$sdk/System/iOSSupport"
 xcrun --sdk macosx clang -target arm64-apple-ios17.0-macabi -isysroot "$sdk" \
     -iframework "$support/System/Library/Frameworks" -isystem "$support/usr/include" \
     -F"$support/System/Library/Frameworks" -L"$support/usr/lib" \
-    -fobjc-arc -fblocks -Wno-deprecated-declarations -I"$root" -I../rackside-native \
+    -fobjc-arc -fblocks -Werror=format -Wno-deprecated-declarations -I"$root" -I../rackside-native \
     "$work/Preview.m" PhoneDesign.m Connections.m -framework UIKit -framework Foundation \
     -framework CoreGraphics -framework QuartzCore -o "$app/Contents/MacOS/Preview"
 for f in Assets.xcassets/*.imageset/*-2x.png; do
